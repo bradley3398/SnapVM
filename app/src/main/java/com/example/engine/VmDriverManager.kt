@@ -215,6 +215,54 @@ enum class VmDriverPackageId(
         approxSizeLabel = "~150 MB",
         targetOsHint = "Windows 10 / 11 x64",
         supportedArchs = setOf("x86_64")
+    ),
+    DXVK_DIRECTX_VULKAN(
+        title = "DXVK DirectX 9/10/11 -> Vulkan Layer (for Venus/Turnip)",
+        subtitle = "Official doitsujin/dxvk GitHub release translating Direct3D 8/9/10/11 calls to Vulkan for VirtIO-VGA Venus and Zink 3D acceleration.",
+        fileName = "dxvk-latest.tar.gz",
+        category = VmDriverCategory.GRAPHICS_AERO,
+        primaryUrl = "https://github.com/doitsujin/dxvk/releases",
+        githubLatestApiRepo = "doitsujin/dxvk",
+        githubAssetPattern = ".tar.gz",
+        approxSizeLabel = "~10 MB",
+        targetOsHint = "VirtIO Venus / Zink • Windows 10 / 11",
+        supportedArchs = setOf("x86_64", "i386")
+    ),
+    WINFSP_VIRTIOFS_WIN(
+        title = "WinFsp (Required for VirtIO-FS Shared Folder Drive)",
+        subtitle = "Official winfsp/winfsp MSI installer enabling native VirtIO-FS host-to-Windows shared folder drive mapping alongside VirtIO-Win.",
+        fileName = "winfsp-latest.msi",
+        category = VmDriverCategory.VIRTIO_CORE,
+        primaryUrl = "https://github.com/winfsp/winfsp/releases",
+        githubLatestApiRepo = "winfsp/winfsp",
+        githubAssetPattern = ".msi",
+        approxSizeLabel = "~3 MB",
+        targetOsHint = "VirtIO-FS Shared Drive • Windows 7 / 10 / 11",
+        supportedArchs = setOf("x86_64", "i386", "aarch64")
+    ),
+    VIGEMBUS_GAMEPAD_WIN(
+        title = "ViGEmBus Virtual Xbox 360 / DualShock 4 Gamepad Driver",
+        subtitle = "Official nefarius/ViGEmBus signed Windows kernel bus driver for USB/Bluetooth controller passthrough & Windows PC gaming.",
+        fileName = "ViGEmBus_Setup.exe",
+        category = VmDriverCategory.GUEST_TOOLS,
+        primaryUrl = "https://github.com/nefarius/ViGEmBus/releases",
+        githubLatestApiRepo = "nefarius/ViGEmBus",
+        githubAssetPattern = ".exe",
+        approxSizeLabel = "~4 MB",
+        targetOsHint = "Controllers & Games • Windows 10 / 11",
+        supportedArchs = setOf("x86_64", "i386")
+    ),
+    VIRTUAL_DISPLAY_120HZ_HDR(
+        title = "Virtual Display Driver 120/144Hz HDR (High-Refresh WDDM)",
+        subtitle = "Official VirtualDrivers/Virtual-Display-Driver enabling custom 90/120/144 Hz refresh rates, ultra-wide modes & HDR on Windows.",
+        fileName = "VirtualDisplayDriver.zip",
+        category = VmDriverCategory.GRAPHICS_AERO,
+        primaryUrl = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases",
+        githubLatestApiRepo = "VirtualDrivers/Virtual-Display-Driver",
+        githubAssetPattern = ".zip",
+        approxSizeLabel = "~5 MB",
+        targetOsHint = "120/144 Hz Display Modes • Windows 10 / 11",
+        supportedArchs = setOf("x86_64", "aarch64")
     )
 }
 
@@ -328,17 +376,22 @@ class VmDriverManager(
             rec.add(VmDriverPackageId.VIRTIO_GPU_3D_VIRGL_WDDM)
             rec.add(VmDriverPackageId.VIRTIO_WIN_GUEST_TOOLS_EXE)
             rec.add(VmDriverPackageId.VIRTIO_WIN_COMPLETE_ISO)
+            rec.add(VmDriverPackageId.WINFSP_VIRTIOFS_WIN)
+            rec.add(VmDriverPackageId.VIRTUAL_DISPLAY_120HZ_HDR)
             return rec
         }
 
         if (isWin) {
             when (vm.vgaCard) {
-                "virtio-vga", "virtio-vga-gl", "virtio-gpu-pci", "virtio-gpu-gl-pci" -> {
+                "virtio-vga", "virtio-vga-gl", "virtio-vga-venus", "virtio-gpu-pci", "virtio-gpu-gl-pci", "virtio-gpu-gl-venus", "virtio-gpu-rutabaga" -> {
                     rec.add(VmDriverPackageId.VIRTIO_GPU_3D_VIRGL_WDDM)
                     rec.add(VmDriverPackageId.VIRTIO_WIN_GUEST_TOOLS_EXE)
                     rec.add(VmDriverPackageId.MESA3D_AERO_DIRECTX_OPENGL)
+                    if (vm.gpuAccelMode == "VULKAN_VENUS" || vm.vgaCard.contains("venus") || vm.vgaCard.contains("rutabaga")) {
+                        rec.add(VmDriverPackageId.DXVK_DIRECTX_VULKAN)
+                    }
                 }
-                "qxl-vga" -> {
+                "qxl-vga", "qxl" -> {
                     rec.add(VmDriverPackageId.SPICE_QXL_AERO_TOOLS)
                     rec.add(VmDriverPackageId.QXL_WDDM_DOD_STANDALONE)
                     rec.add(VmDriverPackageId.MESA3D_AERO_DIRECTX_OPENGL)
@@ -353,7 +406,7 @@ class VmDriverManager(
                     rec.add(VmDriverPackageId.MESA3D_AERO_DIRECTX_OPENGL)
                     rec.add(VmDriverPackageId.SPICE_QXL_AERO_TOOLS)
                 }
-                "bochs-display", "std", "cirrus-vga", "ati-vga" -> {
+                "bochs-display", "secondary-vga", "std", "cirrus-vga", "ati-vga", "ati-rage128", "ati-rv100" -> {
                     rec.add(VmDriverPackageId.SOFTGPU_DIRECTX_AERO)
                     rec.add(VmDriverPackageId.MESA3D_AERO_DIRECTX_OPENGL)
                     rec.add(VmDriverPackageId.SPICE_QXL_AERO_TOOLS)
@@ -368,6 +421,10 @@ class VmDriverManager(
                 rec.add(VmDriverPackageId.SOFTGPU_DIRECTX_AERO)
                 rec.add(VmDriverPackageId.MESA3D_AERO_DIRECTX_OPENGL)
             }
+            if (!is32Bit) {
+                rec.add(VmDriverPackageId.VIRTUAL_DISPLAY_120HZ_HDR)
+            }
+            rec.add(VmDriverPackageId.WINFSP_VIRTIOFS_WIN)
             rec.add(if (is32Bit) VmDriverPackageId.VIRTIO_WIN_GT_X86_MSI else VmDriverPackageId.VIRTIO_WIN_GT_X64_MSI)
             rec.add(if (is32Bit) VmDriverPackageId.QEMU_GUEST_AGENT_X86 else VmDriverPackageId.QEMU_GUEST_AGENT_X64)
         } else {
@@ -816,6 +873,14 @@ class VmDriverManager(
                 files.firstOrNull { it.name.contains("11.0.6", ignoreCase = true) }
             VmDriverPackageId.VMWARE_TOOLS_WIN10_11 ->
                 files.firstOrNull { it.name.contains("12.4.0", ignoreCase = true) }
+            VmDriverPackageId.DXVK_DIRECTX_VULKAN ->
+                files.firstOrNull { it.name.contains("dxvk", ignoreCase = true) }
+            VmDriverPackageId.WINFSP_VIRTIOFS_WIN ->
+                files.firstOrNull { it.name.contains("winfsp", ignoreCase = true) }
+            VmDriverPackageId.VIGEMBUS_GAMEPAD_WIN ->
+                files.firstOrNull { it.name.contains("vigembus", ignoreCase = true) }
+            VmDriverPackageId.VIRTUAL_DISPLAY_120HZ_HDR ->
+                files.firstOrNull { it.name.contains("virtualdisplay", ignoreCase = true) || it.name.contains("vdd", ignoreCase = true) }
             else -> null
         }
     }

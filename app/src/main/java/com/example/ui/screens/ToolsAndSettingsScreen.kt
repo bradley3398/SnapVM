@@ -840,7 +840,7 @@ private fun SettingsSectionContent(
 
                     Text("Default Screen Refresh Target", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(30, 60, 90, 120).forEach { fps ->
+                        listOf(30, 60, 90, 120, 144).forEach { fps ->
                             FilterChip(
                                 selected = vncTargetFps == fps,
                                 onClick = { onSetTargetFps(fps) },
@@ -852,7 +852,7 @@ private fun SettingsSectionContent(
 
                     SettingsToggleRow(
                         title = "Turbo 16-bit RGB565 Video",
-                        subtitle = "Halves VNC bandwidth for smooth 60–120 FPS guest motion",
+                        subtitle = "Halves VNC bandwidth for smooth 60–144 FPS guest motion",
                         checked = vncTurboVideoMode,
                         onCheckedChange = onSetTurboVideo,
                         testTag = "settings_toggle_turbo_video"

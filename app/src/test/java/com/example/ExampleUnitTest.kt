@@ -1282,8 +1282,137 @@ class ExampleUnitTest {
             "Linux_SDL_GL.snapvm",
             com.example.engine.SnapVmPackageManager.sanitizeExportFileName("Linux SDL/GL?!")
         )
+
+        // 7. OVMF UEFI [=3h ANSI stripping and automatic Windows "Press any key to boot from CD or DVD" prompt detection
+        val cleanedOvmf = com.example.engine.QemuProcessManager.stripAnsiControlSequences(
+            "\u001B[2J\u001B[=3hPress any key to boot from CD or DVD......"
+        )
+        assertEquals("Press any key to boot from CD or DVD......", cleanedOvmf)
+        assertTrue(com.example.engine.QemuProcessManager.isUefiCdBootPrompt(cleanedOvmf))
+        assertFalse(com.example.engine.QemuProcessManager.isUefiCdBootPrompt("BdsDxe: failed to load Boot0002"))
+    }
+
+    @Test
+    fun `verify expanded gpus cpus nics storage sound presets drivers 144hz and boot health advisor`() {
+        // 1. Expanded per-arch hardware matrices
+        val armGpus = QemuCommandBuilder.vgaCardOptionsForArch(QemuCommandBuilder.ARCH_AARCH64).map { it.first }
+        val x64Gpus = QemuCommandBuilder.vgaCardOptionsForArch(QemuCommandBuilder.ARCH_X86_64).map { it.first }
+        val i386Gpus = QemuCommandBuilder.vgaCardOptionsForArch(QemuCommandBuilder.ARCH_I386).map { it.first }
+        assertTrue("virtio-gpu-gl-venus" in armGpus)
+        assertTrue("virtio-gpu-rutabaga" in armGpus)
+        assertTrue("virtio-vga-venus" in x64Gpus)
+        assertTrue("qxl" in x64Gpus)
+        assertTrue("ati-rage128" in i386Gpus)
+
+        val armCpus = QemuCommandBuilder.cpuModelOptionsForArch(QemuCommandBuilder.ARCH_AARCH64).map { it.first }
+        val x64Cpus = QemuCommandBuilder.cpuModelOptionsForArch(QemuCommandBuilder.ARCH_X86_64).map { it.first }
+        val i386Cpus = QemuCommandBuilder.cpuModelOptionsForArch(QemuCommandBuilder.ARCH_I386).map { it.first }
+        assertTrue("SNAPDRAGON_8_GEN3" in armCpus && "SNAPDRAGON_8_ELITE_GEN2" in armCpus && "AMPERE_ALTRA" in armCpus)
+        assertTrue("EPYC-Genoa" in x64Cpus && "GraniteRapids" in x64Cpus)
+        assertTrue("pentium3" in i386Cpus)
+
+        val x64Nics = QemuCommandBuilder.nicModelOptionsForArch(QemuCommandBuilder.ARCH_X86_64).map { it.first }
+        val armNics = QemuCommandBuilder.nicModelOptionsForArch(QemuCommandBuilder.ARCH_AARCH64).map { it.first }
+        assertTrue("i82550" in x64Nics)
+        assertTrue("sungem" in armNics)
+
+        val x64Storage = QemuCommandBuilder.storageControllerOptionsForArch(QemuCommandBuilder.ARCH_X86_64).map { it.first }
+        assertTrue("pvscsi" in x64Storage && "lsi53c810" in x64Storage)
+
+        val x64Sound = QemuCommandBuilder.soundCardOptionsForArch(QemuCommandBuilder.ARCH_X86_64).map { it.first }
+        assertTrue("gus" in x64Sound && "hda-micro" in x64Sound)
+
+        // 2. Expanded presets, drivers & pre-made VMs
+        val presetIds = QemuCommandBuilder.VM_PRESETS.map { it.id }
+        assertTrue(presetIds.containsAll(listOf(
+            "WIN11_X64_GAMING_VENUS",
+            "ALMALINUX_9_ARM64_WORKSTATION",
+            "FREEBSD_14_DESKTOP",
+            "DOS_WIN98_GUS_RETRO",
+            "ULTRA_REFRESH_144HZ_MEDIA"
+        )))
+
+        val driverIds = com.example.engine.VmDriverPackageId.entries
+        assertTrue(driverIds.containsAll(listOf(
+            com.example.engine.VmDriverPackageId.DXVK_DIRECTX_VULKAN,
+            com.example.engine.VmDriverPackageId.WINFSP_VIRTIOFS_WIN,
+            com.example.engine.VmDriverPackageId.VIGEMBUS_GAMEPAD_WIN,
+            com.example.engine.VmDriverPackageId.VIRTUAL_DISPLAY_120HZ_HDR
+        )))
+
+        val assetIds = VmAssetId.entries
+        assertTrue(assetIds.containsAll(listOf(
+            VmAssetId.LINUX_MINT_XFCE_X64_ISO,
+            VmAssetId.XUBUNTU_2404_X64_ISO,
+            VmAssetId.LUBUNTU_2404_X64_ISO,
+            VmAssetId.FREEBSD_14_X64_ISO,
+            VmAssetId.ALMALINUX_9_ARM64_QCOW2,
+            VmAssetId.ROCKY_9_ARM64_QCOW2,
+            VmAssetId.FREEBSD_14_ARM64_QCOW2,
+            VmAssetId.GPARTED_LIVE_X64_ISO
+        )))
+
+        // 3. 144 Hz refresh rate & Max Turbo alignment
+        assertEquals(144, com.example.viewmodel.VmPerformanceTier.MAX_TURBO.targetFps)
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val vnc = com.example.engine.VncClient(scope)
+        vnc.setTargetFps(144)
+        assertEquals(144, vnc.targetFps.value)
+        assertEquals(30, vnc.cycleTargetFps())
+        assertEquals(60, vnc.cycleTargetFps())
+        assertEquals(90, vnc.cycleTargetFps())
+        assertEquals(120, vnc.cycleTargetFps())
+        assertEquals(144, vnc.cycleTargetFps())
+
+        // 4. QmpClient set_link JSON builder
+        assertEquals(
+            """{"execute":"set_link","arguments":{"name":"net0","up":false}}""",
+            com.example.engine.QmpClient.buildSetLinkJson("net0", up = false)
+        )
+
+        // 5. VmBootHealthAdvisor audit + 1-tap auto-optimize
+        val brokenVm = VirtualMachineEntity(
+            name = "Misconfigured ARM64",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 4,
+            ramLimitMb = 12288,
+            primaryImageUri = "/sdcard/win11.qcow2",
+            primaryImageName = "win11.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 1024L,
+            vgaCard = "vmware-svga",
+            cpuModel = "Skylake-Client",
+            ioThreadEnabled = false,
+            diskCacheMode = "writethrough",
+            virtioRngEnabled = false
+        )
+        val host = com.example.engine.HostSystemSpecs(
+            socLabel = "Qualcomm Snapdragon 8 Gen 3",
+            supportedAbis = listOf("arm64-v8a"),
+            cpuCoreCount = 8,
+            totalRamMb = 8192,
+            availableRamMb = 4096,
+            hostNetworkConnected = true,
+            hostNetworkTransport = "Wi-Fi",
+            hostRxBytes = 0L,
+            hostTxBytes = 0L
+        )
+        val report = com.example.engine.VmBootHealthAdvisor.auditVm(brokenVm, host)
+        assertTrue(report.canAutoOptimize)
+        assertFalse(report.hasBlockingIssue)
+        assertTrue(report.score < 85)
+
+        val fixed = com.example.engine.VmBootHealthAdvisor.applyAutoOptimize(brokenVm, host)
+        assertTrue(fixed.ramLimitMb <= com.example.engine.VmBootHealthAdvisor.computeSafeRamCapMb(8192))
+        assertTrue(fixed.ioThreadEnabled)
+        assertTrue(fixed.virtioRngEnabled)
+        assertTrue(fixed.vgaCard in armGpus)
+        assertTrue(fixed.cpuModel in armCpus || fixed.cpuModel == "AUTO_FAST")
     }
 }
+
 
 
 

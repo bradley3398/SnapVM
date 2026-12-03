@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  publish_gh_pages_branch:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Public Repository
@@ -30,8 +30,9 @@ jobs:
           test -f docs/robots.txt
           ls -lh docs/ docs/assets/ docs/screenshots/
 
-      - name: Publish /docs to gh-pages Branch (Zero-Config GitHub Pages)
-        continue-on-error: true
+      - name: Publish /docs to gh-pages Branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -39,13 +40,48 @@ jobs:
           cp -r docs/. "$WORK_TREE/"
           touch "$WORK_TREE/.nojekyll"
           cd "$WORK_TREE"
-          git init
-          git checkout -b gh-pages
+          git init -b gh-pages
           git add -A
           git commit -m "Deploy SnapVM Studio Website to GitHub Pages"
           git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
 
-      - name: Configure & Enable GitHub Pages (Actions Source)
+      - name: Ensure GitHub Pages Site Is Enabled (via GitHub API)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          STATUS=$(curl -s -o /tmp/pages_get.json -w "%{http_code}" \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages")
+          echo "GET /pages HTTP status: ${STATUS}"
+          if [ "$STATUS" = "404" ]; then
+            CREATE_STATUS=$(curl -s -o /tmp/pages_post.json -w "%{http_code}" -X POST \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages" \
+              -d '{"build_type":"workflow","source":{"branch":"main","path":"/docs"}}')
+            echo "POST /pages (workflow) HTTP status: ${CREATE_STATUS}"
+            cat /tmp/pages_post.json || true
+            if [ "$CREATE_STATUS" != "201" ] && [ "$CREATE_STATUS" != "409" ]; then
+              curl -s -X POST \
+                -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages" \
+                -d '{"source":{"branch":"gh-pages","path":"/"}}' || true
+            fi
+          fi
+
+  deploy_pages_action:
+    needs: publish_gh_pages_branch
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout Public Repository
+        uses: actions/checkout@v4
+
+      - name: Configure GitHub Pages
         id: pages_config
         continue-on-error: true
         uses: actions/configure-pages@v5
@@ -53,6 +89,7 @@ jobs:
           enablement: true
 
       - name: Upload /docs Website & Screenshots Artifact
+        if: steps.pages_config.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: './docs'
@@ -60,5 +97,4 @@ jobs:
       - name: Deploy to GitHub Pages Environment
         id: deployment
         if: steps.pages_config.outcome == 'success'
-        continue-on-error: true
         uses: actions/deploy-pages@v4

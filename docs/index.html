@@ -47,6 +47,46 @@
     }
   }
   </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Can I run Windows games and 3D applications in SnapVM Studio?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Linux guests can use VirGL 3D or Vulkan Venus (-device virtio-vga-venus / virtio-gpu-rutabaga) with -display sdl,gl=on, while Windows 7/10/11 guests work with classic PC and DirectX/OpenGL titles using SoftGPU, DXVK Vulkan-Direct3D, ViGEmBus Gamepad, VMware SVGA, or QXL WDDM drivers paired with Max Turbo (6 vCPU, 512M TB, 144 Hz + RGB565)."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do I add a new hard drive or expand existing VM storage?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Open the Disks tab to generate QCOW2, RAW, VMDK, VHDX, VHD, or VDI virtual drives with qemu-img (or resize and compact existing disks), choose any SAF folder, and tap Mount Disk on any VM card."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does SnapVM Studio require root access or Termux?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. SnapVM Studio bundles full QEMU 11.1.4 and 137 aligned arm64-v8a libraries directly inside the APK and executes them natively from Android nativeLibraryDir with zero proot and zero root required."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do I install Windows 7, Windows 10, or Windows 11 ARM64 cleanly?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Create a VM with a fresh QCOW2 disk, mount your Windows ISO, and launch. SnapVM Studio automatically sends Space + Enter when the UEFI Press any key to boot from CD or DVD prompt appears, and you can attach the VirtIO Drivers ISO for fast storage, VirtIO-Net, and HDA audio."
+        }
+      }
+    ]
+  }
+  </script>
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -697,6 +737,92 @@
       color: #FFFFFF;
     }
 
+    /* Interactive FAQ Accordion */
+    .faq-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.9rem;
+    }
+    .faq-item {
+      background: var(--surface);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .faq-item[open] {
+      border-color: var(--border-strong);
+      box-shadow: 0 14px 36px rgba(2, 132, 199, 0.14);
+    }
+    .faq-item.hidden {
+      display: none;
+    }
+    .faq-item summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 1.25rem 1.45rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      font-weight: 700;
+      font-size: 1.02rem;
+      color: #FFFFFF;
+      user-select: none;
+    }
+    .faq-item summary::-webkit-details-marker {
+      display: none;
+    }
+    .faq-q-left {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .faq-badge {
+      font-size: 0.7rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--cyan);
+      background: rgba(34, 211, 238, 0.1);
+      border: 1px solid rgba(34, 211, 238, 0.28);
+      padding: 0.2rem 0.58rem;
+      border-radius: 999px;
+    }
+    .faq-chevron {
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: rgba(34, 211, 238, 0.1);
+      border: 1px solid rgba(34, 211, 238, 0.26);
+      color: var(--cyan);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.1rem;
+      font-weight: 700;
+      transition: transform 0.2s ease, background 0.2s ease;
+    }
+    .faq-item[open] .faq-chevron {
+      transform: rotate(45deg);
+      background: rgba(16, 185, 129, 0.18);
+      border-color: rgba(16, 185, 129, 0.42);
+      color: var(--emerald-bright);
+    }
+    .faq-answer {
+      padding: 0 1.45rem 1.35rem;
+      color: var(--text-soft);
+      font-size: 0.93rem;
+      border-top: 1px solid rgba(148, 163, 184, 0.12);
+      padding-top: 1rem;
+    }
+    .faq-answer p + p {
+      margin-top: 0.6rem;
+    }
+
     /* Code Block */
     pre {
       background: var(--code-bg);
@@ -844,8 +970,9 @@
       <nav class="nav-links" aria-label="Primary navigation">
         <a href="#features">Features</a>
         <a href="#screenshots">Screenshots</a>
-        <a href="#hardware">Hardware Matrix</a>
         <a href="#download">Download APK</a>
+        <a href="#faq">FAQ</a>
+        <a href="#hardware">Hardware Matrix</a>
         <a href="https://github.com/bradley3398/SnapVM-Studio" target="_blank" rel="noopener">GitHub</a>
       </nav>
 
@@ -1191,6 +1318,118 @@
       </div>
     </section>
 
+    <!-- Frequently Asked Questions -->
+    <section id="faq" class="section">
+      <span class="section-eyebrow">Quick Onboarding &amp; Answers</span>
+      <h2 class="section-title">Frequently Asked Questions</h2>
+      <p class="section-lead">
+        Clear answers on Windows gaming, adding virtual hard drives, hardware acceleration, and getting your first VM running cleanly in minutes.
+      </p>
+
+      <div class="filter-bar" role="tablist" aria-label="Filter frequently asked questions">
+        <button class="filter-btn faq-filter-btn active" data-faq-filter="all" type="button">All Questions (7)</button>
+        <button class="filter-btn faq-filter-btn" data-faq-filter="gaming" type="button">Gaming, 3D &amp; Audio</button>
+        <button class="filter-btn faq-filter-btn" data-faq-filter="storage" type="button">Drives &amp; Backups</button>
+        <button class="filter-btn faq-filter-btn" data-faq-filter="setup" type="button">Windows &amp; Engine Setup</button>
+      </div>
+
+      <div class="faq-list" id="faq-list">
+        <details class="faq-item" data-faq-category="gaming" open>
+          <summary>
+            <span class="faq-q-left">
+              <span class="faq-badge">Gaming &amp; 3D</span>
+              <span>Can I run Windows games and 3D applications?</span>
+            </span>
+            <span class="faq-chevron" aria-hidden="true">+</span>
+          </summary>
+          <div class="faq-answer">
+            <p>Yes — SnapVM Studio handles classic PC games, DirectX 7–11/OpenGL titles, and 3D Linux desktops right on your phone. For Linux guests, enable <strong>VirGL 3D</strong> or <strong>Vulkan Venus</strong> (<code>virtio-vga-venus</code>, <code>virtio-gpu-rutabaga</code>) with <code>-display sdl,gl=on</code> to tap into your device's GPU via OpenGL ES 3.2 and Vulkan/Zink.</p>
+            <p>For Windows 7, Windows 10, and Windows 11, pair <strong>VMware SVGA-II</strong> or <strong>QXL</strong> with SnapVM's expanded <strong>Drivers ISO</strong> pack (SoftGPU, DXVK Vulkan-Direct3D, ViGEmBus Xbox 360 Controller, Virtual 120Hz+ HDR Monitor, WinFsp Shared Folders, and Red Hat VirtIO) and switch the VM card to <strong>Max Turbo</strong> (6 vCPUs, 512 MB TB cache, up to 144 Hz + RGB565 video) for ultra-smooth frame pacing.</p>
+          </div>
+        </details>
+
+        <details class="faq-item" data-faq-category="storage" open>
+          <summary>
+            <span class="faq-q-left">
+              <span class="faq-badge">Storage</span>
+              <span>How do I add a new hard drive or expand existing storage?</span>
+            </span>
+            <span class="faq-chevron" aria-hidden="true">+</span>
+          </summary>
+          <div class="faq-answer">
+            <p>Open the <strong>Disks</strong> tab and use the built-in <code>qemu-img</code> Creator to build a brand-new virtual drive in <code>.qcow2</code>, <code>.raw</code>, <code>.vmdk</code>, <code>.vhdx</code>, <code>.vhd</code>, or <code>.vdi</code> format up to your desired capacity. You can save disks in app storage or pick any external folder with Android's folder picker.</p>
+            <p>Once created, tap <strong>Mount Disk</strong> on any VM card (or in Edit VM -> Storage) to attach it, or use the Disks tab actions to <strong>Resize (+GB)</strong>, <strong>Compact</strong>, or <strong>Repair QCOW2</strong> drives anytime without third-party tools.</p>
+          </div>
+        </details>
+
+        <details class="faq-item" data-faq-category="setup">
+          <summary>
+            <span class="faq-q-left">
+              <span class="faq-badge">Windows Setup</span>
+              <span>How do I install Windows 7, Windows 10, or Windows 11 ARM64 cleanly?</span>
+            </span>
+            <span class="faq-chevron" aria-hidden="true">+</span>
+          </summary>
+          <div class="faq-answer">
+            <p>Tap <strong>New VM</strong>, pick the matching OS preset (Windows 11 ARM64 for Snapdragon, or Windows 10/7 x64), create a blank <code>QCOW2</code> disk, and select your installer ISO. SnapVM Studio automatically detects the 5-second <em>"Press any key to boot from CD or DVD"</em> prompt and injects Space + Enter via UEFI Serial and QMP so setup starts automatically.</p>
+            <p>You can attach the built-in <strong>VirtIO Drivers ISO</strong> during setup to detect VirtIO NVMe/SCSI disks, Gigabit Ethernet, and <code>ich9-intel-hda</code> audio. Once Windows completes installation, tap <strong>Eject ISO</strong> so subsequent boots load straight from your virtual drive.</p>
+          </div>
+        </details>
+
+        <details class="faq-item" data-faq-category="setup">
+          <summary>
+            <span class="faq-q-left">
+              <span class="faq-badge">Architecture</span>
+              <span>Does SnapVM Studio require root access or Termux?</span>
+            </span>
+            <span class="faq-chevron" aria-hidden="true">+</span>
+          </summary>
+          <div class="faq-answer">
+            <p>No root and no Termux installation are needed. SnapVM Studio bundles full <strong>QEMU 11.1.4</strong> (<code>aarch64</code>, <code>x86_64</code>, <code>i386</code>, and <code>qemu-img</code>) plus 137 16 KB-aligned ARM64 shared libraries inside the single APK, executing directly from Android's <code>nativeLibraryDir</code> with zero <code>proot</code> layer.</p>
+          </div>
+        </details>
+
+        <details class="faq-item" data-faq-category="setup">
+          <summary>
+            <span class="faq-q-left">
+              <span class="faq-badge">Performance</span>
+              <span>Why isn't KVM available on some phones, and how fast is Native TCG?</span>
+            </span>
+            <span class="faq-chevron" aria-hidden="true">+</span>
+          </summary>
+          <div class="faq-answer">
+            <p>Android OEM firmware restricts <code>/dev/kvm</code> access on most non-rooted retail devices unless vendor Android Virtualization Framework (AVF) permissions are granted. Whenever KVM isn't exposed, SnapVM Studio automatically engages multi-threaded <strong>MTTCG</strong> pinned to your SoC's prime performance cores with <code>IOThread0</code>, up to 512–2048 MB translation block caching, and <code>pauth-impdef=on</code> for ARM64 guests.</p>
+          </div>
+        </details>
+
+        <details class="faq-item" data-faq-category="gaming">
+          <summary>
+            <span class="faq-q-left">
+              <span class="faq-badge">Display &amp; Audio</span>
+              <span>How do I get the smoothest FPS and working guest sound?</span>
+            </span>
+            <span class="faq-chevron" aria-hidden="true">+</span>
+          </summary>
+          <div class="faq-answer">
+            <p>On the Live Display screen, SnapVM uses a zero-recomposition hardware-accelerated <code>NativeDisplaySurfaceView</code> paired with <code>Surface.setFrameRate()</code> tuning up to <strong>144 Hz</strong>, 16-bit RGB565 Turbo video streaming, or full QEMU <code>-display sdl,gl=on</code> when SDL2/Termux-X11 is active. Enable <strong>Audio Output</strong> in Edit VM -> Display &amp; Audio to attach <code>ich9-intel-hda</code>, <code>hda-micro</code>, <code>gus</code>, or <code>virtio-sound-pci</code> via <code>spice</code>, <code>pa</code> (PulseAudio), or live Android AudioTrack PCM, and monitor live devices anytime with the built-in <strong>QMP Inspector</strong>.</p>
+          </div>
+        </details>
+
+        <details class="faq-item" data-faq-category="storage">
+          <summary>
+            <span class="faq-q-left">
+              <span class="faq-badge">Portability</span>
+              <span>How do I back up or share a VM config to another device?</span>
+            </span>
+            <span class="faq-chevron" aria-hidden="true">+</span>
+          </summary>
+          <div class="faq-answer">
+            <p>Tap <strong>Export VM Config</strong> on any VM card to package its complete JSON hardware profile together with its persistent per-VM <code>vars.fd</code> UEFI NVRAM store into a portable <code>.snapvm</code> archive in <code>/Download/SnapVM_Exports</code>. On any other device, tap <strong>Import .snapvm</strong> (or <strong>Import .cvbi</strong> for Vectras packages) to restore it immediately.</p>
+          </div>
+        </details>
+      </div>
+    </section>
+
     <!-- Hardware Matrix -->
     <section id="hardware" class="section">
       <span class="section-eyebrow">Virtual Hardware &amp; Bootloaders</span>
@@ -1210,11 +1449,11 @@
           <tbody>
             <tr>
               <td><strong>3D Graphics &amp; VGA</strong></td>
-              <td><code>virtio-vga-gl</code>, <code>virtio-gpu-gl-pci</code>, <code>virtio-gpu-pci</code>, <code>vmware-svga</code> (128MB WDDM), <code>qxl-vga</code> (SPICE WDDM), <code>VGA</code> (std), <code>bochs-display</code>, <code>cirrus-vga</code>, <code>ati-vga</code>, <code>ramfb</code> (ARM64)</td>
+              <td><code>virtio-vga-venus</code>, <code>virtio-gpu-gl-venus</code>, <code>virtio-gpu-rutabaga</code>, <code>virtio-vga-gl</code>, <code>virtio-gpu-gl-pci</code>, <code>virtio-gpu-pci</code>, <code>vmware-svga</code> (128MB WDDM), <code>qxl-vga</code>, <code>qxl</code>, <code>secondary-vga</code>, <code>VGA</code> (std), <code>bochs-display</code>, <code>cirrus-vga</code>, <code>ati-vga</code>, <code>ati-rage128</code>, <code>ati-rv100</code>, <code>ramfb</code> (ARM64)</td>
             </tr>
             <tr>
-              <td><strong>Display Pipelines</strong></td>
-              <td>Full QEMU <code>-display sdl,gl=on</code> (auto-detected), Zero-Recomposition <code>NativeDisplaySurfaceView</code> (VNC + RGB565 turbo), SPICE Server, External <code>aSPICE</code> / <code>RDP</code> / <code>VNC</code> 1-tap launchers</td>
+              <td><strong>CPUs &amp; Display</strong></td>
+              <td>Snapdragon 8 Elite Gen 2 / Gen 3 / X2 Elite, Ampere Altra, Fujitsu A64FX, EPYC Genoa/Rome, Intel Granite/Sapphire Rapids, Core2Duo, Pentium III • Up to <strong>144 Hz</strong> <code>Surface.setFrameRate</code> + <code>NativeDisplaySurfaceView</code> + SDL2 GL</td>
             </tr>
             <tr>
               <td><strong>Bootloaders &amp; ROMs</strong></td>
@@ -1222,15 +1461,15 @@
             </tr>
             <tr>
               <td><strong>Storage Controllers</strong></td>
-              <td><code>virtio-blk-pci</code> (IOThread), <code>virtio-scsi-pci</code> (Multi-Queue), <code>nvme</code> (PCIe NVMe), <code>ich9-ahci</code> (SATA), <code>megasas-gen2</code>, <code>sdhci-pci</code>, <code>ide-hd</code>, <code>usb-storage</code></td>
+              <td><code>virtio-blk-pci</code> (IOThread), <code>virtio-scsi-pci</code> (Multi-Queue), <code>nvme</code> (PCIe NVMe), <code>pvscsi</code> (VMware PVSCSI), <code>lsi53c810</code>, <code>ich9-ahci</code> (SATA), <code>megasas-gen2</code>, <code>sdhci-pci</code>, <code>ide-hd</code>, <code>usb-storage</code></td>
             </tr>
             <tr>
               <td><strong>Audio Engine</strong></td>
-              <td><code>ich9-intel-hda</code> + <code>hda-duplex</code>, <code>intel-hda</code>, <code>virtio-sound-pci</code>, <code>AC97</code>, <code>es1370</code>, <code>sb16</code>, <code>usb-audio</code> — routed via <code>spice</code>, <code>pa</code> (PulseAudio), or live Android AudioTrack PCM</td>
+              <td><code>ich9-intel-hda</code> + <code>hda-duplex</code> / <code>hda-micro</code>, <code>intel-hda</code>, <code>virtio-sound-pci</code>, <code>AC97</code>, <code>gus</code> (Gravis Ultrasound), <code>es1370</code>, <code>sb16</code>, <code>usb-audio</code> — routed via <code>spice</code>, <code>pa</code>, or live Android PCM</td>
             </tr>
             <tr>
               <td><strong>Network &amp; USB</strong></td>
-              <td><code>virtio-net-pci</code>, <code>e1000e</code>, <code>e1000</code>, <code>rtl8139</code>, <code>vmxnet3</code> (SLIRP NAT + port forwarding) • <code>qemu-xhci</code> (USB 3.0), <code>usb-ehci</code>, <code>piix3-usb-uhci</code></td>
+              <td><code>virtio-net-pci</code>, <code>e1000e</code>, <code>e1000</code>, <code>rtl8139</code>, <code>vmxnet3</code>, <code>i82550</code>, <code>i82557b</code>, <code>sungem</code> (SLIRP NAT + QMP Inspector Live NIC Up/Down) • <code>qemu-xhci</code>, <code>usb-ehci</code>, <code>piix3-usb-uhci</code></td>
             </tr>
           </tbody>
         </table>
@@ -1410,6 +1649,20 @@ gradle :app:assembleDebug</code></pre>
         card.addEventListener("click", function () {
           const currentVisible = shotCards.filter(function (c) { return !c.classList.contains("hidden"); });
           openLightbox(currentVisible.indexOf(card));
+        });
+      });
+
+      // 4. Interactive FAQ Category Filter
+      const faqFilterBtns = Array.from(document.querySelectorAll(".faq-filter-btn"));
+      const faqItems = Array.from(document.querySelectorAll(".faq-item"));
+      faqFilterBtns.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const filter = btn.getAttribute("data-faq-filter");
+          faqFilterBtns.forEach(function (b) { b.classList.toggle("active", b === btn); });
+          faqItems.forEach(function (item) {
+            const matches = filter === "all" || item.getAttribute("data-faq-category") === filter;
+            item.classList.toggle("hidden", !matches);
+          });
         });
       });
 

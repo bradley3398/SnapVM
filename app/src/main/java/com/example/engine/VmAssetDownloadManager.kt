@@ -333,6 +333,50 @@ enum class VmAssetId(
         approximateSizeLabel = "~5.8 GB",
         desktopEnvironment = "Ubuntu PC GNOME GUI"
     ),
+    LINUX_MINT_XFCE_X64_ISO(
+        fileName = "linuxmint-22-xfce-64bit.iso",
+        title = "Linux Mint 22 XFCE Lightweight Desktop (x86_64)",
+        subtitle = "Fast, low-overhead XFCE desktop edition of Linux Mint 22 with full browser, terminal, and flatpak app store.",
+        defaultUrl = "https://mirrors.edge.kernel.org/linuxmint/stable/22/linuxmint-22-xfce-64bit.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~2.7 GB",
+        desktopEnvironment = "Mint XFCE GUI"
+    ),
+    XUBUNTU_2404_X64_ISO(
+        fileName = "xubuntu-24.04.2-desktop-amd64.iso",
+        title = "Xubuntu 24.04 LTS Desktop (x86_64 XFCE)",
+        subtitle = "Official Ubuntu flavor with sleek XFCE4 desktop — boots fast and renders smoothly at 60-144 Hz under QEMU.",
+        defaultUrl = "https://cdimage.ubuntu.com/xubuntu/releases/24.04/release/xubuntu-24.04.2-desktop-amd64.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~3.9 GB",
+        desktopEnvironment = "Xubuntu XFCE4 GUI"
+    ),
+    LUBUNTU_2404_X64_ISO(
+        fileName = "lubuntu-24.04.2-desktop-amd64.iso",
+        title = "Lubuntu 24.04 LTS LXQt Desktop (x86_64)",
+        subtitle = "Lightweight Qt-powered Lubuntu graphical desktop tuned for fast x86_64 emulation and low RAM usage.",
+        defaultUrl = "https://cdimage.ubuntu.com/lubuntu/releases/24.04/release/lubuntu-24.04.2-desktop-amd64.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~3.2 GB",
+        desktopEnvironment = "Lubuntu LXQt GUI"
+    ),
+    FREEBSD_14_X64_ISO(
+        fileName = "FreeBSD-14.2-RELEASE-amd64-disc1.iso",
+        title = "FreeBSD 14.2 RELEASE (x86_64 UNIX Workstation)",
+        subtitle = "Official FreeBSD 14.2 64-bit UNIX disc1 installer with ZFS, DTrace, and pkg ports ecosystem.",
+        defaultUrl = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/14.2/FreeBSD-14.2-RELEASE-amd64-disc1.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~1.1 GB",
+        desktopEnvironment = "FreeBSD 14 x64"
+    ),
 
     // 4. Pre-Installed Ready-to-Boot QCOW2 Disks (Zero Installer Wait)
     DEBIAN_NOCLOUD_ARM64_QCOW2(
@@ -401,6 +445,39 @@ enum class VmAssetId(
         approximateSizeLabel = "~110 MB",
         desktopEnvironment = "Instant Boot QCOW2"
     ),
+    ALMALINUX_9_ARM64_QCOW2(
+        fileName = "AlmaLinux-9-GenericCloud-latest.aarch64.qcow2",
+        title = "AlmaLinux 9 ARM64 Pre-Installed Cloud QCOW2",
+        subtitle = "Enterprise RHEL-compatible AlmaLinux 9 ARM64 QCOW2 image with VirtIO storage/network drivers pre-loaded.",
+        defaultUrl = "https://repo.almalinux.org/almalinux/9/cloud/aarch64/images/AlmaLinux-9-GenericCloud-latest.aarch64.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~560 MB",
+        desktopEnvironment = "AlmaLinux 9 QCOW2"
+    ),
+    ROCKY_9_ARM64_QCOW2(
+        fileName = "Rocky-9-GenericCloud.aarch64.qcow2",
+        title = "Rocky Linux 9 ARM64 Pre-Installed Cloud QCOW2",
+        subtitle = "Official Rocky Linux 9 ARM64 GenericCloud QCOW2 virtual hard drive — boots cleanly on ARM64 UEFI.",
+        defaultUrl = "https://download.rockylinux.org/pub/rocky/9/images/aarch64/Rocky-9-GenericCloud-Base.latest.aarch64.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~610 MB",
+        desktopEnvironment = "Rocky 9 QCOW2"
+    ),
+    FREEBSD_14_ARM64_QCOW2(
+        fileName = "FreeBSD-14.2-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
+        title = "FreeBSD 14.2 ARM64 CloudInit Image (.qcow2.xz)",
+        subtitle = "Official FreeBSD 14.2 native ARM64 pre-installed disk image with pkg, ZFS/UFS and e1000e/VirtIO support.",
+        defaultUrl = "https://download.freebsd.org/releases/VM-IMAGES/14.2-RELEASE/aarch64/Latest/FreeBSD-14.2-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~380 MB",
+        desktopEnvironment = "FreeBSD 14 ARM64"
+    ),
 
     // 5. Security, Kali & Server VMs
     KALI_LINUX_ARM64_ISO(
@@ -459,6 +536,17 @@ enum class VmAssetId(
         hasGuiDesktop = false,
         approximateSizeLabel = "~76 MB",
         desktopEnvironment = "Minimal CLI"
+    ),
+    GPARTED_LIVE_X64_ISO(
+        fileName = "gparted-live-1.7.0-1-amd64.iso",
+        title = "GParted Live 1.7 Partition & Rescue Desktop (x86_64)",
+        subtitle = "Bootable Linux graphical disk partitioning & recovery suite — resize QCOW2 partitions, NTFS/EXT4/FAT32 volumes.",
+        defaultUrl = "https://downloads.sourceforge.net/gparted/gparted-live-1.7.0-1-amd64.iso",
+        category = VmAssetCategory.SERVER_SECURITY_CLI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~520 MB",
+        desktopEnvironment = "GParted Fluxbox GUI"
     ),
 
     // 5. UEFI Firmware, SeaBIOS & VirtIO Driver ISOs

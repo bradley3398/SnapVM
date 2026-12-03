@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Build
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import com.example.engine.VncClient
@@ -63,6 +64,9 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     @Volatile
     private var activeButtonMask: Int = 0
 
+    @Volatile
+    private var targetRefreshHz: Int = 120
+
     private var attachedClient: VncClient? = null
 
     private val frameListener = VncClient.NativeFrameListener { bmp, _, _ ->
@@ -113,14 +117,45 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         }
     }
 
+    fun updateTargetRefreshRate(fpsHz: Int) {
+        val clamped = fpsHz.coerceIn(30, 144)
+        if (clamped == targetRefreshHz) return
+        targetRefreshHz = clamped
+        if (surfaceReady) {
+            applySurfaceFrameRate()
+        }
+    }
+
+    private fun applySurfaceFrameRate() {
+        val surface = holder.surface ?: return
+        if (!surface.isValid) return
+        val hz = targetRefreshHz.toFloat()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                surface.setFrameRate(
+                    hz,
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.CHANGE_FRAME_RATE_ALWAYS
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                surface.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
+        applySurfaceFrameRate()
         attachedClient?.latestNativeBitmap()?.let { latestBitmap = it }
         renderFrameNow()
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         surfaceReady = width > 0 && height > 0
+        if (surfaceReady) {
+            applySurfaceFrameRate()
+        }
         renderFrameNow()
     }
 

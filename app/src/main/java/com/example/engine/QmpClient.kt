@@ -4,6 +4,8 @@ import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -14,6 +16,25 @@ data class QmpResponse(
     val success: Boolean,
     val rawJson: String,
     val message: String
+)
+
+data class QmpBlockDeviceInfo(
+    val device: String,
+    val insertedFile: String?,
+    val readOnly: Boolean,
+    val removable: Boolean,
+    val trayOpen: Boolean
+)
+
+data class QmpLiveInspectorSnapshot(
+    val running: Boolean = false,
+    val status: String = "unknown",
+    val qemuVersion: String = "unknown",
+    val kvmEnabled: Boolean = false,
+    val kvmPresent: Boolean = false,
+    val balloonActualMb: Int? = null,
+    val blockDevices: List<QmpBlockDeviceInfo> = emptyList(),
+    val refreshedAtMs: Long = System.currentTimeMillis()
 )
 
 /**
@@ -116,6 +137,97 @@ class QmpClient {
 
     suspend fun queryCpusFast(socketPath: String): QmpResponse {
         return executeCommand(socketPath, """{"execute":"query-cpus-fast"}""", "Queried active vCPU threads")
+    }
+
+    suspend fun queryVersion(socketPath: String): QmpResponse {
+        return executeCommand(socketPath, """{"execute":"query-version"}""", "Queried QEMU version via QMP")
+    }
+
+    suspend fun queryKvm(socketPath: String): QmpResponse {
+        return executeCommand(socketPath, """{"execute":"query-kvm"}""", "Queried KVM acceleration state via QMP")
+    }
+
+    suspend fun queryBlock(socketPath: String): QmpResponse {
+        return executeCommand(socketPath, """{"execute":"query-block"}""", "Queried block devices via QMP")
+    }
+
+    suspend fun setLinkStatus(socketPath: String, netDeviceName: String = "net0", up: Boolean): QmpResponse {
+        val payload = buildSetLinkJson(netDeviceName, up)
+        val stateLabel = if (up) "UP" else "DOWN"
+        return executeCommand(socketPath, payload, "Guest NIC '$netDeviceName' link set $stateLabel via QMP")
+    }
+
+    suspend fun injectNmi(socketPath: String): QmpResponse {
+        return executeCommand(socketPath, """{"execute":"inject-nmi"}""", "Injected Non-Maskable Interrupt (NMI) via QMP")
+    }
+
+    suspend fun queryLiveInspectorSnapshot(socketPath: String): QmpLiveInspectorSnapshot? = withContext(Dispatchers.IO) {
+        val socketFile = File(socketPath)
+        if (!socketFile.exists()) return@withContext null
+
+        val localSocket = LocalSocket()
+        try {
+            localSocket.connect(
+                LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM)
+            )
+            localSocket.soTimeout = 2500
+
+            val reader = BufferedReader(InputStreamReader(localSocket.inputStream, StandardCharsets.UTF_8))
+            val writer = OutputStreamWriter(localSocket.outputStream, StandardCharsets.UTF_8)
+
+            val greeting = reader.readLine() ?: ""
+            if (!greeting.contains("QMP")) return@withContext null
+
+            writer.write("""{"execute":"qmp_capabilities"}""" + "\n")
+            writer.flush()
+            readNonEventReply(reader)
+
+            fun runRaw(cmd: String): String {
+                writer.write(cmd + "\n")
+                writer.flush()
+                return readNonEventReply(reader)
+            }
+
+            val statusRaw = runRaw("""{"execute":"query-status"}""")
+            val versionRaw = runRaw("""{"execute":"query-version"}""")
+            val kvmRaw = runRaw("""{"execute":"query-kvm"}""")
+            val balloonRaw = runRaw("""{"execute":"query-balloon"}""")
+            val blockRaw = runRaw("""{"execute":"query-block"}""")
+
+            val (running, statusStr) = parseStatusJson(statusRaw)
+            val versionStr = parseVersionJson(versionRaw)
+            val (kvmEnabled, kvmPresent) = parseKvmJson(kvmRaw)
+            val balloonMb = parseBalloonMbJson(balloonRaw)
+            val blocks = parseBlockJson(blockRaw)
+
+            QmpLiveInspectorSnapshot(
+                running = running,
+                status = statusStr,
+                qemuVersion = versionStr,
+                kvmEnabled = kvmEnabled,
+                kvmPresent = kvmPresent,
+                balloonActualMb = balloonMb,
+                blockDevices = blocks,
+                refreshedAtMs = System.currentTimeMillis()
+            )
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                localSocket.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun readNonEventReply(reader: BufferedReader): String {
+        var line = reader.readLine() ?: ""
+        var attempts = 0
+        while (line.contains("\"event\"") && attempts < 6) {
+            line = reader.readLine() ?: ""
+            attempts++
+        }
+        return line
     }
 
     suspend fun sendKeys(
@@ -275,6 +387,94 @@ class QmpClient {
     }
 
     companion object {
+        fun buildSetLinkJson(netDeviceName: String = "net0", up: Boolean): String {
+            val cleanName = netDeviceName.trim().replace("\"", "").ifBlank { "net0" }
+            return """{"execute":"set_link","arguments":{"name":"$cleanName","up":$up}}"""
+        }
+
+        fun parseStatusJson(rawJson: String): Pair<Boolean, String> {
+            if (rawJson.isBlank()) return false to "unknown"
+            return try {
+                val root = JSONObject(rawJson)
+                val ret = root.optJSONObject("return") ?: return false to "unknown"
+                val running = ret.optBoolean("running", false)
+                val status = ret.optString("status", if (running) "running" else "paused")
+                running to status
+            } catch (_: Exception) {
+                false to "unknown"
+            }
+        }
+
+        fun parseVersionJson(rawJson: String): String {
+            if (rawJson.isBlank()) return "unknown"
+            return try {
+                val root = JSONObject(rawJson)
+                val ret = root.optJSONObject("return") ?: return "unknown"
+                val qemu = ret.optJSONObject("qemu") ?: return "unknown"
+                val major = qemu.optInt("major", 0)
+                val minor = qemu.optInt("minor", 0)
+                val micro = qemu.optInt("micro", 0)
+                val pkg = ret.optString("package", "").trim()
+                val base = "$major.$minor.$micro"
+                if (pkg.isNotBlank()) "$base ($pkg)" else base
+            } catch (_: Exception) {
+                "unknown"
+            }
+        }
+
+        fun parseKvmJson(rawJson: String): Pair<Boolean, Boolean> {
+            if (rawJson.isBlank()) return false to false
+            return try {
+                val root = JSONObject(rawJson)
+                val ret = root.optJSONObject("return") ?: return false to false
+                ret.optBoolean("enabled", false) to ret.optBoolean("present", false)
+            } catch (_: Exception) {
+                false to false
+            }
+        }
+
+        fun parseBalloonMbJson(rawJson: String): Int? {
+            if (rawJson.isBlank() || rawJson.contains("\"error\"")) return null
+            return try {
+                val root = JSONObject(rawJson)
+                val ret = root.optJSONObject("return") ?: return null
+                val actualBytes = ret.optLong("actual", -1L)
+                if (actualBytes > 0L) (actualBytes / (1024L * 1024L)).toInt() else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun parseBlockJson(rawJson: String): List<QmpBlockDeviceInfo> {
+            if (rawJson.isBlank()) return emptyList()
+            return try {
+                val root = JSONObject(rawJson)
+                val arr: JSONArray = root.optJSONArray("return") ?: return emptyList()
+                val result = mutableListOf<QmpBlockDeviceInfo>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val dev = obj.optString("device", "block$i")
+                    val inserted = obj.optJSONObject("inserted")
+                    val file = inserted?.optString("file")?.takeIf { it.isNotBlank() }
+                    val ro = inserted?.optBoolean("ro", false) ?: false
+                    val removable = obj.optBoolean("removable", false)
+                    val trayOpen = obj.optBoolean("tray_open", false)
+                    result.add(
+                        QmpBlockDeviceInfo(
+                            device = dev,
+                            insertedFile = file,
+                            readOnly = ro,
+                            removable = removable,
+                            trayOpen = trayOpen
+                        )
+                    )
+                }
+                result
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
         fun buildSendKeyJson(qcodes: List<String>, holdTimeMs: Int = 150): String {
             val safeHold = holdTimeMs.coerceIn(20, 2000)
             val keyEntries = qcodes.joinToString(",") { raw ->

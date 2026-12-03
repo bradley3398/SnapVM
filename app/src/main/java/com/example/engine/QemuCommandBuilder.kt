@@ -169,14 +169,21 @@ object QemuCommandBuilder {
         "virtio-vga" to "VirtIO VGA — 2D High-Res (Win7/Win11 viogpudo)",
         "virtio-vga-gl" to "VirtIO VGA-GL — VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
         "virtio-gpu-gl-pci" to "VirtIO-GPU-GL PCI — VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
+        "virtio-vga-venus" to "VirtIO VGA Vulkan Venus 3D (hostmem=2G + blob + zero-copy)",
+        "virtio-gpu-gl-venus" to "VirtIO-GPU Vulkan Venus 3D (ARM64/x64 hostmem=2G + blob)",
+        "virtio-gpu-rutabaga" to "VirtIO-GPU Rutabaga GFXStream Vulkan (Cross-Domain)",
         "qxl-vga" to "QXL 128MB (Win7 XDDM 2D / Win8-11 WDDM-DOD — No Code 43)",
+        "qxl" to "QXL Secondary Display (Multi-Monitor / Paravirtual)",
         "intel-hd-graphics" to "Intel HD Graphics (Bochs-DRM / WDDM 128MB — Win7/10/11)",
         "intel-gvt-vgpu" to "Intel HD Graphics GVT-g / VirGL 3D (OpenGL/Aero)",
         "vmware-svga" to "VMware SVGA-II (2D XPDM only — WDDM 3D = Code 43)",
         "bochs-display" to "Bochs DRM / UEFI Display",
+        "secondary-vga" to "Secondary Bochs VGA (Multi-Head Display)",
         "std" to "Standard VBE VGA (64MB VRAM)",
         "cirrus-vga" to "Cirrus Logic GD5446 (Retro)",
-        "ati-vga" to "ATI Rage128 Pro / Radeon RV100",
+        "ati-vga" to "ATI Rage128 Pro (Default ati-vga)",
+        "ati-rage128" to "ATI Rage128 Pro AGP (ati-vga model=rage128p)",
+        "ati-rv100" to "ATI Radeon 7000 / RV100 (ati-vga model=rv100)",
         "ramfb" to "ARM64 UEFI RamFB"
     )
 
@@ -209,6 +216,18 @@ object QemuCommandBuilder {
                 driverStackLabel = "VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
                 supportsHardware3d = true
             )
+            "virtio-vga-venus", "virtio-gpu-gl-venus" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-virtio.bin",
+                driverStackLabel = "Vulkan Venus 3D + VirGL Blob (Mesa Turnip/Zink + DXVK)",
+                supportsHardware3d = true
+            )
+            "virtio-gpu-rutabaga" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-virtio.bin",
+                driverStackLabel = "Rutabaga GFXStream Vulkan + Wayland/Surface Cross-Domain",
+                supportsHardware3d = true
+            )
             "virtio-vga" -> GpuFirmwareDriverProfile(
                 vgaCard = vgaCard,
                 romFileName = "vgabios-virtio.bin",
@@ -221,7 +240,7 @@ object QemuCommandBuilder {
                 driverStackLabel = "2D High-Res (Win7/Win11 viogpudo + VirtIO-Win)",
                 supportsHardware3d = false
             )
-            "qxl-vga" -> GpuFirmwareDriverProfile(
+            "qxl-vga", "qxl" -> GpuFirmwareDriverProfile(
                 vgaCard = vgaCard,
                 romFileName = "vgabios-qxl.bin",
                 driverStackLabel = "QXL-WDDM-DOD + SPICE Guest Tools (+ SoftGPU/Mesa3D)",
@@ -245,7 +264,7 @@ object QemuCommandBuilder {
                 driverStackLabel = "VMware Tools SVGA-II 2D XPDM (+ SoftGPU 3D)",
                 supportsHardware3d = false
             )
-            "bochs-display" -> GpuFirmwareDriverProfile(
+            "bochs-display", "secondary-vga" -> GpuFirmwareDriverProfile(
                 vgaCard = vgaCard,
                 romFileName = "vgabios-bochs-display.bin",
                 driverStackLabel = "Bochs DRM / UEFI GOP (+ SoftGPU / Mesa3D)",
@@ -263,7 +282,7 @@ object QemuCommandBuilder {
                 driverStackLabel = "Cirrus Logic GD5446 Inbox (+ SoftGPU)",
                 supportsHardware3d = false
             )
-            "ati-vga" -> GpuFirmwareDriverProfile(
+            "ati-vga", "ati-rage128", "ati-rv100" -> GpuFirmwareDriverProfile(
                 vgaCard = vgaCard,
                 romFileName = "vgabios-ati.bin",
                 driverStackLabel = "ATI Rage128 Pro / Radeon RV100 (+ SoftGPU)",
@@ -287,10 +306,12 @@ object QemuCommandBuilder {
     val SOUND_CARD_OPTIONS = listOf(
         "intel-hda" to "Intel HD Audio (Windows/macOS/Linux)",
         "ich9-intel-hda" to "ICH9 Intel HD Audio (Q35/Win7+)",
+        "hda-micro" to "Intel HDA Micro Codec (Low-Overhead Stereo)",
         "virtio-sound-pci" to "VirtIO Sound PCI (Low Latency)",
         "AC97" to "Intel 82801AA AC'97 (XP/Win7/Linux)",
         "es1370" to "Creative AudioPCI ES1370 (Retro PCI)",
         "sb16" to "Creative Sound Blaster 16 (ISA/DOS)",
+        "gus" to "Gravis UltraSound GF1 (ISA Retro DOS MIDI)",
         "adlib" to "Yamaha YM3812 AdLib OPL2",
         "cs4231a" to "Crystal CS4231A Audio",
         "usb-audio" to "USB Audio Class 2.0 (xHCI)",
@@ -304,6 +325,9 @@ object QemuCommandBuilder {
         "e1000-82545em" to "Intel 82545EM Server Gigabit (Win7/2008)",
         "rtl8139" to "Realtek RTL8139C+ Fast Ethernet (XP/7)",
         "vmxnet3" to "VMware Paravirtual VMXNET3 10GbE",
+        "i82550" to "Intel 82550 PRO/100+ Ethernet (Legacy Win/BSD/DOS)",
+        "i82557b" to "Intel 82557B EtherExpress PRO/100B",
+        "sungem" to "Sun GEM Gigabit Ethernet (Linux/BSD/Darwin)",
         "pcnet" to "AMD PCnet-FAST III (Am79C973)",
         "tulip" to "DEC 21143 Tulip 100Mbps PCI",
         "usb-net" to "USB RNDIS / CDC Ethernet Adapter",
@@ -314,7 +338,9 @@ object QemuCommandBuilder {
         "virtio-blk" to "VirtIO-Block IOThread (viostor Fastest)",
         "nvme" to "PCIe NVMe 1.4 SSD (stornvme Win7KB/10/11)",
         "ahci" to "Intel ICH9 SATA / AHCI 6Gbps (msahci Win7/Vista)",
+        "pvscsi" to "VMware Paravirtual SCSI HBA (ESXi/Linux/Win)",
         "lsi-scsi" to "LSI Logic 53C895A Ultra2 SCSI (Win7/XP/2000)",
+        "lsi53c810" to "LSI Logic 53C810A Fast-SCSI (Legacy NT/DOS/BSD)",
         "megasas" to "LSI MegaRAID SAS 1078 (megasas Win7/Server)",
         "megasas-gen2" to "LSI MegaRAID SAS 2108 Gen2 RAID (Win7+)",
         "am53c974" to "AMD PCscsi AM53C974 (NT/98/2000/XP)",
@@ -346,6 +372,9 @@ object QemuCommandBuilder {
 
     val CPU_MODEL_OPTIONS = listOf(
         "SNAPDRAGON_X2_ELITE" to "Qualcomm Snapdragon X2 Elite (Oryon Gen 3 • Win11 ARM)",
+        "SNAPDRAGON_8_ELITE_GEN2" to "Qualcomm Snapdragon 8 Elite Gen 2 (SM8850 • 4.74GHz Oryon)",
+        "SNAPDRAGON_8_ELITE" to "Qualcomm Snapdragon 8 Elite (SM8750 • Oryon Mobile)",
+        "SNAPDRAGON_8_GEN3" to "Qualcomm Snapdragon 8 Gen 3 (SM8650 • Kryo ARMv9)",
         "SNAPDRAGON_X_ELITE_84" to "Qualcomm Snapdragon X Elite X1E-84-100 (4.2GHz • Win11 ARM)",
         "SNAPDRAGON_X_ELITE_80" to "Qualcomm Snapdragon X Elite X1E-80-100 (4.0GHz • Win11 ARM)",
         "SNAPDRAGON_X_ELITE_78" to "Qualcomm Snapdragon X Elite X1E-78-100 (3.4GHz • Win11 ARM)",
@@ -354,21 +383,33 @@ object QemuCommandBuilder {
         "SNAPDRAGON_8CX_GEN2_SQ2" to "Qualcomm Snapdragon 8cx Gen 2 / SQ2 (Kryo 495 • Fastest TCG)",
         "RENEGADE_SDM845" to "Project Renegade Snapdragon 845 (SDM845 • WoA EDK2)",
         "RENEGADE_SM8250_865" to "Project Renegade Snapdragon 865/888 (WoA EDK2/ACPI)",
-        "SNAPDRAGON_8_ELITE" to "Qualcomm Snapdragon 8 Elite (SM8750 • Oryon Mobile)",
+        "AMPERE_ALTRA" to "Ampere Altra Max M128 (Neoverse-N1 ARM64 Server)",
         "X86_ARM64_DYNAREC" to "x86_64 / i386 -> ARM64 JIT Translator (MTTCG Turbo)",
         "AUTO_FAST" to "Native Speed Auto (KVM host / ARM64 pauth-impdef)",
         "cortex-a78ae" to "ARM Cortex-A78AE (ARMv8.2 High-Efficiency)",
         "cortex-a76" to "ARM Cortex-A76 (Fast ARMv8.2 Native)",
+        "cortex-a72" to "ARM Cortex-A72 (Raspberry Pi 4 / Fast ARM64)",
         "cortex-a710" to "ARM Cortex-A710 (ARMv9 Performance)",
+        "cortex-a57" to "ARM Cortex-A57 (ARMv8.0 Baseline)",
         "cortex-a55" to "ARM Cortex-A55 (Little Core In-Order)",
         "cortex-a53" to "ARM Cortex-A53 (Raspberry Pi / Embedded)",
         "neoverse-v1" to "ARM Neoverse-V1 (Server SVE ARM64)",
         "neoverse-n2" to "ARM Neoverse-N2 (ARMv9 Server)",
         "neoverse-n1" to "ARM Neoverse-N1 (ARMv8.2 Server)",
+        "a64fx" to "Fujitsu A64FX (ARMv8.2 SVE High-Throughput)",
         "max" to "QEMU Max ISA Features",
+        "GraniteRapids" to "Intel Xeon Granite Rapids (x86_64 AVX-512 Workstation)",
+        "SapphireRapids" to "Intel Xeon Sapphire Rapids (x86_64 Server/Desktop)",
+        "Icelake-Client" to "Intel Core Ice Lake-Client (x86_64 AVX2)",
         "Skylake-Client" to "Intel Core Skylake-Client (x86_64 Desktop)",
+        "Broadwell" to "Intel Core Broadwell (x86_64 Balanced)",
         "Haswell" to "Intel Core Haswell (x86_64 Fast AVX2)",
-        "EPYC-Milan" to "AMD EPYC Milan (x86_64 Workstation)",
+        "EPYC-Genoa" to "AMD EPYC Genoa Zen 4 (x86_64 Flagship)",
+        "EPYC-Milan" to "AMD EPYC Milan Zen 3 (x86_64 Workstation)",
+        "EPYC-Rome" to "AMD EPYC Rome Zen 2 (x86_64 Server)",
+        "core2duo" to "Intel Core 2 Duo T7700 (WinXP/7/macOS Classic)",
+        "athlon" to "AMD Athlon XP (Legacy 32-bit/64-bit)",
+        "pentium3" to "Intel Pentium III (Win98/2000/XP Retro)",
         "qemu64" to "QEMU64 (Compatible x86_64)",
         "qemu32" to "QEMU32 (Compatible 32-bit x86)",
         "host" to "Host Silicon Passthrough (Requires /dev/kvm)"
@@ -398,12 +439,21 @@ object QemuCommandBuilder {
 
     fun vgaCardOptionsForArch(architecture: String): List<Pair<String, String>> {
         val allowed = when (architecture) {
-            ARCH_AARCH64 -> setOf("virtio-gpu-pci", "virtio-gpu-gl-pci", "ramfb", "bochs-display", "intel-gvt-vgpu")
-            ARCH_I386 -> setOf("std", "qxl-vga", "vmware-svga", "cirrus-vga", "ati-vga", "virtio-vga", "bochs-display", "intel-hd-graphics")
+            ARCH_AARCH64 -> setOf(
+                "virtio-gpu-pci", "virtio-gpu-gl-pci", "virtio-gpu-gl-venus",
+                "virtio-gpu-rutabaga", "ramfb", "bochs-display", "intel-gvt-vgpu"
+            )
+            ARCH_I386 -> setOf(
+                "std", "qxl-vga", "qxl", "vmware-svga", "cirrus-vga",
+                "ati-vga", "ati-rage128", "ati-rv100", "virtio-vga",
+                "bochs-display", "secondary-vga", "intel-hd-graphics"
+            )
             else -> setOf(
-                "virtio-vga", "virtio-vga-gl", "virtio-gpu-pci", "virtio-gpu-gl-pci",
-                "qxl-vga", "intel-hd-graphics", "intel-gvt-vgpu", "vmware-svga",
-                "bochs-display", "std", "cirrus-vga", "ati-vga"
+                "virtio-vga", "virtio-vga-gl", "virtio-vga-venus",
+                "virtio-gpu-pci", "virtio-gpu-gl-pci", "virtio-gpu-gl-venus",
+                "virtio-gpu-rutabaga", "qxl-vga", "qxl", "intel-hd-graphics",
+                "intel-gvt-vgpu", "vmware-svga", "bochs-display", "secondary-vga",
+                "std", "cirrus-vga", "ati-vga", "ati-rage128", "ati-rv100"
             )
         }
         return VGA_CARD_OPTIONS.filter { it.first in allowed }
@@ -412,22 +462,34 @@ object QemuCommandBuilder {
     fun cpuModelOptionsForArch(architecture: String): List<Pair<String, String>> {
         val allowed = when (architecture) {
             ARCH_AARCH64 -> setOf(
-                "SNAPDRAGON_X2_ELITE", "SNAPDRAGON_X_ELITE_84", "SNAPDRAGON_X_ELITE_80",
+                "SNAPDRAGON_X2_ELITE", "SNAPDRAGON_8_ELITE_GEN2", "SNAPDRAGON_8_ELITE",
+                "SNAPDRAGON_8_GEN3", "SNAPDRAGON_X_ELITE_84", "SNAPDRAGON_X_ELITE_80",
                 "SNAPDRAGON_X_ELITE_78", "SNAPDRAGON_X_PLUS", "SNAPDRAGON_8CX_GEN3",
                 "SNAPDRAGON_8CX_GEN2_SQ2", "RENEGADE_SDM845", "RENEGADE_SM8250_865",
-                "SNAPDRAGON_8_ELITE", "AUTO_FAST", "cortex-a78ae", "cortex-a76",
-                "cortex-a710", "cortex-a55", "cortex-a53", "neoverse-v1",
-                "neoverse-n2", "neoverse-n1", "max", "host"
+                "AMPERE_ALTRA", "AUTO_FAST", "cortex-a78ae", "cortex-a76", "cortex-a72",
+                "cortex-a710", "cortex-a57", "cortex-a55", "cortex-a53", "neoverse-v1",
+                "neoverse-n2", "neoverse-n1", "a64fx", "max", "host"
             )
-            ARCH_I386 -> setOf("AUTO_FAST", "X86_ARM64_DYNAREC", "max", "qemu32", "host")
-            else -> setOf("AUTO_FAST", "X86_ARM64_DYNAREC", "max", "Skylake-Client", "Haswell", "EPYC-Milan", "qemu64", "host")
+            ARCH_I386 -> setOf(
+                "AUTO_FAST", "X86_ARM64_DYNAREC", "max", "pentium3",
+                "athlon", "core2duo", "qemu32", "host"
+            )
+            else -> setOf(
+                "AUTO_FAST", "X86_ARM64_DYNAREC", "max", "GraniteRapids",
+                "SapphireRapids", "Icelake-Client", "Skylake-Client", "Broadwell",
+                "Haswell", "EPYC-Genoa", "EPYC-Milan", "EPYC-Rome",
+                "core2duo", "athlon", "pentium3", "qemu64", "host"
+            )
         }
         return CPU_MODEL_OPTIONS.filter { it.first in allowed }
     }
 
     fun soundCardOptionsForArch(architecture: String): List<Pair<String, String>> {
         val allowed = when (architecture) {
-            ARCH_AARCH64 -> setOf("ich9-intel-hda", "intel-hda", "virtio-sound-pci", "AC97", "es1370", "usb-audio", "none")
+            ARCH_AARCH64 -> setOf(
+                "ich9-intel-hda", "intel-hda", "hda-micro", "virtio-sound-pci",
+                "AC97", "es1370", "usb-audio", "none"
+            )
             else -> SOUND_CARD_OPTIONS.map { it.first }.toSet()
         }
         return SOUND_CARD_OPTIONS.filter { it.first in allowed }
@@ -435,7 +497,10 @@ object QemuCommandBuilder {
 
     fun nicModelOptionsForArch(architecture: String): List<Pair<String, String>> {
         val allowed = when (architecture) {
-            ARCH_AARCH64 -> setOf("virtio-net-pci", "e1000e", "e1000", "e1000-82545em", "rtl8139", "vmxnet3", "usb-net")
+            ARCH_AARCH64 -> setOf(
+                "virtio-net-pci", "e1000e", "e1000", "e1000-82545em",
+                "rtl8139", "vmxnet3", "sungem", "usb-net"
+            )
             else -> NIC_MODEL_OPTIONS.map { it.first }.toSet()
         }
         return NIC_MODEL_OPTIONS.filter { it.first in allowed }
@@ -443,7 +508,10 @@ object QemuCommandBuilder {
 
     fun storageControllerOptionsForArch(architecture: String): List<Pair<String, String>> {
         val allowed = when (architecture) {
-            ARCH_AARCH64 -> setOf("virtio-blk", "virtio-scsi", "nvme", "ahci", "usb-storage", "sdhci-pci")
+            ARCH_AARCH64 -> setOf(
+                "virtio-blk", "virtio-scsi", "pvscsi", "nvme",
+                "ahci", "usb-storage", "sdhci-pci"
+            )
             else -> STORAGE_CONTROLLER_OPTIONS.map { it.first }.toSet()
         }
         return STORAGE_CONTROLLER_OPTIONS.filter { it.first in allowed }
@@ -493,6 +561,24 @@ object QemuCommandBuilder {
         } else {
             allowedOptions.firstOrNull()?.first ?: current
         }
+    }
+
+    fun coerceVmHardwareForArch(
+        vm: VirtualMachineEntity,
+        targetArch: String
+    ): VirtualMachineEntity {
+        val safeArch = targetArch.ifBlank { ARCH_AARCH64 }
+        return vm.copy(
+            architecture = safeArch,
+            vgaCard = coerceOptionForArch(vm.vgaCard, vgaCardOptionsForArch(safeArch)),
+            cpuModel = coerceOptionForArch(vm.cpuModel, cpuModelOptionsForArch(safeArch)),
+            audioDevice = coerceOptionForArch(vm.audioDevice, soundCardOptionsForArch(safeArch)),
+            nicModel = coerceOptionForArch(vm.nicModel, nicModelOptionsForArch(safeArch)),
+            storageController = coerceOptionForArch(vm.storageController, storageControllerOptionsForArch(safeArch)),
+            usbController = coerceOptionForArch(vm.usbController, usbControllerOptionsForArch(safeArch)),
+            hidDeviceMode = coerceOptionForArch(vm.hidDeviceMode, hidDeviceModeOptionsForArch(safeArch)),
+            bootloaderMode = coerceOptionForArch(vm.bootloaderMode, bootloaderOptionsForArch(safeArch))
+        )
     }
 
     val VM_PRESETS: List<VmConfigurationPreset> = listOf(
@@ -943,6 +1029,201 @@ object QemuCommandBuilder {
             hidDeviceMode = "USB_TABLET_KBD",
             cpuModel = "AUTO_FAST",
             audioDevice = "intel-hda"
+        ),
+        VmConfigurationPreset(
+            id = "WIN11_X64_GAMING_VENUS",
+            title = "Windows 11 x64 Gaming (Vulkan Venus 3D • 144 Hz)",
+            subtitle = "EPYC Genoa • VirtIO VGA Venus (2GB Blob) • NVMe SSD • VirtIO Sound + NetKVM",
+            defaultVmName = "Windows 11 x64 Venus Gaming",
+            osFamily = "Windows",
+            recommendedOsTheme = OsVisualTheme.WINDOWS_11_FLUENT,
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = ARCH_X86_64,
+            recommendedCores = 6,
+            recommendedRamMb = 4096,
+            recommendedDiskSizeGb = 64,
+            displayBackend = DISPLAY_SDL2,
+            virglOpenGlEs = true,
+            turnipZinkEnabled = true,
+            vGpuEnabled = true,
+            gpuAccelMode = "VULKAN_VENUS",
+            bootloaderMode = "UEFI_EDK2_NVRAM",
+            performancePreset = "TURBO_MAX",
+            tcgTbSizeMb = 768,
+            diskCacheMode = "unsafe",
+            diskAioMode = "threads",
+            ioThreadEnabled = true,
+            virtioMultiQueue = true,
+            virtioRngEnabled = true,
+            virtioBalloonEnabled = false,
+            cpuExtraFlags = "",
+            customCliFlags = "",
+            vgaCard = "virtio-vga-venus",
+            enable3dAcceleration = true,
+            nicModel = "virtio-net-pci",
+            storageController = "nvme",
+            usbController = "qemu-xhci",
+            hidDeviceMode = "VIRTIO_AND_USB",
+            cpuModel = "EPYC-Genoa",
+            audioDevice = "virtio-sound-pci",
+            audioBackend = "android_live",
+            displayResolution = "1280x720"
+        ),
+        VmConfigurationPreset(
+            id = "ALMALINUX_9_ARM64_WORKSTATION",
+            title = "AlmaLinux 9 ARM64 Workstation (Ampere Altra)",
+            subtitle = "Neoverse-N1 Server Silicon • VirGL 3D • PVSCSI / VirtIO-Blk • 144Hz Ready",
+            defaultVmName = "AlmaLinux 9 ARM64",
+            osFamily = "Linux",
+            recommendedOsTheme = OsVisualTheme.SNAPVM_CYBER,
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = ARCH_AARCH64,
+            recommendedCores = 6,
+            recommendedRamMb = 3072,
+            recommendedDiskSizeGb = 32,
+            displayBackend = DISPLAY_VNC,
+            virglOpenGlEs = true,
+            turnipZinkEnabled = false,
+            vGpuEnabled = true,
+            gpuAccelMode = "VIRGL_OPENGL_ES",
+            bootloaderMode = "UEFI_EDK2",
+            performancePreset = "TURBO_MAX",
+            tcgTbSizeMb = 512,
+            diskCacheMode = "writeback",
+            diskAioMode = "threads",
+            ioThreadEnabled = true,
+            virtioMultiQueue = true,
+            virtioRngEnabled = true,
+            virtioBalloonEnabled = true,
+            cpuExtraFlags = "pmu=off",
+            customCliFlags = "",
+            vgaCard = "virtio-gpu-gl-pci",
+            enable3dAcceleration = true,
+            nicModel = "virtio-net-pci",
+            storageController = "virtio-blk",
+            usbController = "qemu-xhci",
+            hidDeviceMode = "VIRTIO_AND_USB",
+            cpuModel = "AMPERE_ALTRA",
+            audioDevice = "virtio-sound-pci",
+            audioBackend = "android_live",
+            displayResolution = "1280x720"
+        ),
+        VmConfigurationPreset(
+            id = "FREEBSD_14_DESKTOP",
+            title = "FreeBSD 14 Desktop (UEFI • e1000e + VirtIO-GPU)",
+            subtitle = "BSD Unix Workstation • ARM64 UEFI • PVSCSI/VirtIO • Intel HDA Audio",
+            defaultVmName = "FreeBSD 14 ARM64",
+            osFamily = "Unix",
+            recommendedOsTheme = OsVisualTheme.SNAPVM_CYBER,
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = ARCH_AARCH64,
+            recommendedCores = 4,
+            recommendedRamMb = 2048,
+            recommendedDiskSizeGb = 24,
+            displayBackend = DISPLAY_VNC,
+            virglOpenGlEs = false,
+            turnipZinkEnabled = false,
+            vGpuEnabled = true,
+            gpuAccelMode = "VIRTIO_2D",
+            bootloaderMode = "UEFI_EDK2",
+            performancePreset = "TURBO_MAX",
+            tcgTbSizeMb = 384,
+            diskCacheMode = "writeback",
+            diskAioMode = "threads",
+            ioThreadEnabled = true,
+            virtioMultiQueue = true,
+            virtioRngEnabled = true,
+            virtioBalloonEnabled = false,
+            cpuExtraFlags = "pmu=off",
+            customCliFlags = "",
+            vgaCard = "virtio-gpu-pci",
+            enable3dAcceleration = false,
+            nicModel = "e1000e",
+            storageController = "virtio-blk",
+            usbController = "qemu-xhci",
+            hidDeviceMode = "USB_TABLET_KBD",
+            cpuModel = "cortex-a76",
+            audioDevice = "ich9-intel-hda",
+            audioBackend = "android_live",
+            displayResolution = "1280x720"
+        ),
+        VmConfigurationPreset(
+            id = "DOS_WIN98_GUS_RETRO",
+            title = "MS-DOS 6.22 / Win98SE Retro (Gravis GUS + ATI Rage128)",
+            subtitle = "Pentium III • Classic 128K SeaBIOS • IDE + i82550 Ethernet • GUS Wavetable Audio",
+            defaultVmName = "Win98SE / DOS Retro PC",
+            osFamily = "Windows",
+            recommendedOsTheme = OsVisualTheme.WINDOWS_11_FLUENT,
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = ARCH_I386,
+            recommendedCores = 1,
+            recommendedRamMb = 512,
+            recommendedDiskSizeGb = 8,
+            displayBackend = DISPLAY_VNC,
+            virglOpenGlEs = false,
+            turnipZinkEnabled = false,
+            vGpuEnabled = true,
+            gpuAccelMode = "VIRTIO_2D",
+            bootloaderMode = "SEABIOS_CLASSIC_128K",
+            performancePreset = "BALANCED",
+            tcgTbSizeMb = 256,
+            diskCacheMode = "writeback",
+            diskAioMode = "threads",
+            ioThreadEnabled = false,
+            virtioMultiQueue = false,
+            virtioRngEnabled = false,
+            virtioBalloonEnabled = false,
+            cpuExtraFlags = "",
+            customCliFlags = "",
+            vgaCard = "ati-rage128",
+            enable3dAcceleration = false,
+            nicModel = "i82550",
+            storageController = "ide",
+            usbController = "piix3-usb-uhci",
+            hidDeviceMode = "PS2_LEGACY",
+            cpuModel = "pentium3",
+            audioDevice = "gus",
+            audioBackend = "android_live",
+            displayResolution = "1024x768"
+        ),
+        VmConfigurationPreset(
+            id = "ULTRA_REFRESH_144HZ_MEDIA",
+            title = "Ultra-Smooth 144Hz Desktop (Rutabaga/Venus + SDL2)",
+            subtitle = "Snapdragon 8 Elite Gen 2 • 144Hz Native SurfaceView • Turbo RGB565 + VirtIO Audio",
+            defaultVmName = "144Hz Turbo Desktop ARM64",
+            osFamily = "Linux",
+            recommendedOsTheme = OsVisualTheme.SNAPVM_CYBER,
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = ARCH_AARCH64,
+            recommendedCores = 6,
+            recommendedRamMb = 3072,
+            recommendedDiskSizeGb = 32,
+            displayBackend = DISPLAY_SDL2,
+            virglOpenGlEs = true,
+            turnipZinkEnabled = true,
+            vGpuEnabled = true,
+            gpuAccelMode = "VULKAN_VENUS",
+            bootloaderMode = "UEFI_EDK2",
+            performancePreset = "TURBO_MAX",
+            tcgTbSizeMb = 768,
+            diskCacheMode = "unsafe",
+            diskAioMode = "threads",
+            ioThreadEnabled = true,
+            virtioMultiQueue = true,
+            virtioRngEnabled = true,
+            virtioBalloonEnabled = false,
+            cpuExtraFlags = "pmu=off",
+            customCliFlags = "",
+            vgaCard = "virtio-gpu-gl-venus",
+            enable3dAcceleration = true,
+            nicModel = "virtio-net-pci",
+            storageController = "virtio-blk",
+            usbController = "none",
+            hidDeviceMode = "VIRTIO_ONLY",
+            cpuModel = "SNAPDRAGON_8_ELITE_GEN2",
+            audioDevice = "virtio-sound-pci",
+            audioBackend = "android_live",
+            displayResolution = "1280x720"
         )
     )
 
@@ -1018,7 +1299,8 @@ object QemuCommandBuilder {
         }
 
         val maxSafeTbMb = if (availableHostRamMb != null && availableHostRamMb > 768) {
-            ((availableHostRamMb * 0.18).toInt()).coerceIn(256, 512)
+            val ceiling = if (availableHostRamMb >= 6144) 768 else 512
+            ((availableHostRamMb * 0.18).toInt()).coerceIn(256, ceiling)
         } else {
             512
         }
@@ -1041,19 +1323,25 @@ object QemuCommandBuilder {
 
         val effectiveGpuMode = when {
             !vm.vGpuEnabled -> "NONE"
+            vm.vgaCard in setOf("virtio-vga-venus", "virtio-gpu-gl-venus") -> "VULKAN_VENUS"
+            vm.vgaCard == "virtio-gpu-rutabaga" -> "RUTABAGA_VULKAN"
             vm.enable3dAcceleration && vm.gpuAccelMode == "VIRTIO_2D" -> "VIRGL_OPENGL_ES"
             vm.gpuAccelMode != "VIRTIO_2D" -> vm.gpuAccelMode
             vm.virglOpenGlEs -> "VIRGL_OPENGL_ES"
             else -> "VIRTIO_2D"
         }
         val effectiveSupportsEglGl = qemuBinarySupportsEglGl || qemuCapabilities.supportsEglHeadless
-        val isExplicitVirglCard = vm.vgaCard == "virtio-gpu-gl-pci" || vm.vgaCard == "virtio-vga-gl"
+        val isExplicitVirglCard = vm.vgaCard in setOf(
+            "virtio-gpu-gl-pci", "virtio-vga-gl", "virtio-vga-venus",
+            "virtio-gpu-gl-venus", "virtio-gpu-rutabaga"
+        )
         val usesHardwareGlInQemu = effectiveSupportsEglGl &&
             (effectiveGpuMode == "VIRGL_OPENGL_ES" ||
                 effectiveGpuMode == "AERO_WDDM_3D" ||
                 effectiveGpuMode == "VULKAN_VENUS" ||
-                effectiveGpuMode == "ZINK_TURNIP")
-        val usesMemfdBacking = (isExplicitVirglCard && effectiveGpuMode == "VULKAN_VENUS") ||
+                effectiveGpuMode == "ZINK_TURNIP" ||
+                effectiveGpuMode == "RUTABAGA_VULKAN")
+        val usesMemfdBacking = (isExplicitVirglCard && (effectiveGpuMode == "VULKAN_VENUS" || effectiveGpuMode == "RUTABAGA_VULKAN")) ||
             (effectiveSupportsEglGl && (effectiveGpuMode == "VULKAN_VENUS" || effectiveGpuMode == "RUTABAGA_VULKAN"))
 
         // Native-Speed CPU Model Selection + Qualcomm Snapdragon ARM PC Hardware Profiles
@@ -1142,12 +1430,36 @@ object QemuCommandBuilder {
                     tcgCpuModel = "cortex-a76",
                     supportsPauthImpdef = false
                 )
+                "SNAPDRAGON_8_ELITE_GEN2" -> SnapdragonSmbiosProfile(
+                    product = "Qualcomm Snapdragon 8 Elite Gen 2 Compute PC",
+                    cpuVersion = "Snapdragon 8 Elite Gen 2 SM8850 Oryon CPU",
+                    maxSpeedMhz = 4740,
+                    currentSpeedMhz = 4200,
+                    tcgCpuModel = "cortex-a76",
+                    supportsPauthImpdef = false
+                )
                 "SNAPDRAGON_8_ELITE" -> SnapdragonSmbiosProfile(
                     product = "Qualcomm Snapdragon 8 Elite Compute Device",
                     cpuVersion = "Qualcomm Snapdragon 8 Elite SM8750 Oryon",
                     maxSpeedMhz = 4320,
                     currentSpeedMhz = 3530,
                     tcgCpuModel = "cortex-a76",
+                    supportsPauthImpdef = false
+                )
+                "SNAPDRAGON_8_GEN3" -> SnapdragonSmbiosProfile(
+                    product = "Qualcomm Snapdragon 8 Gen 3 Compute Platform",
+                    cpuVersion = "Qualcomm Snapdragon 8 Gen 3 SM8650 Kryo",
+                    maxSpeedMhz = 3300,
+                    currentSpeedMhz = 3150,
+                    tcgCpuModel = "cortex-a76",
+                    supportsPauthImpdef = false
+                )
+                "AMPERE_ALTRA" -> SnapdragonSmbiosProfile(
+                    product = "Ampere Altra Max M128 ARM64 Workstation",
+                    cpuVersion = "Ampere Altra Max Neoverse-N1",
+                    maxSpeedMhz = 3000,
+                    currentSpeedMhz = 3000,
+                    tcgCpuModel = "neoverse-n1",
                     supportsPauthImpdef = false
                 )
                 else -> null
@@ -1165,11 +1477,12 @@ object QemuCommandBuilder {
             vm.cpuModel == "AUTO_FAST" -> if (isArm64) "cortex-a76" else "max"
             isArm64 && vm.cpuModel in setOf(
                 "cortex-a78ae", "cortex-a76", "cortex-a710", "cortex-a55", "cortex-a53", "cortex-a35",
-                "neoverse-v1", "neoverse-n2", "neoverse-n1", "cortex-a72", "cortex-a57", "max"
+                "neoverse-v1", "neoverse-n2", "neoverse-n1", "cortex-a72", "cortex-a57", "a64fx", "max"
             ) -> vm.cpuModel
             isX86Family && vm.cpuModel in setOf(
-                "max", "qemu64", "qemu32", "Skylake-Client", "Haswell", "Broadwell", "Nehalem",
-                "EPYC-Milan", "EPYC", "athlon", "pentium3"
+                "max", "qemu64", "qemu32", "GraniteRapids", "SapphireRapids", "Icelake-Client",
+                "Skylake-Client", "Haswell", "Broadwell", "Nehalem", "core2duo",
+                "EPYC-Genoa", "EPYC-Milan", "EPYC-Rome", "EPYC", "athlon", "pentium3"
             ) -> vm.cpuModel
             else -> if (isArm64) "cortex-a76" else "max"
         }
@@ -1465,9 +1778,17 @@ object QemuCommandBuilder {
                 args.add("-device")
                 args.add("ich9-ahci,id=ahci0")
             }
+            "pvscsi" -> {
+                args.add("-device")
+                args.add("pvscsi,id=pvscsi0")
+            }
             "lsi-scsi" -> {
                 args.add("-device")
                 args.add("lsi53c895a,id=lsi0")
+            }
+            "lsi53c810" -> {
+                args.add("-device")
+                args.add("lsi53c810,id=lsi810")
             }
             "megasas" -> {
                 args.add("-device")
@@ -1509,8 +1830,12 @@ object QemuCommandBuilder {
                             args.add("ide-cd,drive=cd0,bus=ahci0.0,bootindex=$cdBootIdx")
                         isX86Family && effectiveStorageCtrl == "ide" ->
                             args.add("ide-cd,drive=cd0,bootindex=$cdBootIdx")
+                        effectiveStorageCtrl == "pvscsi" ->
+                            args.add("scsi-cd,drive=cd0,bus=pvscsi0.0,bootindex=$cdBootIdx")
                         effectiveStorageCtrl == "lsi-scsi" ->
                             args.add("scsi-cd,drive=cd0,bus=lsi0.0,bootindex=$cdBootIdx")
+                        effectiveStorageCtrl == "lsi53c810" ->
+                            args.add("scsi-cd,drive=cd0,bus=lsi810.0,bootindex=$cdBootIdx")
                         effectiveStorageCtrl in setOf("megasas", "megasas-gen2") ->
                             args.add("scsi-cd,drive=cd0,bus=mega0.0,bootindex=$cdBootIdx")
                         effectiveStorageCtrl == "am53c974" ->
@@ -1554,9 +1879,17 @@ object QemuCommandBuilder {
                             args.add("-device")
                             args.add("scsi-hd,drive=drive0,bus=scsi0.0,bootindex=$diskBootIdx")
                         }
+                        "pvscsi" -> {
+                            args.add("-device")
+                            args.add("scsi-hd,drive=drive0,bus=pvscsi0.0,bootindex=$diskBootIdx")
+                        }
                         "lsi-scsi" -> {
                             args.add("-device")
                             args.add("scsi-hd,drive=drive0,bus=lsi0.0,bootindex=$diskBootIdx")
+                        }
+                        "lsi53c810" -> {
+                            args.add("-device")
+                            args.add("scsi-hd,drive=drive0,bus=lsi810.0,bootindex=$diskBootIdx")
                         }
                         "megasas", "megasas-gen2" -> {
                             args.add("-device")
@@ -1612,8 +1945,12 @@ object QemuCommandBuilder {
                     args.add("ide-cd,drive=cdrom0,bus=ahci0.1,id=scsi_cdrom0$bootIdxSuffix")
                 isX86Family && effectiveStorageCtrl == "ide" ->
                     args.add("ide-cd,drive=cdrom0,id=scsi_cdrom0$bootIdxSuffix")
+                effectiveStorageCtrl == "pvscsi" ->
+                    args.add("scsi-cd,drive=cdrom0,bus=pvscsi0.0,id=scsi_cdrom0$bootIdxSuffix")
                 effectiveStorageCtrl == "lsi-scsi" ->
                     args.add("scsi-cd,drive=cdrom0,bus=lsi0.0,id=scsi_cdrom0$bootIdxSuffix")
+                effectiveStorageCtrl == "lsi53c810" ->
+                    args.add("scsi-cd,drive=cdrom0,bus=lsi810.0,id=scsi_cdrom0$bootIdxSuffix")
                 effectiveStorageCtrl in setOf("megasas", "megasas-gen2") ->
                     args.add("scsi-cd,drive=cdrom0,bus=mega0.0,id=scsi_cdrom0$bootIdxSuffix")
                 effectiveStorageCtrl == "am53c974" ->
@@ -1653,18 +1990,26 @@ object QemuCommandBuilder {
         var emittedEglHeadlessDisplay = false
 
         if (isVirgl3dProfile) {
-            // Always pass `-vga none` for VirGL 3D profiles so no secondary VGA scanout conflicts
+            // Always pass `-vga none` for VirGL / Venus / Rutabaga 3D profiles so no secondary VGA scanout conflicts
             args.add("-vga")
             args.add("none")
-            val useVgaGlDevice = isX86Family && requestedVga == "virtio-vga-gl"
-            val glDeviceBase = if (useVgaGlDevice) "virtio-vga-gl" else "virtio-gpu-gl-pci"
-            val glDeviceArg = if (isVenusToggleActive) {
-                "$glDeviceBase,id=gpu0,hostmem=2G,blob=true,venus=true,xres=$xres,yres=$yres"
-            } else {
-                "$glDeviceBase,id=gpu0,xres=$xres,yres=$yres"
+            when {
+                requestedVga == "virtio-gpu-rutabaga" || effectiveGpuMode == "RUTABAGA_VULKAN" -> {
+                    args.add("-device")
+                    args.add("virtio-gpu-rutabaga,gfxstream-vulkan=on,cross-domain=on,wsi=headless,xres=$xres,yres=$yres")
+                }
+                else -> {
+                    val useVgaGlDevice = isX86Family && (requestedVga == "virtio-vga-gl" || requestedVga == "virtio-vga-venus")
+                    val glDeviceBase = if (useVgaGlDevice) "virtio-vga-gl" else "virtio-gpu-gl-pci"
+                    val glDeviceArg = if (isVenusToggleActive) {
+                        "$glDeviceBase,id=gpu0,hostmem=2G,blob=true,venus=true,xres=$xres,yres=$yres"
+                    } else {
+                        "$glDeviceBase,id=gpu0,xres=$xres,yres=$yres"
+                    }
+                    args.add("-device")
+                    args.add(glDeviceArg)
+                }
             }
-            args.add("-device")
-            args.add(glDeviceArg)
             args.add("-display")
             args.add("egl-headless,gl=on")
             emittedEglHeadlessDisplay = true
@@ -1672,7 +2017,7 @@ object QemuCommandBuilder {
             args.add("-vga")
             args.add("none")
             when {
-                isX86Family && requestedVga == "virtio-vga-gl" -> {
+                isX86Family && (requestedVga == "virtio-vga-gl" || requestedVga == "virtio-vga-venus") -> {
                     val vgaGlArg = if (isVenusToggleActive) {
                         "virtio-vga-gl,id=gpu0,hostmem=2G,blob=true,venus=true,xres=$xres,yres=$yres"
                     } else {
@@ -1681,13 +2026,13 @@ object QemuCommandBuilder {
                     args.add("-device")
                     args.add(vgaGlArg)
                 }
+                requestedVga == "virtio-gpu-rutabaga" || effectiveGpuMode == "RUTABAGA_VULKAN" -> {
+                    args.add("-device")
+                    args.add("virtio-gpu-rutabaga,gfxstream-vulkan=on,cross-domain=on,wsi=headless,xres=$xres,yres=$yres")
+                }
                 isVenusToggleActive -> {
                     args.add("-device")
                     args.add("virtio-gpu-gl-pci,id=gpu0,hostmem=2G,blob=true,venus=true,xres=$xres,yres=$yres")
-                }
-                effectiveGpuMode == "RUTABAGA_VULKAN" -> {
-                    args.add("-device")
-                    args.add("virtio-gpu-rutabaga,gfxstream-vulkan=on,cross-domain=on,wsi=headless,xres=$xres,yres=$yres")
                 }
                 else -> {
                     args.add("-device")
@@ -1700,7 +2045,11 @@ object QemuCommandBuilder {
         } else if (vm.vGpuEnabled) {
             val safeCard = when {
                 isWindowsArm64 && requestedVga != "bochs-display" -> "ramfb"
-                isArm64 && requestedVga in setOf("std", "cirrus-vga", "vmware-svga", "qxl-vga", "virtio-vga", "virtio-vga-gl", "ati-vga") -> "virtio-gpu-pci"
+                isArm64 && requestedVga in setOf(
+                    "std", "cirrus-vga", "vmware-svga", "qxl-vga", "qxl",
+                    "virtio-vga", "virtio-vga-gl", "virtio-vga-venus",
+                    "ati-vga", "ati-rage128", "ati-rv100", "secondary-vga"
+                ) -> "virtio-gpu-pci"
                 else -> requestedVga
             }
             // Prevent x86 Q35/PC from attaching a second default `-vga std` device on PCI 00:02.0
@@ -1711,11 +2060,11 @@ object QemuCommandBuilder {
                 args.add("none")
             }
             when (safeCard) {
-                "virtio-gpu-pci" -> {
+                "virtio-gpu-pci", "virtio-gpu-gl-venus", "virtio-gpu-rutabaga" -> {
                     args.add("-device")
                     args.add("virtio-gpu-pci,edid=on,max_outputs=1,xres=$xres,yres=$yres")
                 }
-                "virtio-vga" -> {
+                "virtio-vga", "virtio-vga-venus" -> {
                     args.add("-device")
                     args.add("virtio-vga,edid=on,max_outputs=1,xres=$xres,yres=$yres")
                 }
@@ -1726,6 +2075,10 @@ object QemuCommandBuilder {
                 "bochs-display" -> {
                     args.add("-device")
                     args.add("bochs-display")
+                }
+                "secondary-vga" -> {
+                    args.add("-device")
+                    args.add("secondary-vga,edid=on,xres=$xres,yres=$yres")
                 }
                 "intel-hd-graphics" -> {
                     args.add("-device")
@@ -1758,6 +2111,10 @@ object QemuCommandBuilder {
                     args.add("-device")
                     args.add(if (isAero3dActive) "qxl-vga,vgamem_mb=64,ram_size_mb=128,vram_size_mb=128" else "qxl-vga")
                 }
+                "qxl" -> {
+                    args.add("-device")
+                    args.add("qxl,vgamem_mb=64,ram_size_mb=128,vram_size_mb=128")
+                }
                 "cirrus-vga" -> {
                     args.add("-device")
                     args.add("cirrus-vga")
@@ -1765,6 +2122,14 @@ object QemuCommandBuilder {
                 "ati-vga" -> {
                     args.add("-device")
                     args.add("ati-vga")
+                }
+                "ati-rage128" -> {
+                    args.add("-device")
+                    args.add("ati-vga,model=rage128p")
+                }
+                "ati-rv100" -> {
+                    args.add("-device")
+                    args.add("ati-vga,model=rv100")
                 }
                 "std" -> {
                     args.add("-vga")
@@ -1854,11 +2219,12 @@ object QemuCommandBuilder {
             args.add(netdevBuilder.toString())
 
             val safeNic = when {
-                isArm64 && vm.nicModel in setOf("ne2k_pci", "pcnet") -> "virtio-net-pci"
+                isArm64 && vm.nicModel in setOf("ne2k_pci", "pcnet", "i82550", "i82557b") -> "virtio-net-pci"
                 vm.nicModel == "usb-net" && usbBusName == null -> "virtio-net-pci"
                 vm.nicModel in setOf(
                     "virtio-net-pci", "e1000e", "e1000", "e1000-82545em",
-                    "rtl8139", "vmxnet3", "pcnet", "tulip", "ne2k_pci", "usb-net"
+                    "rtl8139", "vmxnet3", "i82550", "i82557b", "sungem",
+                    "pcnet", "tulip", "ne2k_pci", "usb-net"
                 ) -> vm.nicModel
                 else -> "virtio-net-pci"
             }
@@ -1894,7 +2260,7 @@ object QemuCommandBuilder {
         if (requestedSound != "none") {
             val rawBackend = vm.audioBackend.trim().lowercase()
             val safeSoundCard = when {
-                isArm64 && requestedSound in setOf("sb16", "adlib", "cs4231a") -> "ich9-intel-hda"
+                isArm64 && requestedSound in setOf("sb16", "gus", "adlib", "cs4231a") -> "ich9-intel-hda"
                 requestedSound == "usb-audio" && usbBusName == null -> "virtio-sound-pci"
                 else -> requestedSound
             }
@@ -1932,6 +2298,14 @@ object QemuCommandBuilder {
                     }
                     args.add("$hdaCodec,audiodev=snd0")
                 }
+                "hda-micro" -> {
+                    args.add("-global")
+                    args.add("intel-hda.msi=off")
+                    args.add("-device")
+                    args.add("intel-hda")
+                    args.add("-device")
+                    args.add("hda-micro,audiodev=snd0")
+                }
                 "AC97" -> {
                     args.add("-device")
                     args.add("AC97,audiodev=snd0")
@@ -1943,6 +2317,10 @@ object QemuCommandBuilder {
                 "sb16" -> {
                     args.add("-device")
                     args.add("sb16,audiodev=snd0")
+                }
+                "gus" -> {
+                    args.add("-device")
+                    args.add("gus,audiodev=snd0")
                 }
                 "adlib" -> {
                     args.add("-device")

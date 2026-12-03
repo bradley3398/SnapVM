@@ -135,7 +135,7 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     fun setTargetFps(fps: Int) {
-        _targetFps.value = fps.coerceIn(30, 120)
+        _targetFps.value = fps.coerceIn(30, 144)
     }
 
     fun cycleTargetFps(): Int {
@@ -143,6 +143,7 @@ class VncClient(private val scope: CoroutineScope) {
             30 -> 60
             60 -> 90
             90 -> 120
+            120 -> 144
             else -> 30
         }
         _targetFps.value = next
@@ -192,7 +193,7 @@ class VncClient(private val scope: CoroutineScope) {
                         if (elapsed >= retryDurationMs) {
                             throw e
                         }
-                        delay(250L)
+                        delay(60L)
                     }
                 }
 

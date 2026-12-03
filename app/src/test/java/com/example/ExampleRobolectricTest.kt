@@ -77,4 +77,38 @@ class ExampleRobolectricTest {
             restoredNvram.delete()
         }
     }
+
+    @Test
+    fun `qmp live inspector json parsers extract status version kvm balloon and block devices`() {
+        val statusPair = com.example.engine.QmpClient.parseStatusJson(
+            """{"return":{"running":true,"singlestep":false,"status":"running"}}"""
+        )
+        assertEquals(true to "running", statusPair)
+
+        val version = com.example.engine.QmpClient.parseVersionJson(
+            """{"return":{"qemu":{"micro":4,"minor":1,"major":11},"package":"termux-11.1.4"}}"""
+        )
+        assertEquals("11.1.4 (termux-11.1.4)", version)
+
+        val kvm = com.example.engine.QmpClient.parseKvmJson(
+            """{"return":{"enabled":false,"present":true}}"""
+        )
+        assertEquals(false to true, kvm)
+
+        val balloonMb = com.example.engine.QmpClient.parseBalloonMbJson(
+            """{"return":{"actual":2147483648}}"""
+        )
+        assertEquals(2048, balloonMb)
+
+        val blocks = com.example.engine.QmpClient.parseBlockJson(
+            """{"return":[{"device":"virtio0","removable":false,"tray_open":false,"inserted":{"file":"/sdcard/win11.qcow2","ro":false}},{"device":"cd0","removable":true,"tray_open":true}]}"""
+        )
+        assertEquals(2, blocks.size)
+        assertEquals("virtio0", blocks[0].device)
+        assertEquals("/sdcard/win11.qcow2", blocks[0].insertedFile)
+        assertFalse(blocks[0].readOnly)
+        assertEquals("cd0", blocks[1].device)
+        org.junit.Assert.assertTrue(blocks[1].trayOpen)
+    }
 }
+

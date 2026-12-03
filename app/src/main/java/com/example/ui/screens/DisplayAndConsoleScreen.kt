@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Eject
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -141,6 +142,7 @@ import com.example.engine.PointerAcceleration
 import com.example.engine.QemuCommandBuilder
 import com.example.engine.QemuProcessState
 import com.example.engine.QmpClient
+import com.example.engine.QmpLiveInspectorSnapshot
 import com.example.engine.VncClient
 import com.example.engine.VncConnectionState
 import com.example.ui.components.NativeDisplaySurfaceView
@@ -187,6 +189,10 @@ fun DisplayAndConsoleScreen(
     onSendMacro: (QmpClient.MacroCombo) -> Unit = {},
     onQmpBalloonReclaim: () -> Unit = {},
     onQmpWakeup: () -> Unit = {},
+    liveInspector: QmpLiveInspectorSnapshot? = null,
+    onRefreshLiveInspector: () -> Unit = {},
+    onSetGuestNicLink: (Boolean) -> Unit = {},
+    onInjectGuestNmi: () -> Unit = {},
     onConnectVnc: (Int) -> Unit,
     onDisconnectVnc: () -> Unit,
     onSendVncPointer: (buttonMask: Int, x: Int, y: Int) -> Unit,
@@ -224,6 +230,7 @@ fun DisplayAndConsoleScreen(
     val displayPort = activeVm?.displayPort ?: 5900
 
     var showSnapshotsDialog by remember { mutableStateOf(false) }
+    var showInspectorDialog by remember { mutableStateOf(false) }
     var newSnapshotTag by remember { mutableStateOf("") }
     var showDisplayView by remember { mutableStateOf(true) }
     var consoleSubTab by remember { mutableIntStateOf(0) } // 0 = Interactive Serial (ttyAMA0), 1 = Logcat / QMP HMP
@@ -737,6 +744,16 @@ fun DisplayAndConsoleScreen(
                     )
 
                     QmpActionChip(
+                        icon = Icons.Default.Info,
+                        label = "Inspector",
+                        onClick = {
+                            onRefreshLiveInspector()
+                            showInspectorDialog = true
+                        },
+                        testTag = "qmp_inspector_button"
+                    )
+
+                    QmpActionChip(
                         icon = Icons.Default.Keyboard,
                         label = "Boot Key",
                         onClick = onSendBootAnyKey,
@@ -1096,10 +1113,12 @@ fun DisplayAndConsoleScreen(
                         factory = { ctx ->
                             NativeDisplaySurfaceView(ctx).apply {
                                 attachClient(vncClient)
+                                updateTargetRefreshRate(vncTargetFps)
                             }
                         },
                         update = { view ->
                             view.attachClient(vncClient)
+                            view.updateTargetRefreshRate(vncTargetFps)
                             view.updateOverlayState(
                                 scaling = scalingMode,
                                 cursor = cursorMode,
@@ -1380,6 +1399,10 @@ fun DisplayAndConsoleScreen(
                                             consoleSubTab = 0
                                             showDisplayView = false
                                         }
+                                        ProKeyButton("Inspector", testTag = "hud_inspector_button") {
+                                            onRefreshLiveInspector()
+                                            showInspectorDialog = true
+                                        }
                                         ProKeyButton(
                                             if (combinedRuntimeErrors.isNotEmpty()) "Errors (${combinedRuntimeErrors.size})" else "Errors"
                                         ) {
@@ -1519,99 +1542,9 @@ fun DisplayAndConsoleScreen(
                     )
                 }
 
-                val hasIsoAttached = !activeVm?.driverIsoName.isNullOrBlank() ||
-                    !activeVm?.driverIsoUri.isNullOrBlank() ||
-                    activeVm?.primaryImageFormat.equals("ISO", ignoreCase = true)
-
-                // Refined Compact Floating Controls positioned above the Windows taskbar tray/clock
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 10.dp, bottom = 38.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (hasIsoAttached && processState == QemuProcessState.RUNNING) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Color(0xBF0B101B))
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f),
-                                    RoundedCornerShape(18.dp)
-                                )
-                                .clickable { onSendBootAnyKey() }
-                                .padding(horizontal = 10.dp, vertical = 7.dp)
-                                .testTag("vm_overlay_boot_key_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Album,
-                                contentDescription = "Press Any Key to Boot ISO",
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Boot Key",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    if (!isImmersiveFullscreen) {
-                        IconButton(
-                            onClick = { onToggleFullscreen(true) },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xBF0B101B))
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f),
-                                    CircleShape
-                                )
-                                .testTag("vm_overlay_enter_fullscreen_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Fullscreen,
-                                contentDescription = "Return to Fullscreen",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = toggleVmSoftKeyboard,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (softKeyboardActive) MaterialTheme.colorScheme.primary
-                                else Color(0xBF0B101B)
-                            )
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
-                                CircleShape
-                            )
-                            .testTag("vm_overlay_popup_keyboard_button")
-                    ) {
-                        Icon(
-                            imageVector = if (softKeyboardActive) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
-                            contentDescription = if (softKeyboardActive) "Hide VM Keyboard" else "Pop Up VM Keyboard",
-                            tint = if (softKeyboardActive) MaterialTheme.colorScheme.onPrimary else Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
             }
+            // Bottom-right Boot Key & Keyboard overlay removed so the bottom of the guest VM display stays clean;
+            // Boot Key and Keyboard controls remain accessible in the top Menu pill and top toolbar.
 
             // Pro Virtual Keyboard Toolbar (works both inline & as floating bottom dock in fullscreen)
             AnimatedVisibility(visible = showProKeyboardToolbar) {
@@ -2140,6 +2073,101 @@ fun DisplayAndConsoleScreen(
             },
             confirmButton = {
                 Button(onClick = { showSnapshotsDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    if (showInspectorDialog) {
+        AlertDialog(
+            onDismissRequest = { showInspectorDialog = false },
+            title = { Text("QEMU Live QMP Inspector", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .testTag("qmp_inspector_dialog"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (liveInspector == null) {
+                        Text(
+                            text = "No active QMP snapshot loaded. Start a VM and tap Refresh to query QEMU runtime telemetry.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = "QEMU ${liveInspector.qemuVersion} • State: ${liveInspector.status}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "KVM Accel: ${if (liveInspector.kvmEnabled) "Enabled" else if (liveInspector.kvmPresent) "Present (Off)" else "TCG Software"}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        liveInspector.balloonActualMb?.let { mb ->
+                            Text(
+                                text = "VirtIO Balloon Actual RAM: $mb MB",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        if (liveInspector.blockDevices.isNotEmpty()) {
+                            Text(
+                                text = "Attached Block Devices (${liveInspector.blockDevices.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            liveInspector.blockDevices.forEach { dev ->
+                                val target = dev.insertedFile?.substringAfterLast('/') ?: if (dev.trayOpen) "(tray open)" else "(empty)"
+                                val roLabel = if (dev.readOnly) "RO" else "RW"
+                                Text(
+                                    text = "• ${dev.device} [$roLabel]: $target",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onRefreshLiveInspector,
+                            modifier = Modifier.weight(1f).testTag("qmp_inspector_refresh")
+                        ) {
+                            Text("Refresh", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = { onSetGuestNicLink(true) },
+                            modifier = Modifier.weight(1f).testTag("qmp_nic_up_button")
+                        ) {
+                            Text("NIC Up", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = { onSetGuestNicLink(false) },
+                            modifier = Modifier.weight(1f).testTag("qmp_nic_down_button")
+                        ) {
+                            Text("NIC Down", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onInjectGuestNmi,
+                        modifier = Modifier.fillMaxWidth().testTag("qmp_inject_nmi_button")
+                    ) {
+                        Text("Inject Non-Maskable Interrupt (NMI)", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showInspectorDialog = false }) {
                     Text("Close")
                 }
             }

@@ -92,6 +92,9 @@ class QemuProcessManager(
     private val _isShuttingDownCleanly = MutableStateFlow(false)
     val isShuttingDownCleanly: StateFlow<Boolean> = _isShuttingDownCleanly.asStateFlow()
 
+    private val _liveInspector = MutableStateFlow<QmpLiveInspectorSnapshot?>(null)
+    val liveInspector: StateFlow<QmpLiveInspectorSnapshot?> = _liveInspector.asStateFlow()
+
     private var shutdownTimeoutJob: Job? = null
 
     private val _preFlightStatus = MutableStateFlow(
@@ -220,6 +223,23 @@ class QemuProcessManager(
         return status
     }
 
+    fun fastPreFlightForLaunch(): QemuPreFlightStatus {
+        val cached = _preFlightStatus.value
+        if (cached.installedNativeSoFiles.isNotEmpty() && cached.bundledRomCount > 0) {
+            val kvmFile = File("/dev/kvm")
+            val kvmExists = kvmFile.exists()
+            val kvmAccess = kvmExists && kvmFile.canRead() && kvmFile.canWrite()
+            val updated = cached.copy(
+                kvmDeviceExists = kvmExists,
+                kvmAccessible = kvmAccess,
+                recommendedAccel = if (kvmAccess) "-accel kvm -cpu host (Native Speed)" else "-accel tcg,thread=multi (ARM64 pauth-impdef)"
+            )
+            _preFlightStatus.value = updated
+            return updated
+        }
+        return runPreFlightCheck()
+    }
+
     private fun probeAndCacheQemuCapabilities(
         nativeDir: String,
         aarch64File: File?,
@@ -324,7 +344,7 @@ class QemuProcessManager(
             _serialConsoleText.value = ""
             _processState.value = QemuProcessState.STARTING
 
-            val preFlight = runPreFlightCheck()
+            val preFlight = fastPreFlightForLaunch()
 
             val safProgress: (String) -> Unit = { msg -> appendLog("SYSTEM", msg) }
             val primaryReadOnly = vm.primaryImageFormat.equals("ISO", ignoreCase = true)
@@ -651,8 +671,8 @@ class QemuProcessManager(
                 if (pid != null) {
                     launch(Dispatchers.IO) {
                         val (fastCores, maskHex) = ProcTelemetryReader.readPerformanceCpuMask()
-                        // Re-apply big-core CPU affinity & high thread priority as QEMU spawns MTTCG vCPU & IOThread workers
-                        val delaysMs = listOf(150L, 1200L, 3500L)
+                        // Re-apply big-core CPU affinity & high thread priority immediately and as QEMU spawns MTTCG vCPU & IOThread workers
+                        val delaysMs = listOf(0L, 120L, 600L, 2000L)
                         for ((stageIdx, waitMs) in delaysMs.withIndex()) {
                             kotlinx.coroutines.delay(waitMs)
                             if (currentProcess !== process) break
@@ -680,6 +700,7 @@ class QemuProcessManager(
                             val buf = CharArray(1024)
                             val lineBuf = StringBuilder()
                             val serialAccum = StringBuilder()
+                            var lastAutoBootKeyMs = 0L
                             var readCount: Int
                             while (reader.read(buf).also { readCount = it } != -1) {
                                 if (readCount <= 0) continue
@@ -716,6 +737,25 @@ class QemuProcessManager(
 
                                     // Flush partial interactive prompts into Logcat immediately too
                                     val partial = lineBuf.toString()
+                                    val nowMs = System.currentTimeMillis()
+                                    if ((isUefiCdBootPrompt(partial) || isUefiCdBootPrompt(chunk)) && (nowMs - lastAutoBootKeyMs) > 4_000L) {
+                                        lastAutoBootKeyMs = nowMs
+                                        appendLog(
+                                            "SYSTEM",
+                                            "[AUTO-BOOT] Detected Windows/UEFI \"Press any key to boot from CD or DVD\" prompt — auto-sending Space + Enter via UEFI Serial & QMP (eject ISO after OS install)."
+                                        )
+                                        sendSerialText(" \r")
+                                        sendKeyViaQmp(listOf("spc"), holdTimeMs = 150)
+                                        sendKeyViaQmp(listOf("ret"), holdTimeMs = 150)
+                                        launch(Dispatchers.IO) {
+                                            kotlinx.coroutines.delay(450L)
+                                            if (currentProcess === process) {
+                                                sendSerialText(" \r")
+                                                sendKeyViaQmp(listOf("spc"), holdTimeMs = 150)
+                                                sendKeyViaQmp(listOf("ret"), holdTimeMs = 150)
+                                            }
+                                        }
+                                    }
                                     if (partial.endsWith("login: ", ignoreCase = true) ||
                                         partial.endsWith("Password: ", ignoreCase = true) ||
                                         partial.endsWith("# ") ||
@@ -1130,6 +1170,56 @@ class QemuProcessManager(
         }
     }
 
+    fun refreshLiveInspectorViaQmp(onResult: ((QmpLiveInspectorSnapshot?) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (sockPath.isNullOrBlank()) {
+                _liveInspector.value = null
+                onResult?.invoke(null)
+                return@launch
+            }
+            val snapshot = qmpClient.queryLiveInspectorSnapshot(sockPath)
+            if (snapshot != null) {
+                _liveInspector.value = snapshot
+            }
+            onResult?.invoke(snapshot)
+        }
+    }
+
+    fun setGuestNicLinkViaQmp(
+        up: Boolean,
+        netDeviceName: String = "net0",
+        onResult: ((QmpResponse) -> Unit)? = null
+    ) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (sockPath.isNullOrBlank()) {
+                val res = QmpResponse(false, "", "Start a QEMU VM before toggling NIC link")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            val res = qmpClient.setLinkStatus(sockPath, netDeviceName, up)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
+    fun injectNmiViaQmp(onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (sockPath.isNullOrBlank()) {
+                val res = QmpResponse(false, "", "Start a QEMU VM before injecting NMI")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            val res = qmpClient.injectNmi(sockPath)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
     fun isWithinEarlyBootWindow(windowMs: Long = 35_000L): Boolean {
         val launched = processLaunchedAtMs
         return launched > 0L && (System.currentTimeMillis() - launched) <= windowMs
@@ -1296,6 +1386,7 @@ class QemuProcessManager(
             }
         }
         _activeQmpSocketPath.value = null
+        _liveInspector.value = null
         if (_processState.value != QemuProcessState.ERROR) {
             _processState.value = QemuProcessState.STOPPED
         }
@@ -1333,7 +1424,7 @@ class QemuProcessManager(
             for (tid in tids) {
                 count++
                 try {
-                    AndroidProcess.setThreadPriority(tid, -10)
+                    AndroidProcess.setThreadPriority(tid, -16)
                 } catch (_: Exception) {
                 }
             }
@@ -1471,10 +1562,17 @@ class QemuProcessManager(
     }
 
     companion object {
-        private val ANSI_CSI_OSC_REGEX = Regex("\\u001B\\[[0-9;?]*[A-Za-z]|\\u001B\\][^\\u0007]*\\u0007|\\u001B[()AB012]")
+        private val ANSI_CSI_OSC_REGEX = Regex("\\u001B\\[[0-9;?=<>]*[A-Za-z]|\\u001B\\][^\\u0007]*\\u0007|\\u001B[()AB012]")
 
         fun stripAnsiControlSequences(raw: String): String =
             raw.replace(ANSI_CSI_OSC_REGEX, "")
+
+        fun isUefiCdBootPrompt(text: String): Boolean {
+            val low = text.lowercase()
+            return low.contains("press any key to boot from cd") ||
+                low.contains("press any key to boot from dvd") ||
+                low.contains("press any key to boot from usb")
+        }
     }
 }
 

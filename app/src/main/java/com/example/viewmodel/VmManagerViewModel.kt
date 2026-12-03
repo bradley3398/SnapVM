@@ -32,6 +32,7 @@ import com.example.engine.QemuPreFlightStatus
 import com.example.engine.QemuProcessManager
 import com.example.engine.QemuProcessState
 import com.example.engine.QmpClient
+import com.example.engine.QmpLiveInspectorSnapshot
 import com.example.engine.CvbiImportProgress
 import com.example.engine.SafStorageHelper
 import com.example.engine.SnapVmPackageManager
@@ -43,6 +44,7 @@ import com.example.engine.VirtualizationEngineType
 import com.example.engine.VmAssetCategory
 import com.example.engine.VmAssetDownloadManager
 import com.example.engine.VmAssetId
+import com.example.engine.VmBootHealthAdvisor
 import com.example.engine.VmDriverDownloadState
 import com.example.engine.VmDriverManager
 import com.example.engine.VmDriverPackageId
@@ -92,7 +94,7 @@ enum class VmPerformanceTier(
 ) {
     ECO("ECO", "Eco", 2, 128, 30, false, false),
     BALANCED("BALANCED", "Balanced", 4, 256, 60, false, false),
-    MAX_TURBO("MAX_TURBO", "Max Turbo", 6, 512, 120, true, true);
+    MAX_TURBO("MAX_TURBO", "Max Turbo", 6, 512, 144, true, true);
 
     companion object {
         fun fromVm(vm: VirtualMachineEntity): VmPerformanceTier {
@@ -168,6 +170,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         processManager.clearErrorsForVm(vmId)
     }
     val serialConsoleText: StateFlow<String> = processManager.serialConsoleText
+    val liveInspector: StateFlow<QmpLiveInspectorSnapshot?> = processManager.liveInspector
 
     val managedAssets: StateFlow<Map<VmAssetId, ManagedVmAssetState>> = assetDownloadManager.assetsState
     val onDemandModules: StateFlow<List<OnDemandEngineModuleStatus>> = assetDownloadManager.onDemandModules
@@ -295,7 +298,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         )
 
         // Restore saved VNC FPS and Turbo Video preferences
-        vncClient.setTargetFps(prefs.getInt("default_target_fps", 120))
+        vncClient.setTargetFps(prefs.getInt("default_target_fps", 120).coerceIn(30, 144))
         vncClient.setTurboVideoMode(prefs.getBoolean("default_turbo_video", true))
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -569,7 +572,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setTargetFpsSetting(fps: Int) {
-        val clamped = fps.coerceIn(30, 120)
+        val clamped = fps.coerceIn(30, 144)
         vncClient.setTargetFps(clamped)
         prefs.edit().putInt("default_target_fps", clamped).apply()
         _statusBanner.value = "Display performance target set to $clamped FPS"
@@ -1139,6 +1142,18 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun autoOptimizeVm(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val optimized = VmBootHealthAdvisor.applyAutoOptimize(
+                vm = vm,
+                hostSpecs = _hostSpecs.value,
+                preFlight = preFlightStatus.value
+            )
+            repository.updateVm(optimized)
+            _statusBanner.value = "Auto-Optimized '${vm.name}' (${optimized.architecture} • ${optimized.vgaCard} • ${optimized.ramLimitMb} MB RAM)"
+        }
+    }
+
     fun launchVm(vm: VirtualMachineEntity) {
         val tier = VmPerformanceTier.fromVm(vm)
         vncClient.setTargetFps(tier.targetFps)
@@ -1147,7 +1162,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         _selectedTab.value = AppTab.DISPLAY_CONSOLE
         _isImmersiveFullscreen.value = _autoFullscreenOnLaunch.value
         viewModelScope.launch(Dispatchers.IO) {
-            delay(300L)
+            delay(80L)
             val state = processManager.processState.value
             if (state != QemuProcessState.ERROR &&
                 state != QemuProcessState.STOPPED
@@ -1540,6 +1555,29 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun refreshLiveInspector() {
+        processManager.refreshLiveInspectorViaQmp { snap ->
+            if (snap == null) {
+                _statusBanner.value = "Start a QEMU VM to inspect live QMP state"
+            }
+        }
+    }
+
+    fun setGuestNicLink(up: Boolean) {
+        processManager.setGuestNicLinkViaQmp(up = up) { res ->
+            _statusBanner.value = res.message
+            if (res.success) {
+                processManager.refreshLiveInspectorViaQmp()
+            }
+        }
+    }
+
+    fun injectGuestNmi() {
+        processManager.injectNmiViaQmp { res ->
+            _statusBanner.value = res.message
+        }
+    }
+
     fun toggleAudioMute() {
         val muted = processManager.toggleAudioMute()
         _statusBanner.value = if (muted) "Guest speaker audio muted" else "Guest speaker audio active (44.1kHz Stereo)"
@@ -1547,17 +1585,17 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun cycleVncTargetFps() {
         val next = vncClient.cycleTargetFps()
-        _statusBanner.value = if (next >= 120) {
-            "Screen Performance: 120 FPS Turbo (Uncapped 120 Hz)"
-        } else {
-            "Screen Performance target set to $next FPS"
+        _statusBanner.value = when {
+            next >= 144 -> "Screen Performance: 144 FPS Hyper-Refresh Turbo"
+            next >= 120 -> "Screen Performance: 120 FPS Turbo"
+            else -> "Screen Performance target set to $next FPS"
         }
     }
 
     fun toggleVncTurboVideoMode() {
         val turbo = vncClient.toggleTurboVideoMode()
         _statusBanner.value = if (turbo) {
-            "Display mode: Turbo Video 16-bit RGB565 (Max YouTube/120 FPS speed)"
+            "Display mode: Turbo Video 16-bit RGB565 (Max 144 FPS speed)"
         } else {
             "Display mode: TrueColor 32-bit ARGB + Zlib"
         }
@@ -1719,10 +1757,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 VmAssetId.WIN11_ENTERPRISE_EVAL_X64_ISO,
                 VmAssetId.WIN10_ENTERPRISE_LTSC_EVAL_X64_ISO,
                 VmAssetId.WIN_SERVER_2022_EVAL_X64_ISO,
-                VmAssetId.REACTOS_WIN_INSTALLER_ISO
+                VmAssetId.REACTOS_WIN_INSTALLER_ISO,
+                VmAssetId.FREEBSD_14_X64_ISO
             )
             val createdInstallDisk = if (needsCompanionInstallDisk) {
-                val diskGb = if (assetId == VmAssetId.REACTOS_WIN_INSTALLER_ISO) 32 else 64
+                val diskGb = if (assetId == VmAssetId.REACTOS_WIN_INSTALLER_ISO || assetId == VmAssetId.FREEBSD_14_X64_ISO) 32 else 64
                 val baseName = "${assetId.name.lowercase()}_system_disk"
                 val result = diskCreator.createVirtualDisk(
                     rawName = baseName,
@@ -1747,7 +1786,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 VmAssetId.ALPINE_NOCLOUD_ARM64_QCOW2,
                 VmAssetId.REACTOS_WIN_LIVE_GUI_ISO,
                 VmAssetId.REACTOS_WIN_INSTALLER_ISO,
-                VmAssetId.SLAX_DEBIAN_FAST_GUI_ISO -> 1024
+                VmAssetId.SLAX_DEBIAN_FAST_GUI_ISO,
+                VmAssetId.GPARTED_LIVE_X64_ISO -> 1024
                 VmAssetId.PUPPY_LINUX_BOOKWORM_GUI_ISO,
                 VmAssetId.HAIKU_R1B5_X64_GUI_ISO,
                 VmAssetId.DEBIAN_NOCLOUD_ARM64_QCOW2,
@@ -1756,7 +1796,12 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 VmAssetId.UBUNTU_CLOUD_ARM64_IMG,
                 VmAssetId.UBUNTU_CLOUD_X64_IMG,
                 VmAssetId.FEDORA_LXQT_ARM64_ISO,
-                VmAssetId.FEDORA_XFCE_ARM64_ISO -> 2048
+                VmAssetId.FEDORA_XFCE_ARM64_ISO,
+                VmAssetId.LUBUNTU_2404_X64_ISO,
+                VmAssetId.FREEBSD_14_X64_ISO,
+                VmAssetId.ALMALINUX_9_ARM64_QCOW2,
+                VmAssetId.ROCKY_9_ARM64_QCOW2,
+                VmAssetId.FREEBSD_14_ARM64_QCOW2 -> 2048
                 VmAssetId.WIN11_ENTERPRISE_EVAL_X64_ISO,
                 VmAssetId.WIN10_ENTERPRISE_LTSC_EVAL_X64_ISO,
                 VmAssetId.WIN_SERVER_2022_EVAL_X64_ISO,
@@ -1764,6 +1809,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 VmAssetId.UBUNTU_DESKTOP_ARM64_ISO,
                 VmAssetId.UBUNTU_DESKTOP_X64_ISO,
                 VmAssetId.LINUX_MINT_CINNAMON_X64_ISO,
+                VmAssetId.LINUX_MINT_XFCE_X64_ISO,
+                VmAssetId.XUBUNTU_2404_X64_ISO,
                 VmAssetId.ZORIN_OS_CORE_X64_ISO,
                 VmAssetId.FEDORA_KDE_PLASMA_ARM64_ISO,
                 VmAssetId.FEDORA_WORKSTATION_ARM64_ISO,
@@ -1776,7 +1823,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 isWindowsCategory -> "Windows"
                 assetId == VmAssetId.HAIKU_R1B5_X64_GUI_ISO ||
                     assetId == VmAssetId.KOLIBRIOS_INSTANT_GUI_ISO ||
-                    assetId == VmAssetId.FREEDOS_13_LIVE_CD_ISO -> "Other"
+                    assetId == VmAssetId.FREEDOS_13_LIVE_CD_ISO ||
+                    assetId == VmAssetId.FREEBSD_14_X64_ISO ||
+                    assetId == VmAssetId.FREEBSD_14_ARM64_QCOW2 -> "Other"
                 else -> "Linux"
             }
             val useLegacyBios = isX86 && assetId in setOf(
@@ -1789,13 +1838,18 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 VmAssetId.PUPPY_LINUX_BOOKWORM_GUI_ISO,
                 VmAssetId.HAIKU_R1B5_X64_GUI_ISO,
                 VmAssetId.LINUX_MINT_CINNAMON_X64_ISO,
+                VmAssetId.LINUX_MINT_XFCE_X64_ISO,
+                VmAssetId.XUBUNTU_2404_X64_ISO,
+                VmAssetId.LUBUNTU_2404_X64_ISO,
                 VmAssetId.ZORIN_OS_CORE_X64_ISO,
                 VmAssetId.DEBIAN_LIVE_LXQT_X64_ISO,
                 VmAssetId.DEBIAN_LIVE_XFCE_X64_ISO,
                 VmAssetId.UBUNTU_DESKTOP_X64_ISO,
                 VmAssetId.DEBIAN_NOCLOUD_X64_QCOW2,
                 VmAssetId.UBUNTU_CLOUD_X64_IMG,
-                VmAssetId.KALI_LIVE_X64_ISO
+                VmAssetId.KALI_LIVE_X64_ISO,
+                VmAssetId.FREEBSD_14_X64_ISO,
+                VmAssetId.GPARTED_LIVE_X64_ISO
             )
             val enableAero3d = assetId in setOf(
                 VmAssetId.WIN11_ENTERPRISE_EVAL_X64_ISO,
@@ -1813,7 +1867,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     VmAssetId.KOLIBRIOS_INSTANT_GUI_ISO,
                     VmAssetId.SLAX_DEBIAN_FAST_GUI_ISO,
                     VmAssetId.PUPPY_LINUX_BOOKWORM_GUI_ISO,
-                    VmAssetId.HAIKU_R1B5_X64_GUI_ISO
+                    VmAssetId.HAIKU_R1B5_X64_GUI_ISO,
+                    VmAssetId.FREEBSD_14_X64_ISO,
+                    VmAssetId.GPARTED_LIVE_X64_ISO
                 ) -> "std"
                 isX86 -> "virtio-vga"
                 !assetId.hasGuiDesktop -> "ramfb"
@@ -1838,11 +1894,14 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 VmAssetId.WIN11_ENTERPRISE_EVAL_X64_ISO,
                 VmAssetId.WIN10_ENTERPRISE_LTSC_EVAL_X64_ISO,
                 VmAssetId.WIN_SERVER_2022_EVAL_X64_ISO,
-                VmAssetId.WINDOWS_PE_HIRE_RESCUE_X64_ISO -> "e1000e"
+                VmAssetId.WINDOWS_PE_HIRE_RESCUE_X64_ISO,
+                VmAssetId.FREEBSD_14_X64_ISO,
+                VmAssetId.FREEBSD_14_ARM64_QCOW2 -> "e1000e"
                 VmAssetId.TINYCORE_PURE64_GUI_ISO,
                 VmAssetId.SLAX_DEBIAN_FAST_GUI_ISO,
                 VmAssetId.PUPPY_LINUX_BOOKWORM_GUI_ISO,
-                VmAssetId.HAIKU_R1B5_X64_GUI_ISO -> "e1000"
+                VmAssetId.HAIKU_R1B5_X64_GUI_ISO,
+                VmAssetId.GPARTED_LIVE_X64_ISO -> "e1000"
                 else -> "virtio-net-pci"
             }
             val soundCard = when {
@@ -1856,7 +1915,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 isX86 -> "intel-hda"
                 else -> "virtio-sound-pci"
             }
-            val isLinuxArm64 = !isX86 && !osFamily.equals("Windows", ignoreCase = true)
+            val isLinuxArm64 = !isX86 && !osFamily.equals("Windows", ignoreCase = true) && !assetId.name.startsWith("FREEBSD")
             val optimalCores = if (preFlightStatus.value.kvmAccessible) {
                 _hostSpecs.value.cpuCoreCount.coerceIn(2, 6)
             } else {

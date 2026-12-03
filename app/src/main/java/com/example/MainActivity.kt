@@ -171,6 +171,7 @@ fun SnapVmStudioApp(
     val keepScreenOnWhenVmActive by vmViewModel.keepScreenOnWhenVmActive.collectAsStateWithLifecycle()
     val sustainedPerformanceMode by vmViewModel.sustainedPerformanceMode.collectAsStateWithLifecycle()
     val autoFullscreenOnLaunch by vmViewModel.autoFullscreenOnLaunch.collectAsStateWithLifecycle()
+    val liveInspector by vmViewModel.liveInspector.collectAsStateWithLifecycle()
     val toolsHubSection by vmViewModel.toolsHubSection.collectAsStateWithLifecycle()
     val qemuFileInventory by vmViewModel.qemuFileInventory.collectAsStateWithLifecycle()
     val storageBreakdown by vmViewModel.storageBreakdown.collectAsStateWithLifecycle()
@@ -245,7 +246,7 @@ fun SnapVmStudioApp(
         if (window != null) {
             try {
                 val attrs = window.attributes
-                val desiredHz = vncTargetFps.toFloat().coerceIn(30f, 120f)
+                val desiredHz = vncTargetFps.toFloat().coerceIn(30f, 144f)
                 attrs.preferredRefreshRate = desiredHz
                 val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     context.display
@@ -620,6 +621,7 @@ fun SnapVmStudioApp(
                                 onUpdateVm = { vmViewModel.updateVm(it) },
                                 onCloneVm = { vmViewModel.cloneVm(it) },
                                 onNativeSpeedBoost = { vmViewModel.applyNativeSpeedBoost(it) },
+                                onAutoOptimizeVm = { vmViewModel.autoOptimizeVm(it) },
                                 onApplyPerformanceTier = { vm, tier -> vmViewModel.applyVmPerformanceTier(vm, tier) },
                                 onExportSnapVmConfig = { vmViewModel.exportVmConfigPackage(it) },
                                 onImportSnapVmClick = {
@@ -805,6 +807,10 @@ fun SnapVmStudioApp(
                                 onSendMacro = { macro -> vmViewModel.sendDisplayMacro(macro) },
                                 onQmpBalloonReclaim = { vmViewModel.reclaimGuestRamViaQmpBalloon() },
                                 onQmpWakeup = { vmViewModel.systemWakeupViaQmp() },
+                                liveInspector = liveInspector,
+                                onRefreshLiveInspector = { vmViewModel.refreshLiveInspector() },
+                                onSetGuestNicLink = { up -> vmViewModel.setGuestNicLink(up) },
+                                onInjectGuestNmi = { vmViewModel.injectGuestNmi() },
                                 onConnectVnc = { port -> vmViewModel.connectVnc(port) },
                                 onDisconnectVnc = { vmViewModel.disconnectVnc() },
                                 onSendVncPointer = { mask, x, y -> vmViewModel.sendVncPointer(mask, x, y) },

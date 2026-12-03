@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storage
@@ -60,6 +62,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -84,11 +87,13 @@ import com.example.data.VirtualMachineEntity
 import com.example.engine.CvbiImportProgress
 import com.example.engine.DiskImageInfo
 import com.example.engine.DiskImageParser
+import com.example.engine.HealthFindingSeverity
 import com.example.engine.HostSystemSpecs
 import com.example.engine.ManagedVmAssetState
 import com.example.engine.QemuPreFlightStatus
 import com.example.engine.QemuProcessState
 import com.example.engine.VmAssetId
+import com.example.engine.VmBootHealthAdvisor
 import com.example.ui.theme.LocalOsVisualTheme
 import com.example.ui.theme.OsVisualTheme
 import com.example.viewmodel.PickedSafFile
@@ -139,6 +144,7 @@ fun MachinesScreen(
     onUpdateVm: (VirtualMachineEntity) -> Unit,
     onCloneVm: (VirtualMachineEntity) -> Unit,
     onNativeSpeedBoost: (VirtualMachineEntity) -> Unit,
+    onAutoOptimizeVm: (VirtualMachineEntity) -> Unit = {},
     onApplyPerformanceTier: (VirtualMachineEntity, VmPerformanceTier) -> Unit = { _, _ -> },
     onExportSnapVmConfig: (VirtualMachineEntity) -> Unit = {},
     onImportSnapVmClick: () -> Unit = {},
@@ -183,6 +189,8 @@ fun MachinesScreen(
     }
     var showVmCatalogSheet by remember { mutableStateOf(false) }
     var vmCategoryFilter by remember { mutableStateOf("ALL") }
+    var searchQuery by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf("RECENT") }
     var editingVmId by remember { mutableStateOf<Int?>(null) }
     var viewingErrorsVmId by remember { mutableStateOf<Int?>(null) }
     val editingVm = remember(editingVmId, virtualMachines) {
@@ -451,11 +459,77 @@ fun MachinesScreen(
                 }
             }
 
-            val filteredList = when (vmCategoryFilter) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search VMs by name, OS, arch, GPU, CPU...") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = "Search VMs")
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear Search")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vm_search_input")
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = sortMode == "RECENT",
+                            onClick = { sortMode = "RECENT" },
+                            label = { Text("Recent") },
+                            modifier = Modifier.testTag("vm_sort_recent")
+                        )
+                        FilterChip(
+                            selected = sortMode == "NAME",
+                            onClick = { sortMode = "NAME" },
+                            label = { Text("Name") },
+                            modifier = Modifier.testTag("vm_sort_name")
+                        )
+                        FilterChip(
+                            selected = sortMode == "RAM",
+                            onClick = { sortMode = "RAM" },
+                            label = { Text("RAM") },
+                            modifier = Modifier.testTag("vm_sort_ram")
+                        )
+                    }
+                }
+            }
+
+            val categoryFiltered = when (vmCategoryFilter) {
                 "Windows" -> virtualMachines.filter { it.osFamily.equals("Windows", ignoreCase = true) }
                 "Linux" -> virtualMachines.filter { it.osFamily.equals("Linux", ignoreCase = true) }
                 "Other" -> virtualMachines.filter { !it.osFamily.equals("Windows", ignoreCase = true) && !it.osFamily.equals("Linux", ignoreCase = true) }
                 else -> virtualMachines
+            }
+            val queryTrimmed = searchQuery.trim().lowercase()
+            val queryFiltered = if (queryTrimmed.isEmpty()) {
+                categoryFiltered
+            } else {
+                categoryFiltered.filter { vm ->
+                    vm.name.lowercase().contains(queryTrimmed) ||
+                        vm.osFamily.lowercase().contains(queryTrimmed) ||
+                        vm.architecture.lowercase().contains(queryTrimmed) ||
+                        vm.vgaCard.lowercase().contains(queryTrimmed) ||
+                        vm.cpuModel.lowercase().contains(queryTrimmed)
+                }
+            }
+            val filteredList = when (sortMode) {
+                "NAME" -> queryFiltered.sortedBy { it.name.lowercase() }
+                "RAM" -> queryFiltered.sortedByDescending { it.ramLimitMb }
+                else -> queryFiltered.sortedByDescending { it.id }
             }
 
             items(filteredList, key = { it.id }) { vm ->
@@ -465,6 +539,8 @@ fun MachinesScreen(
                 val vmErrCount = vmRuntimeErrors[vm.id]?.size ?: 0
                 VmConfigCard(
                     vm = vm,
+                    hostSpecs = hostSpecs,
+                    preFlightStatus = preFlightStatus,
                     vmState = vmState,
                     activePid = if (isThisActive) activePid else null,
                     errorCount = vmErrCount,
@@ -476,6 +552,7 @@ fun MachinesScreen(
                     onEdit = { editingVmId = vm.id },
                     onClone = { onCloneVm(vm) },
                     onNativeSpeedBoost = { onNativeSpeedBoost(vm) },
+                    onAutoOptimize = { onAutoOptimizeVm(vm) },
                     onApplyPerformanceTier = { tier -> onApplyPerformanceTier(vm, tier) },
                     onExportConfig = { onExportSnapVmConfig(vm) },
                     onEnableAero3d = { onEnableAero3d(vm) },
@@ -868,6 +945,8 @@ private fun PreFlightStatusRow(label: String, ok: Boolean, detail: String) {
 @Composable
 private fun VmConfigCard(
     vm: VirtualMachineEntity,
+    hostSpecs: HostSystemSpecs,
+    preFlightStatus: QemuPreFlightStatus,
     vmState: QemuProcessState,
     activePid: Int?,
     errorCount: Int = 0,
@@ -879,6 +958,7 @@ private fun VmConfigCard(
     onEdit: () -> Unit,
     onClone: () -> Unit,
     onNativeSpeedBoost: () -> Unit,
+    onAutoOptimize: () -> Unit = {},
     onApplyPerformanceTier: (VmPerformanceTier) -> Unit = {},
     onExportConfig: () -> Unit = {},
     onEnableAero3d: () -> Unit = {},
@@ -1112,6 +1192,75 @@ private fun VmConfigCard(
                 SpecBadge(Icons.Default.VolumeUp, "${vm.audioDevice} • ${vm.usbController}")
             }
 
+            val bootHealth = remember(vm, hostSpecs, preFlightStatus) {
+                VmBootHealthAdvisor.auditVm(vm, hostSpecs, preFlightStatus)
+            }
+            val healthColor = when {
+                bootHealth.hasBlockingIssue -> MaterialTheme.colorScheme.error
+                bootHealth.score >= 92 && !bootHealth.canAutoOptimize -> MaterialTheme.colorScheme.secondary
+                bootHealth.score >= 75 -> MaterialTheme.colorScheme.primary
+                else -> Color(0xFFFFAB00)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(healthColor.copy(alpha = 0.08f))
+                    .border(1.dp, healthColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (bootHealth.hasBlockingIssue) Icons.Default.Warning else Icons.Default.AutoFixHigh,
+                            contentDescription = "Boot Health Advisor",
+                            tint = healthColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Boot Health ${bootHealth.score}/100 • ${bootHealth.badgeLabel}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = healthColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (bootHealth.canAutoOptimize) {
+                        OutlinedButton(
+                            onClick = onAutoOptimize,
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("auto_optimize_vm_${vm.id}")
+                        ) {
+                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Auto-Optimize", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                bootHealth.findings.take(2).forEach { finding ->
+                    val fColor = when (finding.severity) {
+                        HealthFindingSeverity.WARNING -> Color(0xFFFFAB00)
+                        HealthFindingSeverity.OPTIMIZATION -> MaterialTheme.colorScheme.primary
+                        HealthFindingSeverity.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Text(
+                        text = "• ${finding.title}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
             // One-Tap 3-Way Performance Profile Selector (Eco / Balanced / Max Turbo)
             val activePerformanceTier = remember(vm.performancePreset, vm.cpuCores, vm.tcgTbSizeMb) {
                 VmPerformanceTier.fromVm(vm)
@@ -1131,7 +1280,7 @@ private fun VmConfigCard(
                         val specHint = when (tier) {
                             VmPerformanceTier.ECO -> "2vCPU • 128M • 30fps"
                             VmPerformanceTier.BALANCED -> "4vCPU • 256M • 60fps"
-                            VmPerformanceTier.MAX_TURBO -> "6vCPU • 512M • 120fps"
+                            VmPerformanceTier.MAX_TURBO -> "6vCPU • 512M • 144fps"
                         }
                         FilterChip(
                             selected = activePerformanceTier == tier,
