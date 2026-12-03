@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://lord-bradley-callison.github.io/SnapVM-Studio/sitemap.xml
+Sitemap: https://bradley3398.github.io/SnapVM-Studio/sitemap.xml

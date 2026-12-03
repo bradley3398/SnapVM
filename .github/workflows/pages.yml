@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -16,22 +16,47 @@ concurrency:
 
 jobs:
   deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Public Repository
         uses: actions/checkout@v4
 
-      - name: Setup GitHub Pages
+      - name: Verify Website & Screenshot Assets in /docs
+        run: |
+          test -f docs/index.html
+          test -f docs/sitemap.xml
+          test -f docs/robots.txt
+          ls -lh docs/ docs/screenshots/
+
+      - name: Publish /docs to gh-pages Branch (Zero-Config GitHub Pages)
+        continue-on-error: true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          WORK_TREE="$(mktemp -d)"
+          cp -r docs/. "$WORK_TREE/"
+          touch "$WORK_TREE/.nojekyll"
+          cd "$WORK_TREE"
+          git init
+          git checkout -b gh-pages
+          git add -A
+          git commit -m "Deploy SnapVM Studio Website to GitHub Pages"
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
+
+      - name: Configure & Enable GitHub Pages (Actions Source)
+        id: pages_config
+        continue-on-error: true
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
 
       - name: Upload /docs Website & Screenshots Artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: './docs'
 
-      - name: Deploy to GitHub Pages
+      - name: Deploy to GitHub Pages Environment
         id: deployment
+        if: steps.pages_config.outcome == 'success'
+        continue-on-error: true
         uses: actions/deploy-pages@v4

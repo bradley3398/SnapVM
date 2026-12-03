@@ -59,7 +59,7 @@ All native ARM64 binaries packaged in `app/src/main/jniLibs/arm64-v8a/` are comp
 ### Building the Android APK from Source
 
 ```bash
-git clone https://github.com/lord-bradley-callison/SnapVM-Studio.git
+git clone https://github.com/bradley3398/SnapVM-Studio.git
 cd SnapVM-Studio
 gradle :app:assembleDebug
 ```
@@ -68,7 +68,7 @@ gradle :app:assembleDebug
 
 ## Making the Repository Public & Searchable on Google
 
-1. **Push via AI Studio GitHub Export or Git CLI:** Export directly to GitHub under a **Public** repository (`lord-bradley-callison/SnapVM-Studio`).
+1. **Push via AI Studio GitHub Export or Git CLI:** Export directly to GitHub under a **Public** repository (`bradley3398/SnapVM-Studio`).
 2. **GitHub Pages Auto-Deploy:** The included `.github/workflows/pages.yml` workflow automatically publishes `/docs/index.html`, `/docs/sitemap.xml`, and `/docs/robots.txt` to GitHub Pages with Schema.org `SoftwareApplication` JSON-LD metadata so Google Search indexes SnapVM Studio, its screenshots, and source code.
 
 ---

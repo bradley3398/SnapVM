@@ -8,7 +8,7 @@
   <meta name="keywords" content="SnapVM Studio, Lord Bradley Callison, QEMU Android ARM64, Windows 7 on Android, Windows 7 Aero Glass Android VM, Windows 11 ARM Snapdragon 8 Elite, QEMU 11.1.4 Android APK, VirGL 3D Android, KVM Android AVF, Project Renegade Windows on ARM, Open Source Android Virtual Machine" />
   <meta name="author" content="Lord Bradley Callison" />
   <meta name="robots" content="index, follow, max-image-preview:large" />
-  <link rel="canonical" href="https://github.com/lord-bradley-callison/SnapVM-Studio" />
+  <link rel="canonical" href="https://github.com/bradley3398/SnapVM-Studio" />
 
   <!-- Open Graph / Social Preview -->
   <meta property="og:type" content="website" />
@@ -507,7 +507,7 @@
     </p>
 
     <pre><code># 1. Clone SnapVM Studio &amp; Upstream Native Source Trees (GPL-2.0-only)
-git clone https://github.com/lord-bradley-callison/SnapVM-Studio.git
+git clone https://github.com/bradley3398/SnapVM-Studio.git
 git clone --branch v11.1.4 https://gitlab.com/qemu-project/qemu.git
 git clone https://gitlab.freedesktop.org/virgl/virglrenderer.git
 git clone https://github.com/termux/termux-packages.git
@@ -545,13 +545,13 @@ git init
 git add .
 git commit -m "Release SnapVM Studio v14.0 by Lord Bradley Callison with QEMU 11.1.4 &amp; Aero 3D"
 git branch -M main
-git remote add origin https://github.com/lord-bradley-callison/SnapVM-Studio.git
+git remote add origin https://github.com/bradley3398/SnapVM-Studio.git
 git push -u origin main
 
 # Step 2: Set Repository Visibility to PUBLIC on GitHub
 # On GitHub -> Settings -> General -> Danger Zone -> Change repository visibility -> Make public
 # Or via GitHub CLI:
-gh repo edit lord-bradley-callison/SnapVM-Studio --visibility public \
+gh repo edit bradley3398/SnapVM-Studio --visibility public \
   --description "SnapVM Studio by Lord Bradley Callison — Native ARM64 &amp; x86_64 QEMU 11.1.4 Virtualization Engine for Android with Windows 7 Aero Glass 3D &amp; Windows 11 ARM" \
   --add-topic android,qemu,virtualization,windows-7,windows-11-arm,snapdragon,virgl,kvm,hypervisor,kotlin
 
