@@ -20,10 +20,12 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 enum class VmAssetCategory(val displayTitle: String) {
-    GUI_FAST("Instant GUI"),
-    ARM64_FULL_GUI("ARM64 Full GUI"),
-    X86_FULL_GUI("x86_64 Full GUI"),
-    SERVER_SECURITY_CLI("Security & Server"),
+    WINDOWS_PREMADE("Windows & Win32 VMs"),
+    READY_TO_BOOT_QCOW2("Pre-Installed Disks (QCOW2)"),
+    GUI_FAST("Instant-Boot Mini GUIs"),
+    ARM64_FULL_GUI("ARM64 Linux Desktops"),
+    X86_FULL_GUI("x86_64 PC Desktops"),
+    SERVER_SECURITY_CLI("Security, Kali & Servers"),
     FIRMWARE_DRIVERS("Firmware & Drivers")
 }
 
@@ -44,6 +46,88 @@ enum class VmAssetId(
     val approximateSizeLabel: String = "",
     val desktopEnvironment: String = ""
 ) {
+    // 0. Pre-Made Windows & Win32/NT Compatible Desktop VMs
+    REACTOS_WIN_LIVE_GUI_ISO(
+        fileName = "ReactOS-0.4.15-Live.iso",
+        title = "ReactOS 0.4.15 Windows NT Live Desktop (Instant Boot)",
+        subtitle = "Pre-made open-source Windows NT/2003/7 binary-compatible Live GUI OS (.exe & Win32 apps, Explorer shell, Wine/DirectX) — boots straight to a classic Windows desktop with zero install.",
+        defaultUrl = "https://sourceforge.net/projects/reactos/files/ReactOS/0.4.15/ReactOS-0.4.15-release-1-gd23fc4b-x86-Live.zip/download",
+        fallbackUrl = "https://sourceforge.net/projects/reactos/files/ReactOS/0.4.14/ReactOS-0.4.14-release-105-g9254442-Live.zip/download",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "i386",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~105 MB",
+        desktopEnvironment = "Windows Explorer GUI"
+    ),
+    WIN11_ENTERPRISE_EVAL_X64_ISO(
+        fileName = "Win11_Enterprise_Eval_x64.iso",
+        title = "Windows 11 Enterprise 24H2 x64 (Official Microsoft Eval)",
+        subtitle = "Official Microsoft Evaluation Center 90-day Windows 11 Enterprise 64-bit ISO with pre-tuned Q35 + NVMe + TPM 2.0 + VirtIO hardware profile.",
+        defaultUrl = "https://go.microsoft.com/fwlink/?linkid=2289029",
+        fallbackUrl = "https://go.microsoft.com/fwlink/p/?LinkID=2195404",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~6.2 GB",
+        desktopEnvironment = "Windows 11 Fluent GUI"
+    ),
+    WIN10_ENTERPRISE_LTSC_EVAL_X64_ISO(
+        fileName = "Win10_Enterprise_LTSC_Eval_x64.iso",
+        title = "Windows 10 Enterprise LTSC x64 (Official Microsoft Eval)",
+        subtitle = "Lightweight official Microsoft Windows 10 Enterprise LTSC 64-bit Evaluation ISO — no bloatware, fast boot, and full Win32/DirectX desktop compatibility.",
+        defaultUrl = "https://go.microsoft.com/fwlink/p/?LinkID=2195174",
+        fallbackUrl = "https://go.microsoft.com/fwlink/p/?LinkID=2195404",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~4.7 GB",
+        desktopEnvironment = "Windows 10 Desktop GUI"
+    ),
+    WIN_SERVER_2022_EVAL_X64_ISO(
+        fileName = "Windows_Server_2022_Eval_x64.iso",
+        title = "Windows Server 2022 Desktop Experience x64 (Microsoft Eval)",
+        subtitle = "Official Microsoft Windows Server 2022 64-bit Evaluation ISO with full Windows Desktop Experience GUI, Hyper-V enlightenments & e1000e networking.",
+        defaultUrl = "https://go.microsoft.com/fwlink/p/?LinkID=2195280",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~4.9 GB",
+        desktopEnvironment = "Windows Server Desktop GUI"
+    ),
+    WINDOWS_PE_HIRE_RESCUE_X64_ISO(
+        fileName = "HBCD_PE_x64.iso",
+        title = "Hiren's BootCD PE x64 (Pre-Made Windows 11/10 Live Desktop)",
+        subtitle = "Pre-built bootable Windows 10/11 Preinstallation Environment (WinPE x64) — boots straight into a live Windows desktop in RAM with Explorer, network, browser & diagnostic tools.",
+        defaultUrl = "https://www.hirensbootcd.org/files/HBCD_PE_x64.iso",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~2.9 GB",
+        desktopEnvironment = "Live Windows PE Desktop"
+    ),
+    REACTOS_WIN_INSTALLER_ISO(
+        fileName = "ReactOS-0.4.15-Boot.iso",
+        title = "ReactOS 0.4.15 Windows NT Persistent Disk Installer",
+        subtitle = "Install a persistent Windows NT-compatible OS onto a 32 GB QCOW2/VHD drive in under 3 minutes with AC97 audio & VMware SVGA/VESA graphics.",
+        defaultUrl = "https://sourceforge.net/projects/reactos/files/ReactOS/0.4.15/ReactOS-0.4.15-release-1-gd23fc4b-x86-Iso.zip/download",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "i386",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~130 MB",
+        desktopEnvironment = "Windows Classic GUI"
+    ),
+    FREEDOS_13_LIVE_CD_ISO(
+        fileName = "FD13LIVE.iso",
+        title = "FreeDOS 1.3 LiveCD + Classic DOS Games & GUI (i386)",
+        subtitle = "Pre-made MS-DOS / Windows 3.x compatible Live OS with OpenGEM graphical desktop, SoundBlaster 16 / AdLib OPL2 audio, and classic DOS applications.",
+        defaultUrl = "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.3/official/FD13-LiveCD.zip",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "i386",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~405 MB",
+        desktopEnvironment = "OpenGEM / DOS Shell"
+    ),
+
     // 1. Instant & Fast GUI Desktops
     TINYCORE_PURE64_GUI_ISO(
         fileName = "TinyCorePure64-current.iso",
@@ -56,6 +140,39 @@ enum class VmAssetId(
         hasGuiDesktop = true,
         approximateSizeLabel = "~40 MB",
         desktopEnvironment = "FLWM X11 GUI"
+    ),
+    KOLIBRIOS_INSTANT_GUI_ISO(
+        fileName = "kolibri.iso",
+        title = "KolibriOS Instant Assembly GUI Desktop (Boots in 2 Seconds)",
+        subtitle = "Ultra-fast 100% x86 Assembly graphical desktop OS with 3D demos, Doom/Quake engine, file manager, text editor, and media player in just 45 MB.",
+        defaultUrl = "https://builds.kolibrios.org/eng/kolibri.iso",
+        category = VmAssetCategory.GUI_FAST,
+        targetArch = "i386",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~45 MB",
+        desktopEnvironment = "Kolibri Native GUI"
+    ),
+    SLAX_DEBIAN_FAST_GUI_ISO(
+        fileName = "slax-64bit-debian-12.2.0.iso",
+        title = "Slax Linux 12.2 Pocket Debian GUI Desktop (x86_64)",
+        subtitle = "Compact pre-made Debian-based modular live graphical desktop with Fluxbox window manager, Chromium/terminal support, and apt package manager.",
+        defaultUrl = "https://ftp.fi.muni.cz/pub/linux/slax/Slax-12.x/slax-64bit-debian-12.2.0.iso",
+        category = VmAssetCategory.GUI_FAST,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~270 MB",
+        desktopEnvironment = "Slax Fluxbox GUI"
+    ),
+    PUPPY_LINUX_BOOKWORM_GUI_ISO(
+        fileName = "BookwormPup64_10.0.8.iso",
+        title = "BookwormPup64 10.0.8 Puppy Linux Desktop (x86_64)",
+        subtitle = "Famous pre-made lightweight Puppy Linux desktop running entirely in RAM with JWM/ROX desktop, Synaptic package manager & full suite of apps.",
+        defaultUrl = "https://distro.ibiblio.org/puppylinux/puppy-bookwormpup/BookwormPup64/10.0.8/BookwormPup64_10.0.8.iso",
+        category = VmAssetCategory.GUI_FAST,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~760 MB",
+        desktopEnvironment = "Puppy JWM Desktop"
     ),
     HAIKU_R1B5_X64_GUI_ISO(
         fileName = "haiku-r1beta5-x86_64-anyboot.iso",
@@ -70,6 +187,28 @@ enum class VmAssetId(
     ),
 
     // 2. Full-Size Native ARM64 Desktop GUI VMs
+    DEBIAN_LIVE_LXQT_ARM64_ISO(
+        fileName = "debian-live-12.8.0-arm64-lxqt.iso",
+        title = "Debian 12 Live LXQt Desktop ARM64",
+        subtitle = "Official pre-made Debian ARM64 Live Graphical Desktop ISO with LXQt window manager, Firefox ESR & native ARM64 speed.",
+        defaultUrl = "https://cdimage.debian.org/debian-cd/current-live/arm64/iso-hybrid/debian-live-12.8.0-arm64-lxqt.iso",
+        category = VmAssetCategory.ARM64_FULL_GUI,
+        targetArch = "aarch64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~3.1 GB",
+        desktopEnvironment = "Debian ARM64 LXQt"
+    ),
+    DEBIAN_LIVE_XFCE_ARM64_ISO(
+        fileName = "debian-live-12.8.0-arm64-xfce.iso",
+        title = "Debian 12 Live XFCE4 Desktop ARM64",
+        subtitle = "Official pre-made Debian ARM64 Live DVD with full XFCE4 graphical desktop, LibreOffice, and Firefox ESR.",
+        defaultUrl = "https://cdimage.debian.org/debian-cd/current-live/arm64/iso-hybrid/debian-live-12.8.0-arm64-xfce.iso",
+        category = VmAssetCategory.ARM64_FULL_GUI,
+        targetArch = "aarch64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~3.2 GB",
+        desktopEnvironment = "Debian ARM64 XFCE4"
+    ),
     FEDORA_LXQT_ARM64_ISO(
         fileName = "Fedora-LXQt-Live-43-1.6.aarch64.iso",
         title = "Fedora 43 LXQt Desktop ARM64 Live",
@@ -92,6 +231,17 @@ enum class VmAssetId(
         approximateSizeLabel = "~2.5 GB",
         desktopEnvironment = "XFCE4 Desktop GUI"
     ),
+    FEDORA_KDE_PLASMA_ARM64_ISO(
+        fileName = "Fedora-KDE-Live-43-1.6.aarch64.iso",
+        title = "Fedora 43 KDE Plasma 6 Desktop ARM64 Live",
+        subtitle = "Modern KDE Plasma 6 graphical desktop for ARM64 with Windows-style taskbar, Dolphin file manager, and VirGL 3D support.",
+        defaultUrl = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Spins/aarch64/iso/Fedora-KDE-Live-43-1.6.aarch64.iso",
+        category = VmAssetCategory.ARM64_FULL_GUI,
+        targetArch = "aarch64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~2.7 GB",
+        desktopEnvironment = "KDE Plasma 6 GUI"
+    ),
     FEDORA_WORKSTATION_ARM64_ISO(
         fileName = "Fedora-Workstation-Live-43-1.6.aarch64.iso",
         title = "Fedora 43 Workstation ARM64 (GNOME)",
@@ -102,6 +252,17 @@ enum class VmAssetId(
         hasGuiDesktop = true,
         approximateSizeLabel = "~2.4 GB",
         desktopEnvironment = "GNOME Workstation GUI"
+    ),
+    OPENSUSE_TUMBLEWEED_XFCE_ARM64_ISO(
+        fileName = "openSUSE-Tumbleweed-XFCE-Live-aarch64-Current.iso",
+        title = "openSUSE Tumbleweed XFCE Live ARM64",
+        subtitle = "Pre-made rolling-release openSUSE ARM64 Live XFCE graphical desktop with YaST control center and zypper.",
+        defaultUrl = "https://download.opensuse.org/ports/aarch64/tumbleweed/iso/openSUSE-Tumbleweed-XFCE-Live-aarch64-Current.iso",
+        category = VmAssetCategory.ARM64_FULL_GUI,
+        targetArch = "aarch64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~1.1 GB",
+        desktopEnvironment = "openSUSE XFCE GUI"
     ),
     UBUNTU_DESKTOP_ARM64_ISO(
         fileName = "ubuntu-24.04.5-desktop-arm64.iso",
@@ -117,6 +278,28 @@ enum class VmAssetId(
     ),
 
     // 3. Full-Size x86_64 PC Desktop GUI VMs
+    LINUX_MINT_CINNAMON_X64_ISO(
+        fileName = "linuxmint-22-cinnamon-64bit.iso",
+        title = "Linux Mint 22 Cinnamon Desktop (x86_64 Windows-Like UI)",
+        subtitle = "Pre-made Windows 7-style Cinnamon graphical desktop with Start Menu, taskbar, Firefox, and multimedia codecs.",
+        defaultUrl = "https://mirrors.edge.kernel.org/linuxmint/stable/22/linuxmint-22-cinnamon-64bit.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~2.9 GB",
+        desktopEnvironment = "Mint Cinnamon GUI"
+    ),
+    ZORIN_OS_CORE_X64_ISO(
+        fileName = "Zorin-OS-17.2-Core-64-bit.iso",
+        title = "Zorin OS 17.2 Core (Windows 11 / 7 Styled Desktop x86_64)",
+        subtitle = "Polished Windows-styled graphical desktop environment designed for Windows users with Wine/Win32 app support.",
+        defaultUrl = "https://mirrors.edge.kernel.org/zorinos-isos/17/Zorin-OS-17.2-Core-64-bit.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~3.5 GB",
+        desktopEnvironment = "Zorin Windows-Like GUI"
+    ),
     DEBIAN_LIVE_LXQT_X64_ISO(
         fileName = "debian-live-13.8.0-amd64-lxqt.iso",
         title = "Debian 13 Live LXQt Desktop (x86_64)",
@@ -151,7 +334,75 @@ enum class VmAssetId(
         desktopEnvironment = "Ubuntu PC GNOME GUI"
     ),
 
-    // 4. Security, Server & Compact CLI VMs
+    // 4. Pre-Installed Ready-to-Boot QCOW2 Disks (Zero Installer Wait)
+    DEBIAN_NOCLOUD_ARM64_QCOW2(
+        fileName = "debian-12-nocloud-arm64.qcow2",
+        title = "Debian 12 ARM64 Pre-Installed Ready-to-Boot QCOW2",
+        subtitle = "Pre-made Debian 12 ARM64 VirtIO disk image — boots straight to root login (`root` with no password) with zero OS installer wait.",
+        defaultUrl = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-nocloud-arm64.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~391 MB",
+        desktopEnvironment = "Pre-Installed QCOW2"
+    ),
+    DEBIAN_NOCLOUD_X64_QCOW2(
+        fileName = "debian-12-nocloud-amd64.qcow2",
+        title = "Debian 12 x86_64 Pre-Installed Ready-to-Boot QCOW2",
+        subtitle = "Pre-made 64-bit PC Debian 12 QCOW2 hard drive — boots straight to root login (`root`, no password) without running an installer.",
+        defaultUrl = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-nocloud-amd64.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "x86_64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~415 MB",
+        desktopEnvironment = "Pre-Installed PC QCOW2"
+    ),
+    FEDORA_CLOUD_BASE_ARM64_QCOW2(
+        fileName = "Fedora-Cloud-Base-Generic-41-1.4.aarch64.qcow2",
+        title = "Fedora 41 ARM64 Pre-Installed Ready-to-Boot QCOW2",
+        subtitle = "Pre-installed Fedora 41 ARM64 VirtIO QCOW2 disk image ready for instant UEFI boot on Snapdragon ARM64.",
+        defaultUrl = "https://dl.fedoraproject.org/pub/fedora/linux/releases/41/Cloud/aarch64/images/Fedora-Cloud-Base-Generic-41-1.4.aarch64.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~460 MB",
+        desktopEnvironment = "Pre-Installed QCOW2"
+    ),
+    UBUNTU_CLOUD_ARM64_IMG(
+        fileName = "noble-server-cloudimg-arm64.img",
+        title = "Ubuntu 24.04 LTS ARM64 Pre-Installed QCOW2 Disk",
+        subtitle = "Official Canonical pre-built Ubuntu 24.04 Noble ARM64 QCOW2 virtual disk image with VirtIO drivers pre-loaded.",
+        defaultUrl = "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64.img",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~610 MB",
+        desktopEnvironment = "Pre-Installed QCOW2"
+    ),
+    UBUNTU_CLOUD_X64_IMG(
+        fileName = "noble-server-cloudimg-amd64.img",
+        title = "Ubuntu 24.04 LTS x86_64 Pre-Installed Ready-to-Boot QCOW2",
+        subtitle = "Official Canonical pre-built Ubuntu 24.04 Noble 64-bit PC QCOW2 virtual disk image with VirtIO & AHCI drivers pre-installed.",
+        defaultUrl = "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "x86_64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~640 MB",
+        desktopEnvironment = "Pre-Installed PC QCOW2"
+    ),
+    ALPINE_NOCLOUD_ARM64_QCOW2(
+        fileName = "nocloud_alpine-3.21.2-aarch64-uefi-tiny-r0.qcow2",
+        title = "Alpine Linux 3.21 ARM64 Pre-Installed Instant QCOW2",
+        subtitle = "Ultra-fast pre-installed Alpine ARM64 UEFI QCOW2 hard drive — boots to root login in under 3 seconds.",
+        defaultUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/cloud/nocloud_alpine-3.21.2-aarch64-uefi-tiny-r0.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~110 MB",
+        desktopEnvironment = "Instant Boot QCOW2"
+    ),
+
+    // 5. Security, Kali & Server VMs
     KALI_LINUX_ARM64_ISO(
         fileName = "kali-linux-2026.3-installer-arm64.iso",
         title = "Kali Linux 2026.3 ARM64 (XFCE / KDE)",
@@ -162,6 +413,28 @@ enum class VmAssetId(
         hasGuiDesktop = true,
         approximateSizeLabel = "~3.8 GB",
         desktopEnvironment = "Kali XFCE / CLI"
+    ),
+    KALI_LIVE_X64_ISO(
+        fileName = "kali-linux-2024.4-live-amd64.iso",
+        title = "Kali Linux Live XFCE Desktop (x86_64 No-Install Live)",
+        subtitle = "Pre-made bootable Kali Linux Live x86_64 DVD — boots directly into the full Kali XFCE graphical desktop.",
+        defaultUrl = "https://cdimage.kali.org/current/kali-linux-2024.4-live-amd64.iso",
+        category = VmAssetCategory.SERVER_SECURITY_CLI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~4.2 GB",
+        desktopEnvironment = "Kali Live XFCE GUI"
+    ),
+    ARCH_LINUX_X64_ISO(
+        fileName = "archlinux-x86_64.iso",
+        title = "Arch Linux Latest Release (x86_64)",
+        subtitle = "Official rolling-release Arch Linux 64-bit bootable image with archinstall guided desktop installer.",
+        defaultUrl = "https://geo.mirror.pkgbuild.com/iso/latest/archlinux-x86_64.iso",
+        category = VmAssetCategory.SERVER_SECURITY_CLI,
+        targetArch = "x86_64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~1.1 GB",
+        desktopEnvironment = "Arch Linux Live"
     ),
     UBUNTU_SERVER_ARM64_ISO(
         fileName = "ubuntu-24.04.5-live-server-arm64.iso",
@@ -174,17 +447,6 @@ enum class VmAssetId(
         hasGuiDesktop = false,
         approximateSizeLabel = "~3.6 GB",
         desktopEnvironment = "Ubuntu Server CLI"
-    ),
-    DEBIAN_NOCLOUD_ARM64_QCOW2(
-        fileName = "debian-12-nocloud-arm64.qcow2",
-        title = "Debian 12 ARM64 Ready-to-Boot QCOW2",
-        subtitle = "Pre-installed Debian ARM64 VirtIO disk image — boots straight to root shell with zero installer wait.",
-        defaultUrl = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-nocloud-arm64.qcow2",
-        category = VmAssetCategory.SERVER_SECURITY_CLI,
-        targetArch = "aarch64",
-        hasGuiDesktop = false,
-        approximateSizeLabel = "~391 MB",
-        desktopEnvironment = "Pre-Installed CLI"
     ),
     ALPINE_VIRT_ARM64_ISO(
         fileName = "alpine-virt-3.21.3-aarch64.iso",
@@ -573,10 +835,15 @@ class VmAssetDownloadManager(
                     }
 
                     if (targetFile.exists()) targetFile.delete()
-                    val renamed = tempFile.renameTo(targetFile)
-                    if (!renamed) {
-                        tempFile.copyTo(targetFile, overwrite = true)
+                    val unpackedFromZip = unpackZipDiskIfNeeded(tempFile, targetFile)
+                    if (unpackedFromZip) {
                         tempFile.delete()
+                    } else {
+                        val renamed = tempFile.renameTo(targetFile)
+                        if (!renamed) {
+                            tempFile.copyTo(targetFile, overwrite = true)
+                            tempFile.delete()
+                        }
                     }
 
                     val verifiedState = current.copy(
@@ -766,6 +1033,57 @@ class VmAssetDownloadManager(
             (getInstalledMethod.invoke(manager) as? Set<String>) ?: emptySet()
         } catch (_: Throwable) {
             emptySet()
+        }
+    }
+
+    private fun unpackZipDiskIfNeeded(tempFile: File, targetFile: File): Boolean {
+        if (!tempFile.exists() || tempFile.length() < 16L) return false
+        val header = ByteArray(4)
+        try {
+            FileInputStream(tempFile).use { fis ->
+                if (fis.read(header) != 4) return false
+            }
+        } catch (_: Exception) {
+            return false
+        }
+        // Standard PKZIP magic bytes: 0x50 ('P'), 0x4B ('K'), 0x03, 0x04
+        val isZip = header[0] == 0x50.toByte() &&
+            header[1] == 0x4B.toByte() &&
+            header[2] == 0x03.toByte() &&
+            header[3] == 0x04.toByte()
+        if (!isZip) return false
+
+        return try {
+            java.util.zip.ZipInputStream(FileInputStream(tempFile)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val lower = entry.name.lowercase()
+                    if (!entry.isDirectory && (
+                            lower.endsWith(".iso") ||
+                                lower.endsWith(".qcow2") ||
+                                lower.endsWith(".img") ||
+                                lower.endsWith(".vhd") ||
+                                lower.endsWith(".vdi") ||
+                                lower.endsWith(".vmdk")
+                            )
+                    ) {
+                        FileOutputStream(targetFile).use { fos ->
+                            val buf = ByteArray(64 * 1024)
+                            var r: Int
+                            while (zis.read(buf).also { r = it } != -1) {
+                                fos.write(buf, 0, r)
+                            }
+                        }
+                        zis.closeEntry()
+                        return true
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
         }
     }
 

@@ -13,21 +13,21 @@
 
 ## Live Screenshots on Samsung Galaxy S25+ (Qualcomm Snapdragon 8 Elite `SM8750`)
 
-| Virtual Machines Dashboard | Windows 7 Desktop & VirtIO Driver Setup | Edit VM & Aero 3D Accelerator |
+| Windows 7 Desktop & VirtIO Drivers | Virtual Machines Dashboard | Native Pre-Flight All-Systems-Ready |
 | :---: | :---: | :---: |
-| ![VM Manager Dashboard](docs/screenshots/02_vm_manager_dashboard.jpg) | ![Live Display Console](docs/screenshots/03_live_display_console.jpg) | ![Edit VM Windows 7](docs/screenshots/01_edit_vm_windows7_x64.jpg) |
+| ![Windows 7 Desktop & VirtIO Drivers](docs/screenshots/01_edit_vm_windows7_x64.jpg) | ![VM Manager Dashboard](docs/screenshots/02_vm_manager_dashboard.jpg) | ![Native Pre-Flight](docs/screenshots/03_live_display_console.jpg) |
 
-| Real `/proc` CPU & RAM Telemetry | Virtual Disk Creator (`qemu-img`) | Bundled QEMU 11.1.4 File Pack |
+| Virtual Disk Creator (qemu-img) | Real `/proc` CPU & RAM Telemetry | Bundled QEMU 11.1.4 File Pack |
 | :---: | :---: | :---: |
-| ![Proc Telemetry](docs/screenshots/05_proc_telemetry_snapdragon.jpg) | ![Disks and Snapshots](docs/screenshots/04_virtual_disks_snapshots.jpg) | ![QEMU Bundled Files](docs/screenshots/06_qemu_bundled_file_pack.jpg) |
+| ![Disks and Snapshots](docs/screenshots/04_virtual_disks_snapshots.jpg) | ![Proc Telemetry](docs/screenshots/05_proc_telemetry_snapdragon.jpg) | ![QEMU Bundled Files](docs/screenshots/06_qemu_bundled_file_pack.jpg) |
 
-| Virtual Hardware & Driver Matrix | Binary Prober & `.cvbi` Importer | Pre-Built OS & Driver Download Catalog |
+| Live /proc Process Telemetry | Display & 120 FPS Performance | Pre-Built OS & Driver Catalog |
 | :---: | :---: | :---: |
-| ![Hardware Matrix](docs/screenshots/07_hardware_driver_matrix.jpg) | ![Tools and Prober](docs/screenshots/08_tools_and_prober.jpg) | ![VM Download Catalog](docs/screenshots/09_vm_download_catalog.jpg) |
+| ![Process Telemetry](docs/screenshots/07_hardware_driver_matrix.jpg) | ![Display Performance](docs/screenshots/08_tools_and_prober.jpg) | ![VM Download Catalog](docs/screenshots/09_vm_download_catalog.jpg) |
 
-| UEFI / SeaBIOS / Direct Kernel | VirGL 3D & Turnip Vulkan GPU | Snapdragon X2 Elite & Project Renegade |
+| Host RAM & Thermal Health | VirtIO-Net & VirGL 3D Status | Device Specs & SM8750 CPU Cores |
 | :---: | :---: | :---: |
-| ![Boot Firmware](docs/screenshots/10_boot_firmware_uefi.jpg) | ![VirGL 3D Config](docs/screenshots/11_gpu_virgl_3d_config.jpg) | ![Snapdragon Profiles](docs/screenshots/12_snapdragon_profiles.jpg) |
+| ![Host Memory & Storage](docs/screenshots/10_boot_firmware_uefi.jpg) | ![VirGL 3D Config](docs/screenshots/11_gpu_virgl_3d_config.jpg) | ![Silicon Specs](docs/screenshots/12_snapdragon_profiles.jpg) |
 
 ---
 

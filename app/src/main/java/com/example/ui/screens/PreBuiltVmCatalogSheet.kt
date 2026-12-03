@@ -75,7 +75,7 @@ fun PreBuiltVmCatalogContent(
     val context = LocalContext.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
     // "ALL", "GUI_ONLY", or a VmAssetCategory name
-    var selectedFilter by rememberSaveable { mutableStateOf("GUI_ONLY") }
+    var selectedFilter by rememberSaveable { mutableStateOf("ALL") }
 
     val filteredAssets = remember(searchQuery, selectedFilter) {
         VmAssetId.downloadableVmEntries.filter { asset ->
@@ -89,9 +89,19 @@ fun PreBuiltVmCatalogContent(
                 asset.title.contains(q, ignoreCase = true) ||
                 asset.subtitle.contains(q, ignoreCase = true) ||
                 asset.targetArch.contains(q, ignoreCase = true) ||
-                asset.desktopEnvironment.contains(q, ignoreCase = true)
+                asset.desktopEnvironment.contains(q, ignoreCase = true) ||
+                asset.category.displayTitle.contains(q, ignoreCase = true)
             matchesFilter && matchesQuery
         }
+    }
+
+    val groupedByCategory = remember(filteredAssets) {
+        VmAssetCategory.entries
+            .filter { it != VmAssetCategory.FIRMWARE_DRIVERS }
+            .mapNotNull { cat ->
+                val list = filteredAssets.filter { it.category == cat }
+                if (list.isNotEmpty()) cat to list else null
+            }
     }
 
     val headerBlock: @Composable () -> Unit = {
@@ -113,13 +123,13 @@ fun PreBuiltVmCatalogContent(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Download Virtual Machines (All Kinds)",
+                            text = "Pre-Made Windows, Ready QCOW2 & Linux Desktop VMs (${VmAssetId.downloadableVmEntries.size})",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Text(
-                        text = "Official ready-to-boot GUI Desktop VMs (~40 MB TinyCore GUI, Haiku Desktop, Fedora LXQt/XFCE/GNOME ARM64, Ubuntu 24.04 Desktop ARM64/x86_64, Debian Live) plus Kali Security, Ubuntu Server & compact CLI VMs. Download directly over HTTPS and launch in 1 tap.",
+                        text = "Organized into 6 dedicated categories: Pre-Made Windows & Win32 VMs (Windows 11/10 Enterprise Eval, WinPE Live Desktop, Server 2022, ReactOS Live NT Desktop), Pre-Installed Ready-to-Boot QCOW2 Disks, Instant-Boot Mini GUIs (~40 MB TinyCore/KolibriOS/Slax/Puppy/Haiku), ARM64 Desktops, x86_64 PC Desktops (Linux Mint/Zorin/Ubuntu), and Kali Security.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -129,7 +139,7 @@ fun PreBuiltVmCatalogContent(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search Ubuntu, Fedora GUI, TinyCore, Debian, Kali, Haiku...") },
+                placeholder = { Text("Search Windows 11, Win10, WinPE, ReactOS, QCOW2, Mint, Ubuntu, Kali...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -149,25 +159,26 @@ fun PreBuiltVmCatalogContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 FilterChip(
+                    selected = selectedFilter == "ALL",
+                    onClick = { selectedFilter = "ALL" },
+                    label = { Text("All Categories (${VmAssetId.downloadableVmEntries.size})") },
+                    modifier = Modifier.testTag("vm_catalog_filter_all")
+                )
+                FilterChip(
                     selected = selectedFilter == "GUI_ONLY",
                     onClick = { selectedFilter = "GUI_ONLY" },
                     label = { Text("GUI Desktops") },
                     leadingIcon = { Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     modifier = Modifier.testTag("vm_catalog_filter_gui")
                 )
-                FilterChip(
-                    selected = selectedFilter == "ALL",
-                    onClick = { selectedFilter = "ALL" },
-                    label = { Text("All VMs (${VmAssetId.downloadableVmEntries.size})") },
-                    modifier = Modifier.testTag("vm_catalog_filter_all")
-                )
                 VmAssetCategory.entries
                     .filter { it != VmAssetCategory.FIRMWARE_DRIVERS }
                     .forEach { cat ->
+                        val count = VmAssetId.downloadableVmEntries.count { it.category == cat }
                         FilterChip(
                             selected = selectedFilter == cat.name,
                             onClick = { selectedFilter = cat.name },
-                            label = { Text(cat.displayTitle) },
+                            label = { Text("${cat.displayTitle} ($count)") },
                             modifier = Modifier.testTag("vm_catalog_filter_${cat.name}")
                         )
                     }
@@ -184,32 +195,99 @@ fun PreBuiltVmCatalogContent(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item { headerBlock() }
-            items(filteredAssets, key = { it.name }) { assetId ->
-                CatalogVmCard(
-                    context = context,
-                    assetId = assetId,
-                    managedAssets = managedAssets,
-                    onUpdateUrlOrHash = onUpdateUrlOrHash,
-                    onDownloadAsset = onDownloadAsset,
-                    onCancelAssetDownload = onCancelAssetDownload,
-                    onDeleteAsset = onDeleteAsset,
-                    onCreateVmFromAsset = onCreateVmFromAsset
-                )
+            groupedByCategory.forEach { (category, assetsInCat) ->
+                item(key = "cat_header_${category.name}") {
+                    CatalogCategorySectionHeader(category = category, count = assetsInCat.size)
+                }
+                items(assetsInCat, key = { it.name }) { assetId ->
+                    CatalogVmCard(
+                        context = context,
+                        assetId = assetId,
+                        managedAssets = managedAssets,
+                        onUpdateUrlOrHash = onUpdateUrlOrHash,
+                        onDownloadAsset = onDownloadAsset,
+                        onCancelAssetDownload = onCancelAssetDownload,
+                        onDeleteAsset = onDeleteAsset,
+                        onCreateVmFromAsset = onCreateVmFromAsset
+                    )
+                }
             }
         }
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             headerBlock()
-            filteredAssets.forEach { assetId ->
-                CatalogVmCard(
-                    context = context,
-                    assetId = assetId,
-                    managedAssets = managedAssets,
-                    onUpdateUrlOrHash = onUpdateUrlOrHash,
-                    onDownloadAsset = onDownloadAsset,
-                    onCancelAssetDownload = onCancelAssetDownload,
-                    onDeleteAsset = onDeleteAsset,
-                    onCreateVmFromAsset = onCreateVmFromAsset
+            groupedByCategory.forEach { (category, assetsInCat) ->
+                CatalogCategorySectionHeader(category = category, count = assetsInCat.size)
+                assetsInCat.forEach { assetId ->
+                    CatalogVmCard(
+                        context = context,
+                        assetId = assetId,
+                        managedAssets = managedAssets,
+                        onUpdateUrlOrHash = onUpdateUrlOrHash,
+                        onDownloadAsset = onDownloadAsset,
+                        onCancelAssetDownload = onCancelAssetDownload,
+                        onDeleteAsset = onDeleteAsset,
+                        onCreateVmFromAsset = onCreateVmFromAsset
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogCategorySectionHeader(
+    category: VmAssetCategory,
+    count: Int
+) {
+    val subtitle = when (category) {
+        VmAssetCategory.WINDOWS_PREMADE -> "Official Microsoft Windows 11/10/Server Eval ISOs (auto-creates 64 GB disk), WinPE Live Desktop & ReactOS Windows NT"
+        VmAssetCategory.READY_TO_BOOT_QCOW2 -> "Pre-installed .qcow2 virtual hard disks — boots straight into OS login with zero installer wait"
+        VmAssetCategory.GUI_FAST -> "Lightweight graphical live desktops (40 MB – 1.4 GB) that boot to a desktop in seconds"
+        VmAssetCategory.ARM64_FULL_GUI -> "Native ARM64 graphical desktop operating systems for Snapdragon silicon"
+        VmAssetCategory.X86_FULL_GUI -> "Full 64-bit PC graphical desktops (Mint Cinnamon, Zorin Windows-style UI, Debian, Ubuntu)"
+        VmAssetCategory.SERVER_SECURITY_CLI -> "Offensive Security Kali Linux, Arch Linux, Ubuntu Server & minimal Virt systems"
+        VmAssetCategory.FIRMWARE_DRIVERS -> "UEFI EDK2, SeaBIOS & Fedora VirtIO Windows drivers"
+    }
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+        ),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = category.displayTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.primary)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "$count VMs",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimary
                 )
             }
         }

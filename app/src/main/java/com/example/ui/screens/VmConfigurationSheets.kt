@@ -178,7 +178,8 @@ private val VM_CREATE_CATEGORIES = listOf(
     VmCreateCategory("2. Storage", Icons.Default.Storage, "vm_cat_storage"),
     VmCreateCategory("3. CPU & Speed", Icons.Default.Memory, "vm_cat_cpu"),
     VmCreateCategory("4. Display & Audio", Icons.Default.DisplaySettings, "vm_cat_display"),
-    VmCreateCategory("5. BIOS & Net", Icons.Default.Lan, "vm_cat_bios_net")
+    VmCreateCategory("5. BIOS & Net", Icons.Default.Lan, "vm_cat_bios_net"),
+    VmCreateCategory("6. QEMU Parameters", Icons.Default.Tune, "vm_cat_qemu_parameters")
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1470,6 +1471,108 @@ fun CreateVmBottomSheet(
                                 placeholder = { Text("e.g. -no-reboot -snapshot") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("input_custom_cli_flags")
+                            )
+                        }
+                    }
+
+                    5 -> {
+                        CategorySectionCard(
+                            title = "QEMU Parameters & CLI Command Line",
+                            icon = Icons.Default.Tune,
+                            accentSecondary = true
+                        ) {
+                            Text(
+                                text = "Live QEMU 11.1.4 arguments generated from your configured VM selections:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            val previewVm = remember(
+                                name, osFamily, architecture, coresSlider, ramSliderMb,
+                                pickedPrimary, effectiveDriverIso, effectiveBios,
+                                vgaCard, virglOpenGlEs, displayBackend, displayPortText,
+                                storageController, nicModel, usbController, hidDeviceMode,
+                                performancePreset, tcgTbSizeMb, diskCacheMode, diskAioMode,
+                                bootloaderMode, cpuModel, customCliFlags, ethernetEnabled
+                            ) {
+                                com.example.data.VirtualMachineEntity(
+                                    name = name.ifBlank { "New VM" },
+                                    osFamily = osFamily,
+                                    engineType = engineType,
+                                    architecture = architecture,
+                                    cpuCores = coresSlider.roundToInt(),
+                                    ramLimitMb = ramSliderMb.roundToInt(),
+                                    primaryImageUri = pickedPrimary?.uriString ?: "primary_disk.qcow2",
+                                    primaryImageName = pickedPrimary?.displayName ?: "primary_disk.qcow2",
+                                    primaryImageFormat = pickedPrimary?.format ?: "qcow2",
+                                    primaryImageSizeBytes = pickedPrimary?.sizeBytes ?: (inlineDiskSizeGb * 1024L * 1024L * 1024L).toLong(),
+                                    driverIsoUri = effectiveDriverIso?.uriString,
+                                    driverIsoName = effectiveDriverIso?.displayName,
+                                    uefiBiosUri = effectiveBios?.uriString,
+                                    uefiBiosName = effectiveBios?.displayName,
+                                    vgaCard = vgaCard,
+                                    virglOpenGlEs = virglOpenGlEs,
+                                    enable3dAcceleration = enable3dAcceleration,
+                                    displayBackend = displayBackend,
+                                    displayPort = parsedPort,
+                                    storageController = storageController,
+                                    nicModel = nicModel,
+                                    usbController = usbController,
+                                    hidDeviceMode = hidDeviceMode,
+                                    performancePreset = performancePreset,
+                                    tcgTbSizeMb = tcgTbSizeMb,
+                                    diskCacheMode = diskCacheMode,
+                                    diskAioMode = diskAioMode,
+                                    bootloaderMode = bootloaderMode,
+                                    cpuModel = cpuModel,
+                                    ethernetEnabled = ethernetEnabled,
+                                    customCliFlags = customCliFlags
+                                )
+                            }
+                            val cliString = remember(previewVm) {
+                                QemuCommandBuilder.generateCliPreview(
+                                    vm = previewVm,
+                                    primaryPath = pickedPrimary?.displayName ?: "primary_disk.qcow2",
+                                    driverIsoPath = effectiveDriverIso?.displayName,
+                                    uefiBiosPath = effectiveBios?.displayName
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF070B14))
+                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .padding(12.dp)
+                            ) {
+                                Text(
+                                    text = cliString,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = Color(0xFF80D8FF)
+                                )
+                            }
+
+                            val context = androidx.compose.ui.platform.LocalContext.current
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            OutlinedButton(
+                                onClick = {
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("QEMU CLI Parameters", cliString))
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("copy_qemu_parameters_button")
+                            ) {
+                                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Copy Configured QEMU Parameters")
+                            }
+
+                            OutlinedTextField(
+                                value = customCliFlags,
+                                onValueChange = { customCliFlags = it },
+                                label = { Text("QEMU Parameters Field (Custom Flags)") },
+                                placeholder = { Text("e.g. -no-reboot -snapshot") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("input_custom_cli_flags_tab6")
                             )
                         }
                     }

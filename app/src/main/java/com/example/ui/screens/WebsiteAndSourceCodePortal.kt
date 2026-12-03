@@ -249,6 +249,42 @@ ProcessBuilder(virglBin.absolutePath, "--use-egl-surfaceless", "--use-gles", "--
 // 3. Fedora/Red Hat Windows VirtIO Drivers (viostor, NetKVM, vioserial, qxldod, viogpudo):
 //    https://github.com/virtio-win/kvm-guest-drivers-windows
         """.trimIndent()
+    ),
+    BinarySourceModuleItem(
+        binaryName = "VMware Tools (open-vm-tools), SVGA 3D Driver & VMDK Engine",
+        versionAndLicense = "VMware Open-VM-Tools 12.4+ • GPLv2 / LGPLv2.1",
+        upstreamGitUrl = "https://github.com/vmware/open-vm-tools",
+        description = "Open-source VMware virtual hardware integration suite supporting .vmdk monolithic & twoGbMaxExtentSparse disk boot, VMware SVGA-II 3D WDDM display driver, VMXNET3 10Gbps NIC, vmmouse absolute trackpad, and guest memory ballooning.",
+        ndkBuildAndSourceSnippet = """
+// VMware VMDK Boot & Open-Source Driver Architecture:
+// 1. Upstream open-vm-tools source repository:
+//    https://github.com/vmware/open-vm-tools
+// 2. X.org / Mesa xf86-video-vmware 3D SVGA Gallium driver:
+//    https://gitlab.freedesktop.org/xorg/driver/xf86-video-vmware
+// 3. VMware .vmdk disk booting with QEMU:
+//    qemu-system-x86_64 -M pc -device vmware-svga,vgamem_mb=128 \
+//      -drive file=win7_vmware.vmdk,if=ide,format=vmdk,cache=writeback \
+//      -device vmxnet3,netdev=net0 -netdev user,id=net0 \
+//      -soundhw ac97
+// 4. Windows Boot Manager automatically resolves inbox IDE/AHCI drivers
+//    and loads VMware SVGA-II WDDM 3D accelerator for Aero Glass.
+        """.trimIndent()
+    ),
+    BinarySourceModuleItem(
+        binaryName = "Official QEMU Upstream Source Code (GitLab / Tarballs)",
+        versionAndLicense = "QEMU Project 11.1.4 • GPL-2.0-only",
+        upstreamGitUrl = "https://www.qemu.org/download/",
+        description = "Official upstream sources, architecture documentation, device emulation submodules, and release trees for QEMU multi-system emulation.",
+        ndkBuildAndSourceSnippet = """
+// Official QEMU Upstream Sources & Mirrors:
+// - Official Project Portal: https://www.qemu.org
+// - GitLab Source Repository: https://gitlab.com/qemu-project/qemu
+// - Official Documentation: https://www.qemu.org/docs/master/
+// - Git Clone Command:
+//   git clone https://gitlab.com/qemu-project/qemu.git
+// - Tarball Downloads:
+//   https://download.qemu.org/qemu-11.1.4.tar.xz
+        """.trimIndent()
     )
 )
 

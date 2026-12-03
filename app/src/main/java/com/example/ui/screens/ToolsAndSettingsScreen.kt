@@ -1106,7 +1106,7 @@ private fun QemuFilesInventorySection(
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Re-Extract & Verify All QEMU Files", maxLines = 1, softWrap = false)
+                        Text("Re-Extract & Verify Files", maxLines = 1, softWrap = false)
                     }
                 }
             }

@@ -25,24 +25,28 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Configure Pre-Installed Android SDK & Install Platform 36.1
+      - name: Configure Pre-Installed Android SDK & Platform 36
         run: |
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
 
-          SDKMANAGER_BIN="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)"
+          # Accept all SDK licenses so Gradle can auto-download required tools
+          mkdir -p "$SDK_DIR/licenses"
+          echo -e "\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee" > "$SDK_DIR/licenses/android-sdk-license" || true
+          echo -e "\n84831b9409646a918e30573bab4c9c91346d8abd" > "$SDK_DIR/licenses/android-sdk-preview-license" || true
+
+          SDKMANAGER_BIN="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -perm -111 2>/dev/null | sort -V | tail -n 1)"
           if [ -z "$SDKMANAGER_BIN" ]; then
-            SDKMANAGER_BIN="$(which sdkmanager || true)"
+            SDKMANAGER_BIN="$(which sdkmanager 2>/dev/null || true)"
           fi
           echo "Using sdkmanager: $SDKMANAGER_BIN"
 
-          if [ -n "$SDKMANAGER_BIN" ]; then
+          if [ -n "$SDKMANAGER_BIN" ] && [ -x "$SDKMANAGER_BIN" ]; then
             yes | "$SDKMANAGER_BIN" --licenses > /dev/null 2>&1 || true
-            "$SDKMANAGER_BIN" "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
-            "$SDKMANAGER_BIN" "platforms;android-36.1" || true
+            "$SDKMANAGER_BIN" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" > /dev/null 2>&1 || true
           fi
-          ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
+          ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" 2>/dev/null || true
 
       - name: Generate Debug Keystore from debug.keystore.base64
         run: |

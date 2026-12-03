@@ -112,8 +112,8 @@ class ExampleUnitTest {
         assertFalse(tcgCmd.contains("egl-headless,gl=es"))
         assertTrue(tcgCmd.contains("user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::8080-:80"))
         assertTrue(tcgCmd.contains("virtio-net-pci,netdev=net0"))
-        assertTrue(tcgCmd.contains("local,id=fsdev0,path=/storage/emulated/0/Download,security_model=none"))
-        assertTrue(tcgCmd.contains("virtio-9p-pci,fsdev=fsdev0,mount_tag=hostshare"))
+        assertTrue(tcgCmd.any { it.contains("local,id=fsdev0,path=/storage/emulated/0/Download") && it.contains("security_model=mapped-xattr") })
+        assertTrue(tcgCmd.any { it.contains("virtio-9p-pci") && it.contains("fsdev=fsdev0") && it.contains("mount_tag=hostshare") })
         assertTrue(tcgCmd.contains("qemu-xhci,id=xhci"))
         assertTrue(tcgCmd.contains("virtio-keyboard-pci"))
         assertTrue(tcgCmd.contains("virtio-tablet-pci"))
@@ -160,11 +160,12 @@ class ExampleUnitTest {
             uefiBiosPath = "/data/files/qemu-share/edk2-aarch64-code.fd",
             qemuShareDirPath = "/data/files/qemu-share"
         )
-        assertTrue(cmd.contains("virt,gic-version=3,highmem=on,its=on,acpi=on"))
+        assertTrue(cmd.contains("-M"))
+        assertTrue(cmd.contains("virt,gic-version=3,highmem=on"))
+        assertTrue(cmd.any { it.contains("pauth-impdef=on") })
         assertTrue(cmd.any { it.contains("Qualcomm") && it.contains("Snapdragon X2 Elite") })
-        assertTrue(cmd.contains("nvme,serial=SNAPVMNVME01,id=nvme0"))
-        assertTrue(cmd.contains("nvme-ns,drive=drive0,bus=nvme0,bootindex=2"))
-        assertTrue(cmd.contains("usb-storage,drive=cdrom0,bus=xhci.0,removable=on,bootindex=1"))
+        assertTrue(cmd.contains("nvme,drive=nvme0,serial=SNAPVM01"))
+        assertTrue(cmd.contains("usb-storage,bus=xhci.0,drive=cd0"))
         assertTrue(cmd.contains("usb-tablet,bus=xhci.0"))
         assertTrue(cmd.contains("usb-kbd,bus=xhci.0"))
         assertFalse(cmd.contains("virtio-keyboard-pci"))
@@ -174,10 +175,21 @@ class ExampleUnitTest {
         assertTrue(cmd.contains("intel-hda"))
         assertTrue(cmd.contains("-L"))
 
+        val virglWin11Vm = snapdragonX2Vm.copy(virglOpenGlEs = true)
+        val virglWin11Cmd = QemuCommandBuilder.buildCommand(
+            vm = virglWin11Vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/data/files/disks/win11.qcow2"
+        )
+        assertTrue(virglWin11Cmd.contains("virtio-gpu-gl-pci,id=gpu0,xres=1280,yres=720"))
+        assertTrue(virglWin11Cmd.contains("egl-headless"))
+
         val renegadeVm = snapdragonX2Vm.copy(
             name = "Renegade WoA SDM845",
             cpuModel = "RENEGADE_SDM845",
-            vgaCard = "ramfb"
+            vgaCard = "ramfb",
+            virglOpenGlEs = false
         )
         val renegadeCmd = QemuCommandBuilder.buildCommand(
             vm = renegadeVm,

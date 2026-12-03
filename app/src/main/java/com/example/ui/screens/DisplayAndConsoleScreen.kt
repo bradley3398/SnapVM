@@ -44,8 +44,10 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Eject
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Keyboard
@@ -124,7 +126,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.material3.AlertDialog
 import com.example.data.VirtualMachineEntity
+import com.example.data.VmSnapshotEntity
 import com.example.engine.ConsoleLogLine
 import com.example.engine.KeySymMap
 import com.example.engine.PointerAcceleration
@@ -187,6 +191,11 @@ fun DisplayAndConsoleScreen(
     onMountVirtioDriversClick: () -> Unit = {},
     onMountDiskClick: () -> Unit = {},
     onRelaunchVmClick: () -> Unit = {},
+    snapshots: List<VmSnapshotEntity> = emptyList(),
+    onSaveSnapshot: (String) -> Unit = {},
+    onLoadSnapshot: (VmSnapshotEntity) -> Unit = {},
+    onDeleteSnapshot: (VmSnapshotEntity) -> Unit = {},
+    onEjectIsoClick: () -> Unit = {},
     onClearLogs: () -> Unit,
     onCopyLogs: () -> Unit,
     onShareLogs: () -> Unit,
@@ -197,6 +206,8 @@ fun DisplayAndConsoleScreen(
     val displayBackend = activeVm?.displayBackend ?: QemuCommandBuilder.DISPLAY_VNC
     val displayPort = activeVm?.displayPort ?: 5900
 
+    var showSnapshotsDialog by remember { mutableStateOf(false) }
+    var newSnapshotTag by remember { mutableStateOf("") }
     var showDisplayView by remember { mutableStateOf(true) }
     var consoleSubTab by remember { mutableIntStateOf(0) } // 0 = Interactive Serial (ttyAMA0), 1 = Logcat / QMP HMP
     var serialCommandText by remember { mutableStateOf("") }
@@ -553,6 +564,27 @@ fun DisplayAndConsoleScreen(
                         label = "Screenshot",
                         onClick = onQmpScreenshot,
                         testTag = "qmp_screenshot_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.CameraAlt,
+                        label = "Snapshots",
+                        onClick = { showSnapshotsDialog = true },
+                        testTag = "qmp_snapshots_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Album,
+                        label = "Hot-Swap ISO",
+                        onClick = onHotSwapIsoClick,
+                        testTag = "qmp_hotswap_iso_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Eject,
+                        label = "Eject ISO",
+                        onClick = onEjectIsoClick,
+                        testTag = "qmp_eject_iso_button"
                     )
 
                     QmpActionChip(
@@ -1346,7 +1378,7 @@ fun DisplayAndConsoleScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (hasIsoAttached) {
+                    if (hasIsoAttached && processState == QemuProcessState.RUNNING) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -1765,6 +1797,131 @@ fun DisplayAndConsoleScreen(
                 }
             }
         }
+    }
+
+    if (showSnapshotsDialog) {
+        val vmSnapshots = snapshots.filter { it.vmId == activeVm?.id }
+        AlertDialog(
+            onDismissRequest = { showSnapshotsDialog = false },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CameraAlt,
+                        contentDescription = "Snapshots",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text("Live VM Snapshots (QMP)")
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Instantly freeze or restore QCOW2 virtual machine state via QMP savevm / loadvm commands.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    OutlinedTextField(
+                        value = newSnapshotTag,
+                        onValueChange = { newSnapshotTag = it.replace(" ", "_") },
+                        label = { Text("New Snapshot Tag") },
+                        placeholder = { Text("e.g. clean_install_point") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("snapshot_tag_input")
+                    )
+
+                    Button(
+                        onClick = {
+                            val tag = newSnapshotTag.ifBlank { "snap_${System.currentTimeMillis() / 1000}" }
+                            onSaveSnapshot(tag)
+                            newSnapshotTag = ""
+                            showSnapshotsDialog = false
+                        },
+                        enabled = processState == QemuProcessState.RUNNING || processState == QemuProcessState.PAUSED,
+                        modifier = Modifier.fillMaxWidth().testTag("take_snapshot_button")
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Freeze Live State (savevm)")
+                    }
+
+                    Text(
+                        text = "Existing Snapshots (${vmSnapshots.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    if (vmSnapshots.isEmpty()) {
+                        Text(
+                            text = "No saved snapshots for this VM yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        vmSnapshots.forEach { snap ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                    .padding(8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = snap.tag,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = snap.description,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onLoadSnapshot(snap)
+                                            showSnapshotsDialog = false
+                                        },
+                                        modifier = Modifier.testTag("restore_snap_${snap.tag}")
+                                    ) {
+                                        Text("Load", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteSnapshot(snap) },
+                                        modifier = Modifier.size(32.dp).testTag("delete_snap_${snap.tag}")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Delete",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showSnapshotsDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
 

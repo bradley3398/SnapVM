@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +35,8 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -76,7 +79,8 @@ private val EDIT_VM_CATEGORIES = listOf(
     "Media & Boot" to Icons.Default.Album,
     "CPU & Speed" to Icons.Default.Bolt,
     "Display & Audio" to Icons.Default.DisplaySettings,
-    "Devices & Net" to Icons.Default.Lan
+    "Devices & Net" to Icons.Default.Lan,
+    "QEMU Parameters" to Icons.Default.Tune
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -701,6 +705,63 @@ fun EditVmBottomSheet(
                                 label = { Text("Advanced Custom CLI Flags") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    4 -> {
+                        CategorySectionCard("QEMU Parameters & CLI Command Line", Icons.Default.Tune, accentSecondary = true) {
+                            Text(
+                                text = "Live QEMU 11.1.4 arguments generated from your configured VM selections:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            val updatedVm = buildUpdatedVm()
+                            val cliString = remember(updatedVm) {
+                                QemuCommandBuilder.generateCliPreview(
+                                    vm = updatedVm,
+                                    primaryPath = updatedVm.primaryImageName,
+                                    driverIsoPath = updatedVm.driverIsoName,
+                                    uefiBiosPath = updatedVm.uefiBiosName
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF070B14))
+                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .padding(12.dp)
+                            ) {
+                                Text(
+                                    text = cliString,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = Color(0xFF80D8FF)
+                                )
+                            }
+
+                            val context = androidx.compose.ui.platform.LocalContext.current
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            OutlinedButton(
+                                onClick = {
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("QEMU CLI Parameters", cliString))
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("edit_copy_qemu_parameters_button")
+                            ) {
+                                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Copy Configured QEMU Parameters")
+                            }
+
+                            OutlinedTextField(
+                                value = customFlags,
+                                onValueChange = { customFlags = it },
+                                label = { Text("QEMU Parameters Field (Custom Flags)") },
+                                placeholder = { Text("e.g. -no-reboot -snapshot") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("edit_input_custom_cli_flags")
                             )
                         }
                     }

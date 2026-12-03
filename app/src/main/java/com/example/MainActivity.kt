@@ -814,6 +814,13 @@ fun SnapVmStudioApp(
                                     safPickerLauncher.launch(arrayOf("*/*"))
                                 },
                                 onRelaunchVmClick = { vmViewModel.relaunchActiveVm() },
+                                snapshots = snapshots,
+                                onSaveSnapshot = { tag ->
+                                    activeVm?.let { vmViewModel.createSnapshot(it.id, tag, "QMP Live Snapshot") }
+                                },
+                                onLoadSnapshot = { snap -> vmViewModel.restoreSnapshot(snap) },
+                                onDeleteSnapshot = { snap -> vmViewModel.deleteSnapshot(snap) },
+                                onEjectIsoClick = { vmViewModel.ejectActiveIsoViaQmp() },
                                 onClearLogs = { vmViewModel.clearConsoleLogs() },
                                 onCopyLogs = { vmViewModel.copyCrashLogsToClipboard(context) },
                                 onShareLogs = { vmViewModel.shareCrashLogs(context) }
@@ -937,95 +944,100 @@ private fun SnapVmTopAppBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    if (activeOsTheme == OsVisualTheme.MACOS_AQUA) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFFF5F57)))
-                            Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFFEBC2E)))
-                            Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF28C840)))
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.DeveloperBoard,
-                            contentDescription = "SnapVM Studio Logo",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                    Text(
-                        text = if (activeOsTheme == OsVisualTheme.KALI_MATRIX) "SnapVM Studio" else "SnapVM Studio",
-                        style = if (activeOsTheme == OsVisualTheme.KALI_MATRIX) {
-                            MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (activeOsTheme == OsVisualTheme.MACOS_AQUA) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFFF5F57)))
+                                Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFFEBC2E)))
+                                Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF28C840)))
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
                         } else {
-                            MaterialTheme.typography.titleMedium
-                        },
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                            Icon(
+                                imageVector = Icons.Default.DeveloperBoard,
+                                contentDescription = "SnapVM Studio Logo",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = "SnapVM Studio",
+                            style = if (activeOsTheme == OsVisualTheme.KALI_MATRIX) {
+                                MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace)
+                            } else {
+                                MaterialTheme.typography.titleMedium
+                            },
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    // Move ABI and Engine PID badges to subtitle row so SnapVM Studio title is never cut off
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = primaryAbi.uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        val isLive = processState == QemuProcessState.RUNNING || processState == QemuProcessState.PAUSED
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (isLive) MaterialTheme.colorScheme.secondaryContainer
+                                    else if (processState == QemuProcessState.ERROR) MaterialTheme.colorScheme.error.copy(alpha = 0.2f)
+                                    else MaterialTheme.colorScheme.surfaceVariant
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (isLive) "$activeEngineId (${activePid ?: "?"})" else processState.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isLive) MaterialTheme.colorScheme.secondary
+                                else if (processState == QemuProcessState.ERROR) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("top_bar_settings_button")
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = primaryAbi.uppercase(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-
-                    val isLive = processState == QemuProcessState.RUNNING || processState == QemuProcessState.PAUSED
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (isLive) MaterialTheme.colorScheme.secondaryContainer
-                                else if (processState == QemuProcessState.ERROR) MaterialTheme.colorScheme.error.copy(alpha = 0.2f)
-                                else MaterialTheme.colorScheme.surfaceVariant
-                            )
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = if (isLive) "$activeEngineId (${activePid ?: "?"})" else processState.name,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isLive) MaterialTheme.colorScheme.secondary
-                            else if (processState == QemuProcessState.ERROR) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("top_bar_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Open Settings",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Open Settings",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
 

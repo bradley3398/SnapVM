@@ -61,6 +61,10 @@ class QmpClient {
 
     suspend fun hotSwapCdromIso(socketPath: String, newIsoFilePath: String): QmpResponse {
         val escapedPath = newIsoFilePath.replace("\\", "\\\\").replace("\"", "\\\"")
+        val hmpCd0Res = runHumanMonitorCommand(socketPath, "change cd0 $newIsoFilePath")
+        if (hmpCd0Res.success && !hmpCd0Res.rawJson.contains("not found", ignoreCase = true) && !hmpCd0Res.rawJson.contains("Device", ignoreCase = true)) {
+            return hmpCd0Res.copy(message = "Hot-swapped CD-ROM (cd0) ISO to $newIsoFilePath")
+        }
         val primaryPayload = """{"execute":"blockdev-change-medium","arguments":{"id":"scsi_cdrom0","filename":"$escapedPath","format":"raw","read-only-mode":"read-only"}}"""
         val res = executeCommand(socketPath, primaryPayload, "Hot-swapped CD-ROM ISO to $newIsoFilePath")
         if (res.success) return res
@@ -69,6 +73,10 @@ class QmpClient {
     }
 
     suspend fun ejectCdromIso(socketPath: String): QmpResponse {
+        val hmpCd0Res = runHumanMonitorCommand(socketPath, "eject cd0")
+        if (hmpCd0Res.success && !hmpCd0Res.rawJson.contains("not found", ignoreCase = true) && !hmpCd0Res.rawJson.contains("Device", ignoreCase = true)) {
+            return hmpCd0Res.copy(message = "Ejected CD-ROM (cd0) via QMP")
+        }
         val primaryPayload = """{"execute":"eject","arguments":{"id":"scsi_cdrom0","force":true}}"""
         val res = executeCommand(socketPath, primaryPayload, "Ejected CD-ROM medium via QMP")
         if (res.success) return res

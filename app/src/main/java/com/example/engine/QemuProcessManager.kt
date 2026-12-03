@@ -86,6 +86,11 @@ class QemuProcessManager(
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _isShuttingDownCleanly = MutableStateFlow(false)
+    val isShuttingDownCleanly: StateFlow<Boolean> = _isShuttingDownCleanly.asStateFlow()
+
+    private var shutdownTimeoutJob: Job? = null
+
     private val _preFlightStatus = MutableStateFlow(
         QemuPreFlightStatus(
             nativeLibraryDir = context.applicationInfo.nativeLibraryDir ?: "",
@@ -226,7 +231,7 @@ class QemuProcessManager(
     fun launchVm(vm: VirtualMachineEntity) {
         scope.launch(Dispatchers.IO) {
             if (currentProcess != null) {
-                stopActiveProcessInternal()
+                forceKillProcessInternal()
             }
 
             _lastError.value = null
@@ -322,14 +327,18 @@ class QemuProcessManager(
             val audioDir = File(context.filesDir, "audio").apply { mkdirs() }
             val audioWavFile = File(audioDir, "vm_${vm.id}_live.wav")
             if (audioWavFile.exists()) audioWavFile.delete()
-            val wantsLiveAudio = engine.engineId == VirtualizationEngineType.QEMU &&
-                vm.audioDevice != "none" &&
-                (vm.audioBackend.equals("android_live", ignoreCase = true) || vm.audioBackend.equals("wav", ignoreCase = true))
+            val hasSoundCard = vm.audioDevice.isNotBlank() && !vm.audioDevice.equals("none", ignoreCase = true)
+            val wantsLiveAudio = hasSoundCard && !vm.audioBackend.equals("none", ignoreCase = true)
+            val effectiveVm = if (wantsLiveAudio && !vm.audioBackend.equals("android_live", ignoreCase = true) && !vm.audioBackend.equals("wav", ignoreCase = true)) {
+                vm.copy(audioBackend = "android_live")
+            } else {
+                vm
+            }
             val audioStreamWavPath = if (wantsLiveAudio) audioWavFile.absolutePath else null
 
             var plan = engine.prepareLaunchPlan(
                 context = context,
-                vm = vm,
+                vm = effectiveVm,
                 nativeLibraryDir = preFlight.nativeLibraryDir,
                 kvmAccessible = preFlight.kvmAccessible,
                 primaryImagePath = primaryTarget.pathForQemu,
@@ -356,7 +365,7 @@ class QemuProcessManager(
                 _activeQmpSocketPath.value = qmpSocketFile.absolutePath
                 plan = engine.prepareLaunchPlan(
                     context = context,
-                    vm = vm.copy(engineType = VirtualizationEngineType.QEMU),
+                    vm = effectiveVm.copy(engineType = VirtualizationEngineType.QEMU),
                     nativeLibraryDir = preFlight.nativeLibraryDir,
                     kvmAccessible = preFlight.kvmAccessible,
                     primaryImagePath = primaryTarget.pathForQemu,
@@ -368,7 +377,7 @@ class QemuProcessManager(
                     initrdPath = initrdTarget?.pathForQemu,
                     dtbPath = dtbTarget?.pathForQemu,
                     guestAgentSocketPath = if (vm.guestAgentEnabled) qgaSocketFile.absolutePath else null,
-                    audioStreamWavPath = if (vm.audioDevice != "none" && (vm.audioBackend.equals("android_live", ignoreCase = true) || vm.audioBackend.equals("wav", ignoreCase = true))) audioWavFile.absolutePath else null
+                    audioStreamWavPath = audioStreamWavPath
                 )
             }
 
@@ -714,6 +723,21 @@ class QemuProcessManager(
         }
     }
 
+    fun ejectIsoViaQmp(onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (sockPath.isNullOrBlank()) {
+                val res = QmpResponse(false, "", "VM is not running with QMP; cannot eject CD-ROM")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            val res = qmpClient.ejectCdromIso(sockPath)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
     fun captureVmScreenshotViaQmp(onResult: ((QmpResponse) -> Unit)? = null) {
         val sockPath = _activeQmpSocketPath.value
         scope.launch(Dispatchers.IO) {
@@ -852,9 +876,52 @@ class QemuProcessManager(
         virglServerProcess = null
     }
 
-    fun stopActiveVm() {
+    fun stopActiveVm(force: Boolean = false, onProgress: ((String) -> Unit)? = null) {
         scope.launch(Dispatchers.IO) {
-            stopActiveProcessInternal()
+            val proc = currentProcess
+            if (proc == null) {
+                cleanupAfterExit()
+                onProgress?.invoke("Virtual machine is stopped")
+                return@launch
+            }
+            val sockPath = _activeQmpSocketPath.value
+            val isAlreadyShuttingDown = _isShuttingDownCleanly.value
+
+            if (force || isAlreadyShuttingDown || sockPath.isNullOrBlank()) {
+                forceKillProcessInternal()
+                onProgress?.invoke("Terminated QEMU process forcibly")
+            } else {
+                // First tap: send {"execute":"system_powerdown"} and wait up to 15s
+                _isShuttingDownCleanly.value = true
+                val cleanMsg = "Shutting down cleanly..."
+                appendLog("SYSTEM", cleanMsg)
+                onProgress?.invoke(cleanMsg)
+
+                try {
+                    val qmpRes = qmpClient.powerdownVm(sockPath)
+                    appendLog("QMP", qmpRes.message)
+                } catch (e: Exception) {
+                    appendLog("QMP", "ACPI shutdown trigger error: ${e.message}")
+                }
+
+                shutdownTimeoutJob?.cancel()
+                shutdownTimeoutJob = scope.launch(Dispatchers.IO) {
+                    var elapsed = 0
+                    while (elapsed < 15 && currentProcess != null && _isShuttingDownCleanly.value) {
+                        kotlinx.coroutines.delay(1000L)
+                        elapsed++
+                    }
+                    if (currentProcess != null && _isShuttingDownCleanly.value) {
+                        appendLog("SYSTEM", "Clean shutdown timed out after 15s — force killing QEMU process...")
+                        try {
+                            currentProcess?.destroyForcibly()
+                        } catch (_: Exception) {
+                        }
+                        cleanupAfterExit()
+                    }
+                    _isShuttingDownCleanly.value = false
+                }
+            }
         }
     }
 
@@ -889,30 +956,10 @@ class QemuProcessManager(
         return sb.toString()
     }
 
-    private fun stopActiveProcessInternal() {
-        val proc = currentProcess
-        if (proc != null) {
-            appendLog("SYSTEM", "Sending SIGTERM to ${_activeEngineId.value} process (PID=${_activePid.value ?: "?"})...")
-            try {
-                proc.destroy()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    val exited = proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
-                    if (!exited) {
-                        appendLog("SYSTEM", "Force killing ${_activeEngineId.value} process...")
-                        proc.destroyForcibly()
-                    }
-                }
-            } catch (_: Exception) {
-                try {
-                    proc.destroyForcibly()
-                } catch (_: Exception) {
-                }
-            }
-        }
-        cleanupAfterExit()
-    }
-
     private fun cleanupAfterExit() {
+        shutdownTimeoutJob?.cancel()
+        shutdownTimeoutJob = null
+        _isShuttingDownCleanly.value = false
         releaseCpuWakeLock()
         audioBridge.stopStreaming()
         stopVirgl3dSidecar()
@@ -1053,9 +1100,24 @@ class QemuProcessManager(
         _consoleLogs.value = (_consoleLogs.value + entry).takeLast(400)
     }
 
+    private fun forceKillProcessInternal() {
+        shutdownTimeoutJob?.cancel()
+        shutdownTimeoutJob = null
+        _isShuttingDownCleanly.value = false
+        val proc = currentProcess
+        if (proc != null) {
+            appendLog("SYSTEM", "Force terminating ${_activeEngineId.value} process (PID=${_activePid.value ?: "?"})...")
+            try {
+                proc.destroyForcibly()
+            } catch (_: Exception) {
+            }
+        }
+        cleanupAfterExit()
+    }
+
     fun shutdown() {
         monitorJob?.cancel()
-        stopActiveProcessInternal()
+        forceKillProcessInternal()
     }
 
     companion object {

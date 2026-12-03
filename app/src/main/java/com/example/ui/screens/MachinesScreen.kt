@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,7 +70,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import com.example.engine.SystemToolsRunner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -169,6 +172,7 @@ fun MachinesScreen(
         }
     }
     var showVmCatalogSheet by remember { mutableStateOf(false) }
+    var vmCategoryFilter by remember { mutableStateOf("ALL") }
     var editingVmId by remember { mutableStateOf<Int?>(null) }
     val editingVm = remember(editingVmId, virtualMachines) {
         editingVmId?.let { id -> virtualMachines.firstOrNull { it.id == id } }
@@ -366,7 +370,75 @@ fun MachinesScreen(
                 }
             }
         } else {
-            items(virtualMachines, key = { it.id }) { vm ->
+            val windowsCount = virtualMachines.count { it.osFamily.equals("Windows", ignoreCase = true) }
+            val linuxCount = virtualMachines.count { it.osFamily.equals("Linux", ignoreCase = true) }
+            val otherCount = virtualMachines.count { !it.osFamily.equals("Windows", ignoreCase = true) && !it.osFamily.equals("Linux", ignoreCase = true) }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Configured Virtual Machines (${virtualMachines.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            if (windowsCount > 0 && (linuxCount > 0 || otherCount > 0)) {
+                item {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = vmCategoryFilter == "ALL",
+                            onClick = { vmCategoryFilter = "ALL" },
+                            label = { Text("All (${virtualMachines.size})") },
+                            modifier = Modifier.testTag("filter_vms_all")
+                        )
+                        if (windowsCount > 0) {
+                            FilterChip(
+                                selected = vmCategoryFilter == "Windows",
+                                onClick = { vmCategoryFilter = "Windows" },
+                                label = { Text("Windows ($windowsCount)") },
+                                leadingIcon = { Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                modifier = Modifier.testTag("filter_vms_windows")
+                            )
+                        }
+                        if (linuxCount > 0) {
+                            FilterChip(
+                                selected = vmCategoryFilter == "Linux",
+                                onClick = { vmCategoryFilter = "Linux" },
+                                label = { Text("Linux ($linuxCount)") },
+                                leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                modifier = Modifier.testTag("filter_vms_linux")
+                            )
+                        }
+                        if (otherCount > 0) {
+                            FilterChip(
+                                selected = vmCategoryFilter == "Other",
+                                onClick = { vmCategoryFilter = "Other" },
+                                label = { Text("Other ($otherCount)") },
+                                modifier = Modifier.testTag("filter_vms_other")
+                            )
+                        }
+                    }
+                }
+            }
+
+            val filteredList = when (vmCategoryFilter) {
+                "Windows" -> virtualMachines.filter { it.osFamily.equals("Windows", ignoreCase = true) }
+                "Linux" -> virtualMachines.filter { it.osFamily.equals("Linux", ignoreCase = true) }
+                "Other" -> virtualMachines.filter { !it.osFamily.equals("Windows", ignoreCase = true) && !it.osFamily.equals("Linux", ignoreCase = true) }
+                else -> virtualMachines
+            }
+
+            items(filteredList, key = { it.id }) { vm ->
                 val isThisActive = activeVmId == vm.id
                 val vmState = if (isThisActive) processState else QemuProcessState.STOPPED
 
@@ -987,11 +1059,24 @@ private fun VmConfigCard(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                val context = LocalContext.current
+                val diskSizeLabel = remember(vm.primaryImageUri, vm.primaryImageSizeBytes) {
+                    if (vm.primaryImageFormat.equals("QCOW2", ignoreCase = true)) {
+                        val parsed = SystemToolsRunner.inspectDiskSizesWithQemuImgJson(context, vm.primaryImageUri)
+                        if (parsed != null) {
+                            "${vm.primaryImageName} (Actual: ${DiskImageParser.formatSize(parsed.actualSizeBytes)} • Virtual: ${DiskImageParser.formatSize(parsed.virtualSizeBytes)})"
+                        } else {
+                            "${vm.primaryImageName} (${DiskImageParser.formatSize(vm.primaryImageSizeBytes)})"
+                        }
+                    } else {
+                        "${vm.primaryImageName} (${DiskImageParser.formatSize(vm.primaryImageSizeBytes)})"
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "${vm.primaryImageName} (${DiskImageParser.formatSize(vm.primaryImageSizeBytes)})",
+                        text = diskSizeLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -1110,7 +1195,7 @@ private fun VmConfigCard(
                         Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            "Drivers ISO",
+                            "Drivers",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -1126,7 +1211,7 @@ private fun VmConfigCard(
                         Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            "VirtIO ISO",
+                            "VirtIO",
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,
                             softWrap = false

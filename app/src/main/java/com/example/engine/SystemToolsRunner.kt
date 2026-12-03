@@ -1,7 +1,9 @@
 package com.example.engine
 
 import android.content.Context
+import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.TimeUnit
@@ -180,4 +182,61 @@ object SystemToolsRunner {
         if (!dir.exists()) return 0L
         return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
+
+    fun inspectDiskSizesWithQemuImgJson(context: Context, diskPath: String): Qcow2DiskSizes? {
+        val nativeDir = context.applicationInfo.nativeLibraryDir ?: ""
+        val qemuImg = File(nativeDir, "libqemu-img.so")
+        val file = File(diskPath)
+        val fileLen = if (file.exists()) file.length() else 0L
+
+        if (QemuVirtualizationEngine.isValidElfBinary(qemuImg) && file.exists()) {
+            try {
+                val env = NativeProcessEnvironment.buildBaseEnvironment(nativeDir, context.cacheDir, context.filesDir)
+                val pb = ProcessBuilder(qemuImg.absolutePath, "info", "--output=json", diskPath)
+                pb.redirectErrorStream(true)
+                pb.environment().putAll(env)
+                val proc = pb.start()
+                val finished = proc.waitFor(4, TimeUnit.SECONDS)
+                if (finished && proc.exitValue() == 0) {
+                    val output = proc.inputStream.bufferedReader().readText()
+                    val json = JSONObject(output)
+                    val virt = json.optLong("virtual-size", 0L)
+                    val actual = json.optLong("actual-size", fileLen)
+                    val fmt = json.optString("format", "qcow2")
+                    if (virt > 0L) {
+                        return Qcow2DiskSizes(
+                            actualSizeBytes = if (actual > 0L) actual else fileLen,
+                            virtualSizeBytes = virt,
+                            format = fmt
+                        )
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        // Direct header fallback if qemu-img is unavailable or image is local
+        if (file.exists() && file.length() >= 32) {
+            try {
+                RandomAccessFile(file, "r").use { raf ->
+                    val magic = raf.readInt()
+                    if (magic == 0x514649FB) { // QCOW2 magic
+                        raf.seek(24)
+                        val virt = raf.readLong()
+                        return Qcow2DiskSizes(
+                            actualSizeBytes = file.length(),
+                            virtualSizeBytes = virt,
+                            format = "qcow2"
+                        )
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return null
+    }
 }
+
+data class Qcow2DiskSizes(
+    val actualSizeBytes: Long,
+    val virtualSizeBytes: Long,
+    val format: String = "qcow2"
+)

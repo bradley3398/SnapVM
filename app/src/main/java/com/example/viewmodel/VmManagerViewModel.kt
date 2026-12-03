@@ -38,6 +38,7 @@ import com.example.engine.SystemToolsRunner
 import com.example.engine.VectrasCvbiImporter
 import com.example.engine.VirtualizationEngineRegistry
 import com.example.engine.VirtualizationEngineType
+import com.example.engine.VmAssetCategory
 import com.example.engine.VmAssetDownloadManager
 import com.example.engine.VmAssetId
 import com.example.engine.VncClient
@@ -49,6 +50,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -233,6 +235,18 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             _createdLocalDisks.value = diskCreator.listCreatedDisks()
             _qemuFileInventory.value = QemuFirmwareManager.listAllExtractedQemuFiles(application)
             _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(application)
+            // Ensure existing VMs with a sound card use the live Android stereo AudioTrack bridge
+            repository.allVirtualMachines.collect { list ->
+                for (existing in list) {
+                    if (existing.audioDevice != "none" &&
+                        !existing.audioBackend.equals("android_live", ignoreCase = true) &&
+                        !existing.audioBackend.equals("wav", ignoreCase = true) &&
+                        !existing.audioBackend.equals("none", ignoreCase = true)
+                    ) {
+                        repository.updateVm(existing.copy(audioBackend = "android_live"))
+                    }
+                }
+            }
         }
 
         startRealProcTelemetryPolling()
@@ -268,6 +282,18 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
                 previousState = currentState
+            }
+        }
+
+        // Auto-dismiss status toast banner after 3 seconds
+        viewModelScope.launch(Dispatchers.Main) {
+            _statusBanner.collectLatest { banner ->
+                if (banner != null) {
+                    delay(3000L)
+                    if (_statusBanner.value == banner) {
+                        _statusBanner.value = null
+                    }
+                }
             }
         }
     }
@@ -328,6 +354,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectTab(tab: AppTab) {
         _selectedTab.value = tab
+        _statusBanner.value = null
     }
 
     fun setImmersiveFullscreen(enabled: Boolean) {
@@ -938,14 +965,22 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun stopActiveVm() {
-        vncClient.disconnect()
-        processManager.stopActiveVm()
-        _isImmersiveFullscreen.value = false
-        if (_selectedTab.value == AppTab.DISPLAY_CONSOLE) {
-            _selectedTab.value = AppTab.MACHINES
+    fun stopActiveVm(force: Boolean = false) {
+        val isShuttingDown = processManager.isShuttingDownCleanly.value
+        if (isShuttingDown || force) {
+            vncClient.disconnect()
+            processManager.stopActiveVm(force = true) { msg ->
+                _statusBanner.value = msg
+            }
+            _isImmersiveFullscreen.value = false
+            if (_selectedTab.value == AppTab.DISPLAY_CONSOLE) {
+                _selectedTab.value = AppTab.MACHINES
+            }
+        } else {
+            processManager.stopActiveVm(force = false) { msg ->
+                _statusBanner.value = msg
+            }
         }
-        _statusBanner.value = "Stopped active virtualization engine process"
     }
 
     fun pauseActiveVmViaQmp() {
@@ -1134,9 +1169,23 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 (processManager.processState.value == QemuProcessState.RUNNING ||
                     processManager.processState.value == QemuProcessState.PAUSED)
             if (isRunning) {
-                processManager.runCustomHmpViaQmp("eject -f scsi_cdrom0")
+                processManager.ejectIsoViaQmp { res ->
+                    _statusBanner.value = res.message
+                }
+            } else {
+                _statusBanner.value = "Ejected ISO from '${vm.name}'"
             }
-            _statusBanner.value = "Ejected ISO from '${vm.name}'"
+        }
+    }
+
+    fun ejectActiveIsoViaQmp() {
+        val active = virtualMachines.value.firstOrNull { it.id == activeVmId.value }
+        if (active != null) {
+            ejectIsoForVm(active)
+        } else {
+            processManager.ejectIsoViaQmp { res ->
+                _statusBanner.value = res.message
+            }
         }
     }
 
@@ -1352,41 +1401,150 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             val isIso = file.extension.equals("iso", ignoreCase = true)
             val targetArch = assetId.targetArch.ifBlank { QemuCommandBuilder.ARCH_AARCH64 }
             val isX86 = targetArch == QemuCommandBuilder.ARCH_X86_64 || targetArch == QemuCommandBuilder.ARCH_I386
+            val isWindowsCategory = assetId.category == VmAssetCategory.WINDOWS_PREMADE &&
+                assetId != VmAssetId.FREEDOS_13_LIVE_CD_ISO
+
+            // Automatically provision a blank virtual hard drive when creating a VM from a persistent OS installer ISO
+            val needsCompanionInstallDisk = isIso && assetId in setOf(
+                VmAssetId.WIN11_ENTERPRISE_EVAL_X64_ISO,
+                VmAssetId.WIN10_ENTERPRISE_LTSC_EVAL_X64_ISO,
+                VmAssetId.WIN_SERVER_2022_EVAL_X64_ISO,
+                VmAssetId.REACTOS_WIN_INSTALLER_ISO
+            )
+            val createdInstallDisk = if (needsCompanionInstallDisk) {
+                val diskGb = if (assetId == VmAssetId.REACTOS_WIN_INSTALLER_ISO) 32 else 64
+                val baseName = "${assetId.name.lowercase()}_system_disk"
+                val result = diskCreator.createVirtualDisk(
+                    rawName = baseName,
+                    format = "qcow2",
+                    virtualSizeGb = diskGb,
+                    clusterSizeKb = 128,
+                    preallocation = "off",
+                    lazyRefcounts = true,
+                    targetDirectoryTreeUri = _diskTargetDirectoryUri.value
+                )
+                _createdLocalDisks.value = diskCreator.listCreatedDisks()
+                result.file
+            } else {
+                null
+            }
+
             val ramMb = when (assetId) {
-                VmAssetId.TINYCORE_PURE64_GUI_ISO, VmAssetId.ALPINE_VIRT_ARM64_ISO -> 1024
+                VmAssetId.FREEDOS_13_LIVE_CD_ISO,
+                VmAssetId.KOLIBRIOS_INSTANT_GUI_ISO -> 512
+                VmAssetId.TINYCORE_PURE64_GUI_ISO,
+                VmAssetId.ALPINE_VIRT_ARM64_ISO,
+                VmAssetId.ALPINE_NOCLOUD_ARM64_QCOW2,
+                VmAssetId.REACTOS_WIN_LIVE_GUI_ISO,
+                VmAssetId.REACTOS_WIN_INSTALLER_ISO,
+                VmAssetId.SLAX_DEBIAN_FAST_GUI_ISO -> 1024
+                VmAssetId.PUPPY_LINUX_BOOKWORM_GUI_ISO,
                 VmAssetId.HAIKU_R1B5_X64_GUI_ISO,
                 VmAssetId.DEBIAN_NOCLOUD_ARM64_QCOW2,
+                VmAssetId.DEBIAN_NOCLOUD_X64_QCOW2,
+                VmAssetId.FEDORA_CLOUD_BASE_ARM64_QCOW2,
+                VmAssetId.UBUNTU_CLOUD_ARM64_IMG,
+                VmAssetId.UBUNTU_CLOUD_X64_IMG,
                 VmAssetId.FEDORA_LXQT_ARM64_ISO,
                 VmAssetId.FEDORA_XFCE_ARM64_ISO -> 2048
+                VmAssetId.WIN11_ENTERPRISE_EVAL_X64_ISO,
+                VmAssetId.WIN10_ENTERPRISE_LTSC_EVAL_X64_ISO,
+                VmAssetId.WIN_SERVER_2022_EVAL_X64_ISO,
+                VmAssetId.WINDOWS_PE_HIRE_RESCUE_X64_ISO,
                 VmAssetId.UBUNTU_DESKTOP_ARM64_ISO,
                 VmAssetId.UBUNTU_DESKTOP_X64_ISO,
+                VmAssetId.LINUX_MINT_CINNAMON_X64_ISO,
+                VmAssetId.ZORIN_OS_CORE_X64_ISO,
+                VmAssetId.FEDORA_KDE_PLASMA_ARM64_ISO,
                 VmAssetId.FEDORA_WORKSTATION_ARM64_ISO,
-                VmAssetId.KALI_LINUX_ARM64_ISO -> 3072
+                VmAssetId.KALI_LINUX_ARM64_ISO,
+                VmAssetId.KALI_LIVE_X64_ISO -> 3072
                 else -> 2048
             }
             val vmName = assetId.title
-            val osFamily = if (assetId == VmAssetId.HAIKU_R1B5_X64_GUI_ISO) "Other" else "Linux"
-            val useLegacyBios = isX86 && (
-                assetId == VmAssetId.TINYCORE_PURE64_GUI_ISO ||
-                    assetId == VmAssetId.HAIKU_R1B5_X64_GUI_ISO ||
-                    assetId == VmAssetId.DEBIAN_LIVE_LXQT_X64_ISO ||
-                    assetId == VmAssetId.DEBIAN_LIVE_XFCE_X64_ISO ||
-                    assetId == VmAssetId.UBUNTU_DESKTOP_X64_ISO
-                )
+            val osFamily = when {
+                isWindowsCategory -> "Windows"
+                assetId == VmAssetId.HAIKU_R1B5_X64_GUI_ISO ||
+                    assetId == VmAssetId.KOLIBRIOS_INSTANT_GUI_ISO ||
+                    assetId == VmAssetId.FREEDOS_13_LIVE_CD_ISO -> "Other"
+                else -> "Linux"
+            }
+            val useLegacyBios = isX86 && assetId in setOf(
+                VmAssetId.REACTOS_WIN_LIVE_GUI_ISO,
+                VmAssetId.REACTOS_WIN_INSTALLER_ISO,
+                VmAssetId.FREEDOS_13_LIVE_CD_ISO,
+                VmAssetId.TINYCORE_PURE64_GUI_ISO,
+                VmAssetId.KOLIBRIOS_INSTANT_GUI_ISO,
+                VmAssetId.SLAX_DEBIAN_FAST_GUI_ISO,
+                VmAssetId.PUPPY_LINUX_BOOKWORM_GUI_ISO,
+                VmAssetId.HAIKU_R1B5_X64_GUI_ISO,
+                VmAssetId.LINUX_MINT_CINNAMON_X64_ISO,
+                VmAssetId.ZORIN_OS_CORE_X64_ISO,
+                VmAssetId.DEBIAN_LIVE_LXQT_X64_ISO,
+                VmAssetId.DEBIAN_LIVE_XFCE_X64_ISO,
+                VmAssetId.UBUNTU_DESKTOP_X64_ISO,
+                VmAssetId.DEBIAN_NOCLOUD_X64_QCOW2,
+                VmAssetId.UBUNTU_CLOUD_X64_IMG,
+                VmAssetId.KALI_LIVE_X64_ISO
+            )
+            val enableAero3d = assetId in setOf(
+                VmAssetId.WIN11_ENTERPRISE_EVAL_X64_ISO,
+                VmAssetId.WIN10_ENTERPRISE_LTSC_EVAL_X64_ISO,
+                VmAssetId.WIN_SERVER_2022_EVAL_X64_ISO
+            )
             val vgaCard = when {
-                assetId == VmAssetId.TINYCORE_PURE64_GUI_ISO || assetId == VmAssetId.HAIKU_R1B5_X64_GUI_ISO -> "std"
+                enableAero3d -> "vmware-svga"
+                assetId in setOf(
+                    VmAssetId.REACTOS_WIN_LIVE_GUI_ISO,
+                    VmAssetId.REACTOS_WIN_INSTALLER_ISO,
+                    VmAssetId.FREEDOS_13_LIVE_CD_ISO,
+                    VmAssetId.WINDOWS_PE_HIRE_RESCUE_X64_ISO,
+                    VmAssetId.TINYCORE_PURE64_GUI_ISO,
+                    VmAssetId.KOLIBRIOS_INSTANT_GUI_ISO,
+                    VmAssetId.SLAX_DEBIAN_FAST_GUI_ISO,
+                    VmAssetId.PUPPY_LINUX_BOOKWORM_GUI_ISO,
+                    VmAssetId.HAIKU_R1B5_X64_GUI_ISO
+                ) -> "std"
                 isX86 -> "virtio-vga"
                 !assetId.hasGuiDesktop -> "ramfb"
                 else -> "virtio-gpu-pci"
             }
             val storageCtrl = when {
-                assetId == VmAssetId.TINYCORE_PURE64_GUI_ISO -> "ide"
+                assetId in setOf(
+                    VmAssetId.REACTOS_WIN_LIVE_GUI_ISO,
+                    VmAssetId.REACTOS_WIN_INSTALLER_ISO,
+                    VmAssetId.FREEDOS_13_LIVE_CD_ISO,
+                    VmAssetId.TINYCORE_PURE64_GUI_ISO,
+                    VmAssetId.KOLIBRIOS_INSTANT_GUI_ISO
+                ) -> "ide"
                 isX86 -> "ahci"
                 else -> "virtio-blk"
             }
             val nicModel = when (assetId) {
-                VmAssetId.TINYCORE_PURE64_GUI_ISO, VmAssetId.HAIKU_R1B5_X64_GUI_ISO -> "e1000"
+                VmAssetId.REACTOS_WIN_LIVE_GUI_ISO,
+                VmAssetId.REACTOS_WIN_INSTALLER_ISO,
+                VmAssetId.FREEDOS_13_LIVE_CD_ISO,
+                VmAssetId.KOLIBRIOS_INSTANT_GUI_ISO -> "pcnet"
+                VmAssetId.WIN11_ENTERPRISE_EVAL_X64_ISO,
+                VmAssetId.WIN10_ENTERPRISE_LTSC_EVAL_X64_ISO,
+                VmAssetId.WIN_SERVER_2022_EVAL_X64_ISO,
+                VmAssetId.WINDOWS_PE_HIRE_RESCUE_X64_ISO -> "e1000e"
+                VmAssetId.TINYCORE_PURE64_GUI_ISO,
+                VmAssetId.SLAX_DEBIAN_FAST_GUI_ISO,
+                VmAssetId.PUPPY_LINUX_BOOKWORM_GUI_ISO,
+                VmAssetId.HAIKU_R1B5_X64_GUI_ISO -> "e1000"
                 else -> "virtio-net-pci"
+            }
+            val soundCard = when {
+                assetId == VmAssetId.FREEDOS_13_LIVE_CD_ISO -> "sb16"
+                assetId in setOf(
+                    VmAssetId.REACTOS_WIN_LIVE_GUI_ISO,
+                    VmAssetId.REACTOS_WIN_INSTALLER_ISO,
+                    VmAssetId.KOLIBRIOS_INSTANT_GUI_ISO
+                ) -> "AC97"
+                !assetId.hasGuiDesktop -> "none"
+                isX86 -> "intel-hda"
+                else -> "virtio-sound-pci"
             }
             val isLinuxArm64 = !isX86 && !osFamily.equals("Windows", ignoreCase = true)
             val optimalCores = if (preFlightStatus.value.kvmAccessible) {
@@ -1394,7 +1552,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             } else {
                 ProcTelemetryReader.recommendedTcgCores()
             }
-            val enable3d = false
+
+            val primaryFile = createdInstallDisk ?: file
+            val primaryFormat = if (createdInstallDisk != null || !isIso) "QCOW2" else "ISO"
+            val attachedDriverIsoUri = if (createdInstallDisk != null) file.absolutePath else null
+            val attachedDriverIsoName = if (createdInstallDisk != null) file.name else null
 
             val vm = VirtualMachineEntity(
                 name = vmName,
@@ -1403,42 +1565,55 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 architecture = targetArch,
                 cpuCores = optimalCores,
                 ramLimitMb = ramMb,
-                primaryImageUri = file.absolutePath,
-                primaryImageName = file.name,
-                primaryImageFormat = if (isIso) "ISO" else "QCOW2",
-                primaryImageSizeBytes = file.length(),
+                primaryImageUri = primaryFile.absolutePath,
+                primaryImageName = primaryFile.name,
+                primaryImageFormat = primaryFormat,
+                primaryImageSizeBytes = primaryFile.length(),
+                driverIsoUri = attachedDriverIsoUri,
+                driverIsoName = attachedDriverIsoName,
                 useKvmIfAvailable = true,
                 displayBackend = QemuCommandBuilder.DISPLAY_VNC,
                 displayPort = 5900,
                 vGpuEnabled = true,
-                virglOpenGlEs = enable3d,
-                gpuAccelMode = "VIRTIO_2D",
-                displayResolution = if (assetId == VmAssetId.TINYCORE_PURE64_GUI_ISO) "1024x768" else "1024x576",
+                virglOpenGlEs = enableAero3d,
+                gpuAccelMode = if (enableAero3d) "AERO_WDDM_3D" else "VIRTIO_2D",
+                displayResolution = if (assetId in setOf(
+                        VmAssetId.TINYCORE_PURE64_GUI_ISO,
+                        VmAssetId.REACTOS_WIN_LIVE_GUI_ISO,
+                        VmAssetId.REACTOS_WIN_INSTALLER_ISO,
+                        VmAssetId.FREEDOS_13_LIVE_CD_ISO,
+                        VmAssetId.KOLIBRIOS_INSTANT_GUI_ISO
+                    )
+                ) "1024x768" else "1280x720",
                 audioBackend = "android_live",
-                audioDevice = when {
-                    !assetId.hasGuiDesktop -> "none"
-                    isX86 -> "intel-hda"
-                    else -> "virtio-sound-pci"
-                },
+                audioDevice = soundCard,
                 ethernetEnabled = true,
                 bootloaderMode = if (useLegacyBios) "SEABIOS_LEGACY" else "UEFI_EDK2",
                 bootOrder = if (isIso) "dc" else "cd",
                 bootMenuEnabled = true,
                 performancePreset = "TURBO_MAX",
-                tcgTbSizeMb = 384,
+                tcgTbSizeMb = if (isWindowsCategory) 512 else 384,
                 diskCacheMode = "unsafe",
                 diskAioMode = "threads",
                 ioThreadEnabled = true,
                 virtioMultiQueue = true,
                 virtioBalloonEnabled = false,
                 vgaCard = vgaCard,
-                enable3dAcceleration = enable3d,
+                enable3dAcceleration = enableAero3d,
                 nicModel = nicModel,
                 storageController = storageCtrl,
-                usbController = if (isLinuxArm64) "none" else "qemu-xhci",
+                usbController = when {
+                    isLinuxArm64 -> "none"
+                    assetId in setOf(
+                        VmAssetId.REACTOS_WIN_LIVE_GUI_ISO,
+                        VmAssetId.REACTOS_WIN_INSTALLER_ISO,
+                        VmAssetId.FREEDOS_13_LIVE_CD_ISO
+                    ) -> "piix3-usb-uhci"
+                    else -> "qemu-xhci"
+                },
                 hidDeviceMode = when {
                     isLinuxArm64 -> "VIRTIO_ONLY"
-                    assetId == VmAssetId.TINYCORE_PURE64_GUI_ISO || assetId == VmAssetId.HAIKU_R1B5_X64_GUI_ISO -> "USB_TABLET_KBD"
+                    isX86 -> "USB_TABLET_KBD"
                     else -> "VIRTIO_AND_USB"
                 },
                 cpuModel = if (isLinuxArm64) "cortex-a76" else "AUTO_FAST",
@@ -1447,7 +1622,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             )
             val insertedId = repository.insertVm(vm).toInt()
             val insertedVm = vm.copy(id = insertedId)
-            _statusBanner.value = "Created '$vmName' (${targetArch.uppercase()}) from ${file.name}!"
+            val diskMsg = if (createdInstallDisk != null) " + ${createdInstallDisk.name} hard drive" else ""
+            _statusBanner.value = "Created '$vmName' (${targetArch.uppercase()}) from ${file.name}$diskMsg!"
             if (launchImmediately) {
                 launchVm(insertedVm)
             } else {

@@ -878,6 +878,7 @@ object QemuCommandBuilder {
         }
 
         val resolvedBaseCpu = when {
+            isWindowsArm64 && !useKvm -> "max"
             useKvm && (vm.cpuModel == "AUTO_FAST" || vm.cpuModel == "host" || snapdragonProfile != null) -> "host"
             snapdragonProfile != null -> snapdragonProfile.tcgCpuModel
             vm.cpuModel == "X86_ARM64_DYNAREC" -> "max"
@@ -895,10 +896,10 @@ object QemuCommandBuilder {
         }
 
         val cleanExtraCpuFlags = vm.cpuExtraFlags.trim().trim(',')
-        // On ARM64 TCG with `-cpu max`, disable PAuth (`pauth=off` avoids millions of PAC/AUT
-        // C-helper traps on every function call), SVE, SME, and LPA2 so execution stays fast.
-        // On ARM64 TCG with `cortex-a76`, automatically pass `pmu=off` when nativeSpeedMode is active.
+        // On ARM64 TCG: Windows 11 ARM64 uses `-cpu max,pauth-impdef=on` (skips slow crypto PAC traps).
+        // For Linux / other ARM64 guests with `-cpu max`, disable PAuth/SVE/SME for maximum TCG speed.
         val arm64FastFlag = when {
+            isWindowsArm64 && !useKvm -> "pauth-impdef=on"
             isArm64 && !useKvm && resolvedBaseCpu == "max" && vm.nativeSpeedMode && !cleanExtraCpuFlags.contains("pauth") ->
                 "pauth=off,sve=off,sme=off,lpa2=off"
             isArm64 && !useKvm && resolvedBaseCpu in setOf("cortex-a76", "cortex-a72", "cortex-a57") &&
@@ -974,22 +975,22 @@ object QemuCommandBuilder {
                 }
             }
             else -> {
-                val gic = vm.gicVersion.coerceIn(2, 3)
+                val gic = if (isWindowsArm64) 3 else vm.gicVersion.coerceIn(2, 3)
                 val virtOpts = StringBuilder("virt,gic-version=$gic,highmem=on")
-                if (gic == 3) {
+                if (gic == 3 && !isWindowsArm64) {
                     virtOpts.append(",its=on")
                 }
-                if (vm.bootloaderMode == "UEFI_EDK2" ||
+                if (!isWindowsArm64 && (vm.bootloaderMode == "UEFI_EDK2" ||
                     vm.bootloaderMode == "UEFI_QUBE_EDK2" ||
                     vm.bootloaderMode == "UEFI_EDK2_SECURE" ||
-                    vm.osFamily.equals("Windows", ignoreCase = true)
+                    vm.osFamily.equals("Windows", ignoreCase = true))
                 ) {
                     virtOpts.append(",acpi=on")
                 }
                 if (usesMemfdBacking) {
                     virtOpts.append(",memory-backend=mem0")
                 }
-                args.add("-machine")
+                args.add(if (isWindowsArm64) "-M" else "-machine")
                 args.add(virtOpts.toString())
                 args.add("-cpu")
                 args.add(cpuArg)
@@ -1030,10 +1031,10 @@ object QemuCommandBuilder {
             val codeFile = File(uefiBiosPath)
             val varsFile = uefiVarsPath?.let { File(it) }
             val canUseArm64Pflash = isArm64 &&
-                !vm.nativeSpeedMode &&
+                (isWindowsArm64 || !vm.nativeSpeedMode) &&
                 varsFile != null &&
-                codeFile.exists() && codeFile.length() == 67_108_864L &&
-                varsFile.exists() && varsFile.length() == 67_108_864L
+                codeFile.exists() &&
+                varsFile.exists()
             val canUseX86Pflash = isX86Family &&
                 !vm.bootloaderMode.startsWith("SEABIOS_") &&
                 vm.bootloaderMode != "QBOOT_FAST" &&
@@ -1041,10 +1042,12 @@ object QemuCommandBuilder {
                 codeFile.exists() && codeFile.length() in setOf(2_097_152L, 3_653_632L, 4_194_304L) &&
                 varsFile.exists() && varsFile.length() == 540_672L
             if (canUseArm64Pflash || canUseX86Pflash) {
+                val unit0 = if (isX86Family) "unit=0," else ""
+                val unit1 = if (isX86Family) "unit=1," else ""
                 args.add("-drive")
-                args.add("if=pflash,format=raw,unit=0,readonly=on,file=${escapeQemuOpt(uefiBiosPath)}")
+                args.add("if=pflash,format=raw,${unit0}readonly=on,file=${escapeQemuOpt(uefiBiosPath)}")
                 args.add("-drive")
-                args.add("if=pflash,format=raw,unit=1,file=${escapeQemuOpt(varsFile.absolutePath)}")
+                args.add("if=pflash,format=raw,${unit1}file=${escapeQemuOpt(varsFile.absolutePath)}")
             } else {
                 args.add("-bios")
                 args.add(uefiBiosPath)
@@ -1239,14 +1242,23 @@ object QemuCommandBuilder {
                     }
                     val trimSuffix = if (vm.fastTrimDiscard) ",discard=unmap,detect-zeroes=unmap" else ""
                     args.add("-drive")
-                    args.add("file=$safePrimaryPath,format=$fmt,if=none,id=drive0,cache=$safeCacheMode,aio=$safeAioMode$trimSuffix")
+                    if (isWindowsArm64 && effectiveStorageCtrl == "nvme") {
+                        args.add("file=$safePrimaryPath,if=none,id=nvme0,format=$fmt,cache=$safeCacheMode,aio=$safeAioMode$trimSuffix")
+                    } else {
+                        args.add("file=$safePrimaryPath,format=$fmt,if=none,id=drive0,cache=$safeCacheMode,aio=$safeAioMode$trimSuffix")
+                    }
 
                     when (effectiveStorageCtrl) {
                         "nvme" -> {
-                            args.add("-device")
-                            args.add("nvme,serial=SNAPVMNVME01,id=nvme0")
-                            args.add("-device")
-                            args.add("nvme-ns,drive=drive0,bus=nvme0,bootindex=$diskBootIdx")
+                            if (isWindowsArm64) {
+                                args.add("-device")
+                                args.add("nvme,drive=nvme0,serial=SNAPVM01")
+                            } else {
+                                args.add("-device")
+                                args.add("nvme,serial=SNAPVMNVME01,id=nvme0")
+                                args.add("-device")
+                                args.add("nvme-ns,drive=drive0,bus=nvme0,bootindex=$diskBootIdx")
+                            }
                         }
                         "virtio-scsi" -> {
                             args.add("-device")
@@ -1323,9 +1335,15 @@ object QemuCommandBuilder {
             }
         }
         if (!driverIsoPath.isNullOrBlank()) {
+            val cdDriveId = if (isWindowsArm64) "cd0" else "cdrom0"
             args.add("-drive")
-            args.add("file=${escapeQemuOpt(driverIsoPath)},media=cdrom,readonly=on,if=none,id=cdrom0")
-            appendCdrom0DeviceArg(includeBootIndex = true)
+            args.add("file=${escapeQemuOpt(driverIsoPath)},if=none,id=$cdDriveId,media=cdrom,readonly=on")
+            if (isWindowsArm64 && usbBusName != null) {
+                args.add("-device")
+                args.add("usb-storage,bus=$usbBusName,drive=$cdDriveId")
+            } else {
+                appendCdrom0DeviceArg(includeBootIndex = true)
+            }
         } else if (!(isWindowsArm64 && primaryIsIso)) {
             args.add("-drive")
             args.add("media=cdrom,if=none,id=cdrom0")
@@ -1340,7 +1358,13 @@ object QemuCommandBuilder {
         val (xres, yres) = parseResolution(vm.displayResolution)
         val requestedVga = vm.vgaCard.ifBlank { if (isWindowsArm64) "ramfb" else if (isArm64) "virtio-gpu-pci" else "virtio-vga" }
         val isAero3dActive = vm.enable3dAcceleration || vm.gpuAccelMode == "AERO_WDDM_3D"
-        if (usesHardwareGlInQemu && !isWindowsArm64) {
+        val isVirgl3dActive = isWindowsArm64 && vm.virglOpenGlEs
+        if (isVirgl3dActive) {
+            args.add("-device")
+            args.add("virtio-gpu-gl-pci,id=gpu0,xres=1280,yres=720")
+            args.add("-display")
+            args.add("egl-headless")
+        } else if (usesHardwareGlInQemu && !isWindowsArm64) {
             if (isX86Family) {
                 args.add("-vga")
                 args.add("none")
@@ -1486,11 +1510,17 @@ object QemuCommandBuilder {
         }
 
         // Shared Folder via VirtIO-9P (virtfs)
-        if (!sharedFolderHostPath.isNullOrBlank() && vm.sharedFolderMode.equals("virtio-9p", ignoreCase = true)) {
+        val effectiveSharePath = when {
+            !sharedFolderHostPath.isNullOrBlank() -> sharedFolderHostPath
+            !vm.sharedFolderUri.isNullOrBlank() && vm.sharedFolderMode.equals("virtio-9p", ignoreCase = true) ->
+                "/storage/emulated/0/Download/SnapVM_Share"
+            else -> null
+        }
+        if (!effectiveSharePath.isNullOrBlank() && vm.sharedFolderMode.equals("virtio-9p", ignoreCase = true)) {
             args.add("-fsdev")
-            args.add("local,id=fsdev0,path=${escapeQemuOpt(sharedFolderHostPath)},security_model=none")
+            args.add("local,id=fsdev0,path=${escapeQemuOpt(effectiveSharePath)},security_model=mapped-xattr")
             args.add("-device")
-            args.add("virtio-9p-pci,fsdev=fsdev0,mount_tag=hostshare")
+            args.add("virtio-9p-pci,id=fs0,fsdev=fsdev0,mount_tag=hostshare")
         }
 
         // Virtual Sound Card Hardware with Real-Time Android Stereo Speaker Bridge (`wav` audiodev)
@@ -1519,10 +1549,13 @@ object QemuCommandBuilder {
                     args.add("virtio-sound-pci,audiodev=snd0")
                 }
                 "intel-hda", "ich9-intel-hda" -> {
+                    args.add("-global")
+                    args.add("$safeSoundCard.msi=off")
                     args.add("-device")
                     args.add(safeSoundCard)
                     args.add("-device")
-                    args.add("hda-duplex,audiodev=snd0")
+                    val hdaCodec = if (!audioStreamWavPath.isNullOrBlank()) "hda-output" else "hda-duplex"
+                    args.add("$hdaCodec,audiodev=snd0")
                 }
                 "AC97" -> {
                     args.add("-device")
@@ -1712,5 +1745,31 @@ object QemuCommandBuilder {
             tokens.add(current.toString())
         }
         return tokens
+    }
+
+    /** Generates a clean, human-readable CLI preview for Create/Edit VM sheets. */
+    fun generateCliPreview(
+        vm: VirtualMachineEntity,
+        primaryPath: String = vm.primaryImageName.ifBlank { "disk.qcow2" },
+        driverIsoPath: String? = vm.driverIsoName,
+        uefiBiosPath: String? = vm.uefiBiosName
+    ): String {
+        val sharePath = if (!vm.sharedFolderUri.isNullOrBlank() && vm.sharedFolderMode.equals("virtio-9p", ignoreCase = true)) {
+            "/storage/emulated/0/Download/SnapVM_Share"
+        } else null
+        val cmd = buildCommand(
+            vm = vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = primaryPath,
+            driverIsoPath = driverIsoPath,
+            uefiBiosPath = uefiBiosPath,
+            qmpSocketPath = "/data/user/0/com.aistudio.snapvmstudio/files/vm_${vm.id}/qmp.sock",
+            sharedFolderHostPath = sharePath,
+            qemuShareDirPath = "/data/user/0/com.aistudio.snapvmstudio/files/qemu-share"
+        )
+        return cmd.joinToString(" ") { token ->
+            if (token.contains(" ") || token.contains("\"")) "\"$token\"" else token
+        }
     }
 }

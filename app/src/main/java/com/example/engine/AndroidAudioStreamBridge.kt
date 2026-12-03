@@ -18,12 +18,13 @@ import java.io.RandomAccessFile
 
 /**
  * Real-time low-latency Android AudioTrack bridge for QEMU's native `wav` audiodev
- * (`-audiodev wav,id=snd0,path=<file>,frequency=44100,channels=2`).
+ * (`-audiodev wav,id=snd0,path=<file>,out.fixed-settings=on,out.frequency=44100,out.channels=2,out.format=s16`).
  *
  * Continuously tails the live 44.1 kHz 16-bit stereo PCM audio stream written by QEMU
- * (Windows 11, Ubuntu, YouTube browser playback, games) and streams it straight to
- * Android's native audio output (phone speakers, wired headphones, or Bluetooth) with
- * automatic drift-catchup so YouTube audio stays tightly synchronized with video.
+ * (Windows 7, Windows 11, Ubuntu, YouTube browser playback, games) for the entire lifetime
+ * of the running VM (no startup timeout) and streams it straight to Android's native audio
+ * output (phone speakers, wired headphones, or Bluetooth) with automatic drift-catchup and
+ * automatic file reopen on guest reboot or HDA codec reset.
  */
 class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
 
@@ -32,8 +33,8 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
         const val CHANNELS = 2
         const val BYTES_PER_FRAME = CHANNELS * 2 // 16-bit stereo = 4 bytes/frame
         private const val WAV_HEADER_BYTES = 44L
-        // Keep max audio lag under ~400 ms so YouTube stays in sync
-        private const val MAX_DRIFT_BYTES = SAMPLE_RATE_HZ * BYTES_PER_FRAME / 2L // ~0.5 sec
+        // Keep max audio lag under ~350 ms so Windows 7 system sounds & YouTube stay in sync
+        private const val MAX_DRIFT_BYTES = (SAMPLE_RATE_HZ * BYTES_PER_FRAME) / 3L
     }
 
     private val _isStreaming = MutableStateFlow(false)
@@ -63,15 +64,6 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
             var audioTrack: AudioTrack? = null
             var raf: RandomAccessFile? = null
             try {
-                // Wait up to 20s for QEMU to create and initialize the 44-byte RIFF WAV header
-                var waitTicks = 0
-                while (isActive && (!wavFile.exists() || wavFile.length() < WAV_HEADER_BYTES)) {
-                    delay(100L)
-                    waitTicks++
-                    if (waitTicks > 200) return@launch
-                }
-                if (!isActive) return@launch
-
                 val minBufBytes = AudioTrack.getMinBufferSize(
                     SAMPLE_RATE_HZ,
                     AudioFormat.CHANNEL_OUT_STEREO,
@@ -81,7 +73,7 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
 
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
 
                 val format = AudioFormat.Builder()
@@ -101,49 +93,83 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                 }
 
                 audioTrack = builder.build()
+                audioTrack.setVolume(1.0f)
                 audioTrack.play()
                 _isStreaming.value = true
-                onLog?.invoke("[AUDIO] Live 44.1kHz Stereo Android AudioTrack active (low-latency YouTube/media output)")
+                onLog?.invoke("[AUDIO] Live 44.1kHz Stereo Android AudioTrack active (waiting for guest sound driver stream)")
+
+                // Wait for QEMU to create and initialize the 44-byte RIFF WAV header.
+                // Never timeout here: Windows 7/10/11 can take 30-90s to boot to the desktop
+                // before hdaudio.sys / AC97 opens the QEMU hardware voice.
+                while (isActive && (!wavFile.exists() || wavFile.length() < WAV_HEADER_BYTES)) {
+                    delay(80L)
+                }
+                if (!isActive) return@launch
 
                 raf = RandomAccessFile(wavFile, "r")
                 var readOffset = WAV_HEADER_BYTES
-                // Jump near tail if file already had pre-roll bytes
                 val initialLen = raf.length()
                 if (initialLen > WAV_HEADER_BYTES + 16384L) {
                     readOffset = alignFrameOffset(initialLen - 8192L)
                 }
                 raf.seek(readOffset)
+                onLog?.invoke("[AUDIO] Connected to guest PCM output stream (${wavFile.name})")
 
-                val chunkBuf = ByteArray(8192)
+                val chunkBuf = ByteArray(4096)
                 while (isActive) {
-                    val fileLen = raf.length()
-                    if (fileLen < readOffset) {
-                        // File was truncated/recreated
-                        readOffset = WAV_HEADER_BYTES
-                        raf.seek(readOffset)
+                    if (!wavFile.exists()) {
+                        delay(80L)
+                        continue
+                    }
+                    val diskLen = wavFile.length()
+                    var fileLen = try {
+                        raf?.length() ?: 0L
+                    } catch (_: Exception) {
+                        0L
                     }
 
+                    // Reopen RandomAccessFile if QEMU recreated or truncated the WAV file on codec reset
+                    if (raf == null || diskLen < readOffset || fileLen < readOffset) {
+                        try {
+                            raf?.close()
+                        } catch (_: Exception) {
+                        }
+                        if (diskLen >= WAV_HEADER_BYTES) {
+                            raf = RandomAccessFile(wavFile, "r")
+                            fileLen = raf.length()
+                            readOffset = WAV_HEADER_BYTES
+                            raf.seek(readOffset)
+                        } else {
+                            delay(50L)
+                            continue
+                        }
+                    }
+
+                    val activeRaf = raf
                     val available = fileLen - readOffset
                     if (available >= BYTES_PER_FRAME) {
-                        // Auto-catchup if audio drifted > 0.5s behind live video
+                        // Auto-catchup if audio drifted behind live video
                         if (available > MAX_DRIFT_BYTES) {
-                            readOffset = alignFrameOffset(fileLen - 8192L)
-                            raf.seek(readOffset)
+                            readOffset = alignFrameOffset(fileLen - 4096L)
+                            activeRaf.seek(readOffset)
                         }
                         val toRead = minOf(chunkBuf.size.toLong(), fileLen - readOffset).toInt()
                         val alignedToRead = toRead - (toRead % BYTES_PER_FRAME)
                         if (alignedToRead > 0) {
-                            val read = raf.read(chunkBuf, 0, alignedToRead)
+                            val read = activeRaf.read(chunkBuf, 0, alignedToRead)
                             if (read > 0) {
                                 readOffset += read
                                 val alignedWrite = read - (read % BYTES_PER_FRAME)
                                 if (!_isMuted.value && alignedWrite > 0) {
+                                    if (audioTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                        audioTrack.play()
+                                    }
                                     audioTrack.write(chunkBuf, 0, alignedWrite, AudioTrack.WRITE_BLOCKING)
                                 }
                             }
                         }
                     } else {
-                        delay(8L)
+                        delay(6L)
                     }
                 }
             } catch (e: Exception) {
