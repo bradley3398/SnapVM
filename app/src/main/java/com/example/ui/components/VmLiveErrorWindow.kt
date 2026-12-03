@@ -1,0 +1,414 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.engine.ConsoleLogLine
+import kotlin.math.roundToInt
+
+/**
+ * Real-time draggable floating Error Monitor Window displayed over a running VM so the user can
+ * inspect QEMU stderr, EGL/VirGL 3D init errors, QMP errors, and VNC faults live without leaving
+ * the VM screen.
+ */
+@Composable
+fun VmFloatingErrorWindow(
+    vmName: String,
+    errors: List<ConsoleLogLine>,
+    onClearErrors: () -> Unit,
+    onOpenFullLog: () -> Unit,
+    onCopyReport: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var offsetX by remember(vmName) { mutableFloatStateOf(0f) }
+    var offsetY by remember(vmName) { mutableFloatStateOf(0f) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(errors.size) {
+        if (errors.isNotEmpty()) {
+            listState.animateScrollToItem(errors.lastIndex)
+        }
+    }
+
+    val hasCritical = errors.any {
+        it.stream == "EGL_ERR" || it.stream == "VNC_ERR" ||
+            it.text.contains("error", ignoreCase = true) ||
+            it.text.contains("fail", ignoreCase = true)
+    }
+    val accentColor = when {
+        hasCritical -> Color(0xFFFF5252)
+        errors.isNotEmpty() -> Color(0xFFFFAB00)
+        else -> Color(0xFF00E676)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xE80A0F1A),
+        border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.85f)),
+        shadowElevation = 10.dp,
+        modifier = modifier
+            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+            .widthIn(min = 260.dp, max = 420.dp)
+            .testTag("vm_live_error_window")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Draggable Window Title Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(accentColor.copy(alpha = 0.16f))
+                    .pointerInput(vmName) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            offsetX += dragAmount.x
+                            offsetY += dragAmount.y
+                        }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DragIndicator,
+                    contentDescription = "Drag Error Window",
+                    tint = accentColor.copy(alpha = 0.8f),
+                    modifier = Modifier.size(16.dp)
+                )
+                Icon(
+                    imageVector = if (hasCritical) Icons.Default.ErrorOutline else Icons.Default.WarningAmber,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "$vmName • Errors (${errors.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onCopyReport,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .testTag("error_window_copy_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = "Copy Diagnostic Report",
+                        tint = Color(0xFFCBD5E1),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onClearErrors,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .testTag("error_window_clear_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteSweep,
+                        contentDescription = "Clear VM Errors",
+                        tint = Color(0xFFCBD5E1),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .testTag("error_window_close_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Minimize Error Window",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            // Live Scrollable Error Feed
+            if (errors.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = "No runtime errors reported for '$vmName'. Live QEMU stderr, EGL/VirGL 3D, QMP, and VNC errors stream here automatically while running.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF94A3B8)
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 84.dp, max = 210.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    items(errors) { err ->
+                        val tagColor = when (err.stream) {
+                            "EGL_ERR", "VNC_ERR" -> Color(0xFFFF5252)
+                            "STDERR" -> Color(0xFFFF8A80)
+                            "VIRGL" -> Color(0xFF00E5FF)
+                            else -> Color(0xFFFFD54F)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0x661E293B))
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(tagColor)
+                                )
+                                Text(
+                                    text = "${err.timestamp} • ${err.stream}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = tagColor,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = err.text,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = Color(0xFFF1F5F9)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Footer actions
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0x9906090F))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Drag title bar to move",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF64748B)
+                )
+                OutlinedButton(
+                    onClick = onOpenFullLog,
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("error_window_full_log_btn")
+                ) {
+                    Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Full Log", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Per-VM Errors dialog opened directly from any VM card on the Machines tab.
+ */
+@Composable
+fun VmErrorsModalDialog(
+    vmName: String,
+    isRunning: Boolean,
+    errors: List<ConsoleLogLine>,
+    onClearErrors: () -> Unit,
+    onCopyReport: () -> Unit,
+    onOpenLiveDisplay: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                1.dp,
+                if (errors.isNotEmpty()) MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
+                else MaterialTheme.colorScheme.outline
+            ),
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 560.dp)
+                .testTag("vm_card_errors_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (errors.isNotEmpty()) Icons.Default.ErrorOutline else Icons.Default.WarningAmber,
+                        contentDescription = null,
+                        tint = if (errors.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "$vmName — Runtime Errors",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isRunning) "LIVE MONITORING • ${errors.size} event(s)" else "Last session • ${errors.size} event(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+
+                if (errors.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                            .padding(14.dp)
+                    ) {
+                        Text(
+                            text = "No runtime errors captured for '$vmName' yet. Start the VM to stream live QEMU stderr, EGL/VirGL 3D, QMP, and network diagnostics here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp, max = 340.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0A0F1A))
+                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(errors) { err ->
+                            val color = when (err.stream) {
+                                "EGL_ERR", "VNC_ERR", "STDERR" -> Color(0xFFFF6B6B)
+                                "VIRGL" -> Color(0xFF00E5FF)
+                                else -> Color(0xFFFFD54F)
+                            }
+                            Text(
+                                text = "[${err.timestamp}] [${err.stream}] ${err.text}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = color
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onClearErrors,
+                        enabled = errors.isNotEmpty(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Clear", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onCopyReport,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Copy Log", maxLines = 1, softWrap = false)
+                    }
+                    if (isRunning) {
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                onOpenLiveDisplay()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Display", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

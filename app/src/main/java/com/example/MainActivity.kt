@@ -83,6 +83,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.engine.QemuProcessState
 import com.example.engine.VmAssetId
 import com.example.ui.screens.DisksAndSnapshotsScreen
+import com.example.ui.screens.VmDriversBottomSheet
 import com.example.ui.screens.DisplayAndConsoleScreen
 import com.example.ui.screens.MachinesScreen
 import com.example.ui.screens.SafPickerTarget
@@ -144,6 +145,7 @@ fun SnapVmStudioApp(
     val activeCommandLine by vmViewModel.activeCommandLine.collectAsStateWithLifecycle()
     val lastError by vmViewModel.lastError.collectAsStateWithLifecycle()
     val consoleLogs by vmViewModel.consoleLogs.collectAsStateWithLifecycle()
+    val vmRuntimeErrors by vmViewModel.vmRuntimeErrors.collectAsStateWithLifecycle()
     val serialConsoleText by vmViewModel.serialConsoleText.collectAsStateWithLifecycle()
     val managedAssets by vmViewModel.managedAssets.collectAsStateWithLifecycle()
     val onDemandModules by vmViewModel.onDemandModules.collectAsStateWithLifecycle()
@@ -177,8 +179,12 @@ fun SnapVmStudioApp(
     val localPortProbes by vmViewModel.localPortProbes.collectAsStateWithLifecycle()
     val qemuImgInfoOutput by vmViewModel.qemuImgInfoOutput.collectAsStateWithLifecycle()
     val cvbiImportProgress by vmViewModel.cvbiImportProgress.collectAsStateWithLifecycle()
+    val vmDriverStates by vmViewModel.vmDriverStates.collectAsStateWithLifecycle()
+    val vmPackagedDriverIsos by vmViewModel.vmPackagedDriverIsos.collectAsStateWithLifecycle()
+    val vmIsPackagingDriverIso by vmViewModel.vmIsPackagingDriverIso.collectAsStateWithLifecycle()
 
     var openCreateVmFromSetup by remember { mutableStateOf(false) }
+    var driversSheetVmId by remember { mutableStateOf<Int?>(null) }
 
     if (!welcomeCompleted) {
         WelcomeScreen(
@@ -624,9 +630,7 @@ fun SnapVmStudioApp(
                                     safPickerLauncher.launch(arrayOf("*/*"))
                                 },
                                 onMountDriversIsoForVm = { target ->
-                                    mountTargetVm = target
-                                    currentSafTarget = SafPickerTarget.MOUNT_VM_DRIVERS_ISO
-                                    safPickerLauncher.launch(arrayOf("*/*"))
+                                    driversSheetVmId = target.id
                                 },
                                 onMountVirtioDriversForVm = { target ->
                                     vmViewModel.mountVirtioDriversIsoForVm(target)
@@ -675,7 +679,11 @@ fun SnapVmStudioApp(
                                     vmViewModel.createQuickVmFromDownloadedAsset(id, launch)
                                 },
                                 openCreateVmRequested = openCreateVmFromSetup,
-                                onConsumeOpenCreateVmRequest = { openCreateVmFromSetup = false }
+                                onConsumeOpenCreateVmRequest = { openCreateVmFromSetup = false },
+                                vmRuntimeErrors = vmRuntimeErrors,
+                                onClearVmRuntimeErrors = { vmId -> vmViewModel.clearVmRuntimeErrors(vmId) },
+                                onCopyCrashReport = { vmViewModel.copyCrashLogsToClipboard(context) },
+                                onOpenDisplayTab = { vmViewModel.selectTab(AppTab.DISPLAY_CONSOLE) }
                             )
                         }
 
@@ -713,6 +721,9 @@ fun SnapVmStudioApp(
                                 },
                                 onCheckLocalDisk = { path ->
                                     vmViewModel.checkLocalDisk(path)
+                                },
+                                onCompactLocalDisk = { path ->
+                                    vmViewModel.compactLocalQcow2Disk(path)
                                 },
                                 onInspectSafDiskClick = {
                                     currentSafTarget = SafPickerTarget.PRIMARY_IMAGE
@@ -752,6 +763,9 @@ fun SnapVmStudioApp(
                                 activePid = activePid,
                                 activeCommandLine = activeCommandLine,
                                 consoleLogs = consoleLogs,
+                                vmRuntimeErrors = activeVm?.let { vmRuntimeErrors[it.id] }.orEmpty(),
+                                lastError = lastError,
+                                onClearVmErrors = { activeVm?.let { vmViewModel.clearVmRuntimeErrors(it.id) } },
                                 serialConsoleText = serialConsoleText,
                                 onSendSerialText = { text -> vmViewModel.sendSerialText(text) },
                                 vncConnectionState = vncConnectionState,
@@ -772,6 +786,8 @@ fun SnapVmStudioApp(
                                 onToggleTurboVideoMode = { vmViewModel.toggleVncTurboVideoMode() },
                                 onToggleAudioMute = { vmViewModel.toggleAudioMute() },
                                 onPasteClipboardToVm = { vmViewModel.pasteAndroidClipboardToVm(context) },
+                                onTypeClipboardViaQmp = { vmViewModel.typeClipboardViaQmp(context) },
+                                onSendMacro = { macro -> vmViewModel.sendDisplayMacro(macro) },
                                 onQmpBalloonReclaim = { vmViewModel.reclaimGuestRamViaQmpBalloon() },
                                 onQmpWakeup = { vmViewModel.systemWakeupViaQmp() },
                                 onConnectVnc = { port -> vmViewModel.connectVnc(port) },
@@ -801,9 +817,11 @@ fun SnapVmStudioApp(
                                     safPickerLauncher.launch(arrayOf("*/*"))
                                 },
                                 onMountDriversIsoClick = {
-                                    mountTargetVm = activeVm
-                                    currentSafTarget = SafPickerTarget.MOUNT_VM_DRIVERS_ISO
-                                    safPickerLauncher.launch(arrayOf("*/*"))
+                                    activeVm?.let { driversSheetVmId = it.id } ?: run {
+                                        mountTargetVm = activeVm
+                                        currentSafTarget = SafPickerTarget.MOUNT_VM_DRIVERS_ISO
+                                        safPickerLauncher.launch(arrayOf("*/*"))
+                                    }
                                 },
                                 onMountVirtioDriversClick = {
                                     vmViewModel.mountVirtioDriversIsoForVm(activeVm)
@@ -904,6 +922,30 @@ fun SnapVmStudioApp(
                     }
                 }
             }
+        }
+
+        val driversVm = driversSheetVmId?.let { id -> virtualMachines.firstOrNull { it.id == id } }
+        if (driversVm != null) {
+            VmDriversBottomSheet(
+                vm = driversVm,
+                recommendedIds = remember(driversVm) { vmViewModel.getRecommendedDriverIdsForVm(driversVm) },
+                driverStates = vmDriverStates,
+                packagedIsoInfo = vmPackagedDriverIsos[driversVm.id],
+                isPackagingIso = vmIsPackagingDriverIso[driversVm.id] == true,
+                onRefreshVmDrivers = { vmId -> vmViewModel.refreshDriversForVm(vmId) },
+                onDownloadAndAutoPackage = { vm, drvId -> vmViewModel.downloadAndAutoPackageVmDriver(vm, drvId) },
+                onCancelDownload = { vmId, drvId -> vmViewModel.cancelVmDriverDownload(vmId, drvId) },
+                onRepackageAndMountIso = { vm -> vmViewModel.repackageAndMountVmDriverIso(vm) },
+                onDownloadCustomUrl = { vm, url -> vmViewModel.downloadCustomDriverUrlForVm(vm, url) },
+                onQuickSwitchGpu = { vm, gpu -> vmViewModel.quickSwitchVmGpu(vm, gpu) },
+                onImportLocalIsoClick = { target ->
+                    driversSheetVmId = null
+                    mountTargetVm = target
+                    currentSafTarget = SafPickerTarget.MOUNT_VM_DRIVERS_ISO
+                    safPickerLauncher.launch(arrayOf("*/*"))
+                },
+                onDismiss = { driversSheetVmId = null }
+            )
         }
     }
 }

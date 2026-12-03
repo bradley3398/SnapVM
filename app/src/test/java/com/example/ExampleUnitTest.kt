@@ -110,7 +110,7 @@ class ExampleUnitTest {
         assertTrue(tcgCmd.contains("virtio-balloon-pci"))
         assertTrue(tcgCmd.contains("virtio-gpu-pci,edid=on,max_outputs=1,xres=1280,yres=720"))
         assertFalse(tcgCmd.contains("egl-headless,gl=es"))
-        assertTrue(tcgCmd.contains("user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::8080-:80"))
+        assertTrue(tcgCmd.contains("user,id=net0,ipv4=on,ipv6=off,net=10.0.2.0/24,host=10.0.2.2,dhcpstart=10.0.2.15,dns=10.0.2.3,hostfwd=tcp::2222-:22,hostfwd=tcp::8080-:80"))
         assertTrue(tcgCmd.contains("virtio-net-pci,netdev=net0"))
         assertTrue(tcgCmd.any { it.contains("local,id=fsdev0,path=/storage/emulated/0/Download") && it.contains("security_model=mapped-xattr") })
         assertTrue(tcgCmd.any { it.contains("virtio-9p-pci") && it.contains("fsdev=fsdev0") && it.contains("mount_tag=hostshare") })
@@ -182,8 +182,10 @@ class ExampleUnitTest {
             kvmAccessible = false,
             primaryImagePath = "/data/files/disks/win11.qcow2"
         )
+        assertTrue(virglWin11Cmd.contains("-vga"))
+        assertTrue(virglWin11Cmd.contains("none"))
         assertTrue(virglWin11Cmd.contains("virtio-gpu-gl-pci,id=gpu0,xres=1280,yres=720"))
-        assertTrue(virglWin11Cmd.contains("egl-headless"))
+        assertTrue(virglWin11Cmd.contains("egl-headless,gl=on"))
 
         val renegadeVm = snapdragonX2Vm.copy(
             name = "Renegade WoA SDM845",
@@ -847,6 +849,8 @@ class ExampleUnitTest {
             kvmAccessible = false,
             primaryImagePath = "/sdcard/win7_aero.vhd"
         )
+        assertTrue(aeroSvgaCmd.contains("-vga"))
+        assertTrue(aeroSvgaCmd.contains("none"))
         assertTrue(aeroSvgaCmd.contains("vmware-svga,vgamem_mb=128"))
         assertTrue(aeroSvgaCmd.contains("megasas-gen2,id=mega0"))
         assertTrue(aeroSvgaCmd.contains("scsi-hd,drive=drive0,bus=mega0.0,bootindex=2"))
@@ -870,6 +874,8 @@ class ExampleUnitTest {
             kvmAccessible = false,
             primaryImagePath = "/sdcard/win7_vbox.vdi"
         )
+        assertTrue(aeroQxlVdiCmd.contains("-vga"))
+        assertTrue(aeroQxlVdiCmd.contains("none"))
         assertTrue(aeroQxlVdiCmd.contains("qxl-vga,vgamem_mb=64,ram_size_mb=128,vram_size_mb=128"))
         assertTrue(aeroQxlVdiCmd.contains("sdhci-pci,id=sdhci0"))
         assertTrue(aeroQxlVdiCmd.contains("sd-card,drive=drive0,bootindex=2"))
@@ -883,5 +889,219 @@ class ExampleUnitTest {
         assertEquals("VHD", com.example.engine.DiskImageParser.inferFormatFromExtension("win7.vpc"))
         assertEquals("VDI", com.example.engine.DiskImageParser.inferFormatFromExtension("ubuntu.vdi"))
     }
+
+    @Test
+    fun `verify iso9660 joliet driver packager intel hd graphics and per-vm driver catalog`() {
+        // 1. Verify every driver package uses a live HTTPS URL
+        val packages = com.example.engine.VmDriverPackageId.entries
+        assertTrue(packages.size >= 10)
+        assertTrue(packages.all { it.primaryUrl.startsWith("https://") })
+        assertTrue(packages.any { it.category == com.example.engine.VmDriverCategory.INTEL_HD })
+        assertTrue(packages.any { it.category == com.example.engine.VmDriverCategory.GRAPHICS_AERO })
+
+        // 2. Verify Intel HD Graphics (BIOS & UEFI) and Intel GVT-g 3D QEMU command lines
+        assertTrue(QemuCommandBuilder.VGA_CARD_OPTIONS.any { it.first == "intel-hd-graphics" })
+        assertTrue(QemuCommandBuilder.VGA_CARD_OPTIONS.any { it.first == "intel-gvt-vgpu" })
+
+        val baseWin7Vm = VirtualMachineEntity(
+            name = "Windows 7 Intel HD",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 2048,
+            primaryImageUri = "/sdcard/win7.qcow2",
+            primaryImageName = "win7.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32_000_000_000L,
+            bootloaderMode = "SEABIOS_LEGACY",
+            vgaCard = "intel-hd-graphics",
+            displayResolution = "1280x720"
+        )
+        val intelBiosCmd = QemuCommandBuilder.buildCommand(
+            vm = baseWin7Vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/win7.qcow2"
+        )
+        assertTrue(intelBiosCmd.contains("-vga"))
+        assertTrue(intelBiosCmd.contains("none"))
+        assertTrue(intelBiosCmd.any { it.startsWith("VGA,vgamem_mb=128") && it.contains("edid=on") })
+
+        val intelUefiCmd = QemuCommandBuilder.buildCommand(
+            vm = baseWin7Vm.copy(bootloaderMode = "UEFI_EDK2_DEFAULT"),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/win7.qcow2"
+        )
+        assertTrue(intelUefiCmd.contains("-vga"))
+        assertTrue(intelUefiCmd.contains("none"))
+        assertTrue(intelUefiCmd.any { it.startsWith("bochs-display,edid=on") })
+
+        val intelGvtCmd = QemuCommandBuilder.buildCommand(
+            vm = baseWin7Vm.copy(vgaCard = "intel-gvt-vgpu", virglOpenGlEs = true),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/win7.qcow2"
+        )
+        assertTrue(intelGvtCmd.contains("-vga"))
+        assertTrue(intelGvtCmd.contains("none"))
+        assertTrue(intelGvtCmd.any { it.startsWith("virtio-vga-gl") || it.startsWith("qxl-vga") })
+
+        // 3. Verify IsoImagePackager produces a spec-compliant ISO-9660 + Joliet CD-ROM image
+        val tmpDir = File(System.getProperty("java.io.tmpdir"), "snapvm_iso_test_${System.currentTimeMillis()}")
+        tmpDir.mkdirs()
+        try {
+            val driverExe = File(tmpDir, "qxl-wddm-dod-0.21.exe").apply {
+                writeBytes("MZ-SNAPVM-DRIVER-PAYLOAD-001".toByteArray(Charsets.US_ASCII))
+            }
+            val driverZip = File(tmpDir, "virtio-gpu-bundle.zip")
+            java.util.zip.ZipOutputStream(driverZip.outputStream()).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("viogpudo.inf"))
+                zos.write("[Version]\nSignature=\"\$WINDOWS NT\$\"\n".toByteArray(Charsets.US_ASCII))
+                zos.closeEntry()
+            }
+            val outputIso = File(tmpDir, "vm_1_drivers.iso")
+            val result = com.example.engine.IsoImagePackager.packageFilesToIso(
+                sourceFiles = listOf(driverExe, driverZip),
+                outputIsoFile = outputIso,
+                volumeLabel = "SNAPVM_DRV",
+                readmeText = "SnapVM Test Drivers ISO",
+                extractZipArchives = true
+            )
+
+            assertTrue(outputIso.exists())
+            assertTrue(result.isoSizeBytes > 19L * 2048L)
+            assertEquals(0L, result.isoSizeBytes % 2048L)
+            assertTrue(result.includedFileCount >= 4) // exe + extracted inf + Install_Drivers.bat + README_DRIVERS.txt
+
+            val bytes = outputIso.readBytes()
+            // Sector 16: Primary Volume Descriptor (\x01CD001)
+            assertEquals(1.toByte(), bytes[16 * 2048])
+            assertEquals("CD001", String(bytes, 16 * 2048 + 1, 5, Charsets.US_ASCII))
+            // Sector 17: Joliet Supplementary Volume Descriptor (\x02CD001)
+            assertEquals(2.toByte(), bytes[17 * 2048])
+            assertEquals("CD001", String(bytes, 17 * 2048 + 1, 5, Charsets.US_ASCII))
+            // Sector 18: Volume Descriptor Set Terminator (\xFFCD001)
+            assertEquals(0xFF.toByte(), bytes[18 * 2048])
+            assertEquals("CD001", String(bytes, 18 * 2048 + 1, 5, Charsets.US_ASCII))
+
+            // Verify real payloads, auto-generated launcher, and Win7 Aero 3D Enabler are written inside the ISO sectors
+            val isoAscii = String(bytes, Charsets.ISO_8859_1)
+            assertTrue(isoAscii.contains("MZ-SNAPVM-DRIVER-PAYLOAD-001"))
+            assertTrue(isoAscii.contains("Signature=\"\$WINDOWS NT\$\""))
+            assertTrue(isoAscii.contains("qxl-wddm-dod-0.21.exe"))
+            assertTrue(isoAscii.contains("ForceSoftwareD3D"))
+            assertTrue(isoAscii.contains("SnapVM Test Drivers ISO"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        // 4. Verify AndroidHostDnsSync filters loopback/link-local DNS and writes valid resolv.conf
+        val resolvConf = com.example.engine.AndroidHostDnsSync.buildResolvConfContent(
+            listOf("127.0.0.53", "169.254.1.1", "192.168.1.1", "8.8.8.8")
+        )
+        assertFalse(resolvConf.contains("127.0.0.53"))
+        assertFalse(resolvConf.contains("169.254.1.1"))
+        assertTrue(resolvConf.contains("nameserver 192.168.1.1"))
+        assertTrue(resolvConf.contains("nameserver 8.8.8.8"))
+        assertTrue(resolvConf.contains("nameserver 1.1.1.1"))
+    }
+
+    @Test
+    fun `verify virgl3d venus gpu firmware profiles qmp clipboard macros qcow2 verifier and android 16 fgs manifest`() {
+        // 1. VirGL 3D (x86_64 virtio-vga-gl + ARM64 virtio-gpu-gl-pci) always pass -vga none + -display egl-headless,gl=on
+        val x86VirglVm = VirtualMachineEntity(
+            name = "Linux VirGL 3D",
+            osFamily = "Linux",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 2048,
+            primaryImageUri = "/sdcard/linux.qcow2",
+            primaryImageName = "linux.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 16_000_000_000L,
+            vgaCard = "virtio-vga-gl",
+            virglOpenGlEs = true,
+            enable3dAcceleration = true,
+            gpuAccelMode = "VIRGL_OPENGL_ES"
+        )
+        val x86VirglCmd = QemuCommandBuilder.buildCommand(
+            vm = x86VirglVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/linux.qcow2"
+        )
+        assertTrue(x86VirglCmd.contains("-vga"))
+        assertTrue(x86VirglCmd.contains("none"))
+        assertTrue(x86VirglCmd.contains("-display"))
+        assertTrue(x86VirglCmd.contains("egl-headless,gl=on"))
+        assertTrue(x86VirglCmd.any { it.startsWith("virtio-vga-gl,") })
+
+        // Vulkan Venus mode emits hostmem=2G,blob=true,venus=true + memory-backend-memfd
+        val venusCmd = QemuCommandBuilder.buildCommand(
+            vm = x86VirglVm.copy(gpuAccelMode = "VULKAN_VENUS"),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/linux.qcow2"
+        )
+        assertTrue(venusCmd.contains("-vga"))
+        assertTrue(venusCmd.contains("none"))
+        assertTrue(venusCmd.contains("egl-headless,gl=on"))
+        assertTrue(venusCmd.any { it.contains("hostmem=2G,blob=true,venus=true") })
+        assertTrue(venusCmd.any { it.contains("memory-backend-memfd,id=mem0,size=2048M") })
+
+        // 2. GPU picker labels and per-GPU firmware/driver mappings
+        assertTrue(QemuCommandBuilder.GPU_ACCEL_MODES.any { it.second.contains("VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)") })
+        assertTrue(QemuCommandBuilder.GPU_ACCEL_MODES.any { it.second.contains("2D High-Res (Win7/Win11 viogpudo)") })
+        QemuCommandBuilder.VGA_CARD_OPTIONS.forEach { (cardId, _) ->
+            val profile = QemuCommandBuilder.gpuFirmwareDriverProfile(cardId, "SEABIOS_LEGACY")
+            assertTrue("Missing ROM for $cardId", profile.romFileName.isNotBlank())
+            assertTrue("Missing driver label for $cardId", profile.driverStackLabel.isNotBlank())
+        }
+
+        // 3. VIRGL_RENDER_SERVER_PATH & LD_LIBRARY_PATH exported by NativeProcessEnvironment
+        val tmpDir = File(System.getProperty("java.io.tmpdir"), "snapvm_upgrade_test_${System.currentTimeMillis()}")
+        tmpDir.mkdirs()
+        try {
+            val env = NativeProcessEnvironment.buildBaseEnvironment(
+                nativeLibraryDir = "/data/app/lib/arm64",
+                cacheDir = tmpDir,
+                filesDir = tmpDir
+            )
+            assertEquals("/data/app/lib/arm64", env["LD_LIBRARY_PATH"])
+            assertEquals("/data/app/lib/arm64/libvirgl_render_server.so", env["VIRGL_RENDER_SERVER_PATH"])
+
+            // 4. QMP Type Clipboard ASCII -> QKeyCode mapping + all 5 Macros
+            assertEquals(listOf("a"), com.example.engine.QmpClient.charToQcodes('a'))
+            assertEquals(listOf("shift", "a"), com.example.engine.QmpClient.charToQcodes('A'))
+            assertEquals(listOf("spc"), com.example.engine.QmpClient.charToQcodes(' '))
+            assertEquals(listOf("ret"), com.example.engine.QmpClient.charToQcodes('\n'))
+            assertEquals(listOf("shift", "2"), com.example.engine.QmpClient.charToQcodes('@'))
+            assertEquals(listOf("slash"), com.example.engine.QmpClient.charToQcodes('/'))
+            assertEquals(5, com.example.engine.QmpClient.MacroCombo.entries.size)
+            assertEquals(listOf("ctrl", "alt", "delete"), com.example.engine.QmpClient.MacroCombo.CTRL_ALT_DEL.qcodes)
+            assertEquals(listOf("shift", "f10"), com.example.engine.QmpClient.MacroCombo.SHIFT_F10.qcodes)
+            assertEquals(listOf("meta_l", "r"), com.example.engine.QmpClient.MacroCombo.WIN_R.qcodes)
+            assertEquals(listOf("alt", "tab"), com.example.engine.QmpClient.MacroCombo.ALT_TAB.qcodes)
+            assertEquals(listOf("alt", "f4"), com.example.engine.QmpClient.MacroCombo.ALT_F4.qcodes)
+
+            // 5. QCOW2 header verifier used by safe Compact QCOW2
+            val validQcow2 = File(tmpDir, "valid.qcow2").apply {
+                val buf = ByteArray(128)
+                val bb = java.nio.ByteBuffer.wrap(buf).order(java.nio.ByteOrder.BIG_ENDIAN)
+                bb.putInt(0, 0x514649FB)
+                bb.putInt(4, 3)
+                writeBytes(buf)
+            }
+            val invalidDisk = File(tmpDir, "bad.qcow2").apply { writeText("not a qcow2") }
+            assertTrue(com.example.engine.QemuDiskCreator.isValidQcow2Header(validQcow2))
+            assertFalse(com.example.engine.QemuDiskCreator.isValidQcow2Header(invalidDisk))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }
+
 

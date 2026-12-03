@@ -91,27 +91,133 @@ object QemuCommandBuilder {
     )
 
     val GPU_ACCEL_MODES = listOf(
-        "VIRGL_OPENGL_ES" to "3D Accel: VirGL OpenGL ES (GL4ES / Aero)",
-        "AERO_WDDM_3D" to "3D Accel: Windows 7 Aero Glass WDDM 3D (128MB VRAM)",
-        "VULKAN_VENUS" to "3D Accel: Vulkan Venus / Turnip",
-        "ZINK_TURNIP" to "3D Accel: Mesa Turnip + Zink",
-        "RUTABAGA_VULKAN" to "3D Accel: Rutabaga GFXStream",
-        "VIRTIO_2D" to "2D Direct Framebuffer (Lowest RAM)"
+        "VIRGL_OPENGL_ES" to "VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
+        "VIRTIO_2D" to "2D High-Res (Win7/Win11 viogpudo)",
+        "VULKAN_VENUS" to "Vulkan Venus 3D (hostmem=2G, blob + venus)",
+        "AERO_WDDM_3D" to "Win7 Aero DWM / QXL 128MB (SoftGPU + Mesa3D)",
+        "ZINK_TURNIP" to "Mesa Turnip + Zink (Adreno Vulkan -> GL)",
+        "RUTABAGA_VULKAN" to "Rutabaga GFXStream Vulkan"
     )
 
     val VGA_CARD_OPTIONS = listOf(
-        "virtio-gpu-pci" to "VirtIO-GPU PCI (Fastest ARM64/x64)",
-        "virtio-vga" to "VirtIO VGA (x86_64/i386 3D Ready)",
-        "virtio-vga-gl" to "VirtIO VGA-GL 3D (VirGL WDDM / Aero)",
-        "virtio-gpu-gl-pci" to "VirtIO-GPU-GL PCI 3D (ARM64/x64 VirGL)",
-        "vmware-svga" to "VMware SVGA-II 3D (Win7 Aero Glass 128MB)",
-        "qxl-vga" to "QXL WDDM Dod (Win7/SPICE 128MB)",
+        "virtio-gpu-pci" to "VirtIO-GPU PCI — 2D High-Res (Win7/Win11 viogpudo)",
+        "virtio-vga" to "VirtIO VGA — 2D High-Res (Win7/Win11 viogpudo)",
+        "virtio-vga-gl" to "VirtIO VGA-GL — VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
+        "virtio-gpu-gl-pci" to "VirtIO-GPU-GL PCI — VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
+        "qxl-vga" to "QXL WDDM / XDDM 128MB (Win7 Aero — No Code 43)",
+        "intel-hd-graphics" to "Intel HD Graphics (Bochs-DRM / WDDM 128MB — Win7/10/11)",
+        "intel-gvt-vgpu" to "Intel HD Graphics GVT-g / VirGL 3D (OpenGL/Aero)",
+        "vmware-svga" to "VMware SVGA-II (2D XPDM only — WDDM 3D = Code 43)",
         "bochs-display" to "Bochs DRM / UEFI Display",
         "std" to "Standard VBE VGA (64MB VRAM)",
         "cirrus-vga" to "Cirrus Logic GD5446 (Retro)",
         "ati-vga" to "ATI Rage128 Pro / Radeon RV100",
         "ramfb" to "ARM64 UEFI RamFB"
     )
+
+    data class GpuFirmwareDriverProfile(
+        val vgaCard: String,
+        val romFileName: String,
+        val driverStackLabel: String,
+        val supportsHardware3d: Boolean
+    )
+
+    /**
+     * Maps every supported GPU adapter to its exact bundled QEMU VGA/EFI Option ROM firmware
+     * (`assets/qemu/vgabios-*.bin`) and matching guest OS driver stack.
+     */
+    fun gpuFirmwareDriverProfile(
+        vgaCard: String,
+        bootloaderMode: String = ""
+    ): GpuFirmwareDriverProfile {
+        val isUefi = bootloaderMode.startsWith("UEFI", ignoreCase = true)
+        return when (vgaCard) {
+            "virtio-vga-gl" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-virtio.bin",
+                driverStackLabel = "VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
+                supportsHardware3d = true
+            )
+            "virtio-gpu-gl-pci" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-virtio.bin",
+                driverStackLabel = "VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
+                supportsHardware3d = true
+            )
+            "virtio-vga" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-virtio.bin",
+                driverStackLabel = "2D High-Res (Win7/Win11 viogpudo + VirtIO-Win)",
+                supportsHardware3d = false
+            )
+            "virtio-gpu-pci" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-virtio.bin",
+                driverStackLabel = "2D High-Res (Win7/Win11 viogpudo + VirtIO-Win)",
+                supportsHardware3d = false
+            )
+            "qxl-vga" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-qxl.bin",
+                driverStackLabel = "QXL-WDDM-DOD + SPICE Guest Tools (+ SoftGPU/Mesa3D)",
+                supportsHardware3d = false
+            )
+            "intel-hd-graphics" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = if (isUefi) "vgabios-bochs-display.bin" else "vgabios-stdvga.bin",
+                driverStackLabel = "Intel HD Graphics 15.40/15.33 + Mesa3D WDDM",
+                supportsHardware3d = false
+            )
+            "intel-gvt-vgpu" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-qxl.bin",
+                driverStackLabel = "Intel HD GVT-g / QXL-WDDM + Mesa3D DirectX/OpenGL",
+                supportsHardware3d = true
+            )
+            "vmware-svga" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-vmware.bin",
+                driverStackLabel = "VMware Tools SVGA-II 2D XPDM (+ SoftGPU 3D)",
+                supportsHardware3d = false
+            )
+            "bochs-display" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-bochs-display.bin",
+                driverStackLabel = "Bochs DRM / UEFI GOP (+ SoftGPU / Mesa3D)",
+                supportsHardware3d = false
+            )
+            "std" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-stdvga.bin",
+                driverStackLabel = "Standard VBE VGA 64MB (+ SoftGPU / Mesa3D)",
+                supportsHardware3d = false
+            )
+            "cirrus-vga" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-cirrus.bin",
+                driverStackLabel = "Cirrus Logic GD5446 Inbox (+ SoftGPU)",
+                supportsHardware3d = false
+            )
+            "ati-vga" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-ati.bin",
+                driverStackLabel = "ATI Rage128 Pro / Radeon RV100 (+ SoftGPU)",
+                supportsHardware3d = false
+            )
+            "ramfb" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-ramfb.bin",
+                driverStackLabel = "ARM64 UEFI RamFB Linear Framebuffer",
+                supportsHardware3d = false
+            )
+            else -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-stdvga.bin",
+                driverStackLabel = "Standard VBE / VirtIO Display",
+                supportsHardware3d = false
+            )
+        }
+    }
 
     val SOUND_CARD_OPTIONS = listOf(
         "intel-hda" to "Intel HD Audio (Windows/macOS/Linux)",
@@ -769,13 +875,14 @@ object QemuCommandBuilder {
             vm.virglOpenGlEs -> "VIRGL_OPENGL_ES"
             else -> "VIRTIO_2D"
         }
+        val isExplicitVirglCard = vm.vgaCard == "virtio-gpu-gl-pci" || vm.vgaCard == "virtio-vga-gl"
         val usesHardwareGlInQemu = qemuBinarySupportsEglGl &&
             (effectiveGpuMode == "VIRGL_OPENGL_ES" ||
                 effectiveGpuMode == "AERO_WDDM_3D" ||
                 effectiveGpuMode == "VULKAN_VENUS" ||
                 effectiveGpuMode == "ZINK_TURNIP")
-        val usesMemfdBacking = qemuBinarySupportsEglGl &&
-            (effectiveGpuMode == "VULKAN_VENUS" || effectiveGpuMode == "RUTABAGA_VULKAN")
+        val usesMemfdBacking = (isExplicitVirglCard && effectiveGpuMode == "VULKAN_VENUS") ||
+            (qemuBinarySupportsEglGl && (effectiveGpuMode == "VULKAN_VENUS" || effectiveGpuMode == "RUTABAGA_VULKAN"))
 
         // Native-Speed CPU Model Selection + Qualcomm Snapdragon ARM PC Hardware Profiles
         // Under TCG (!useKvm), ARMv8.2 `cortex-a76` (with LSE atomics, FP16, DotProd) avoids
@@ -931,7 +1038,7 @@ object QemuCommandBuilder {
             !safeExtraCpuFlags.contains("hv-time") &&
             !safeExtraCpuFlags.contains("hv_time")
         ) {
-            "hv-relaxed,hv-spinlocks=0x1fff,hv-vapic,hv-time,hv-vpindex,hv-synic,hv-stimer,hv-frequencies,hv-tlbflush,hv-ipi"
+            "hv-relaxed,hv-spinlocks=0x1fff,hv-vapic,hv-time,hv-vpindex,hv-synic,hv-stimer,hv-frequencies,hv-tlbflush,hv-ipi,hv-vendor-id=SnapVM"
         } else {
             ""
         }
@@ -1358,25 +1465,42 @@ object QemuCommandBuilder {
         val (xres, yres) = parseResolution(vm.displayResolution)
         val requestedVga = vm.vgaCard.ifBlank { if (isWindowsArm64) "ramfb" else if (isArm64) "virtio-gpu-pci" else "virtio-vga" }
         val isAero3dActive = vm.enable3dAcceleration || vm.gpuAccelMode == "AERO_WDDM_3D"
-        val isVirgl3dActive = isWindowsArm64 && vm.virglOpenGlEs
-        if (isVirgl3dActive) {
-            args.add("-device")
-            args.add("virtio-gpu-gl-pci,id=gpu0,xres=1280,yres=720")
-            args.add("-display")
-            args.add("egl-headless")
-        } else if (usesHardwareGlInQemu && !isWindowsArm64) {
-            if (isX86Family) {
-                args.add("-vga")
-                args.add("none")
+        val isVirgl3dProfile = (isWindowsArm64 && vm.virglOpenGlEs) || isExplicitVirglCard
+        val isVenusToggleActive = effectiveGpuMode == "VULKAN_VENUS"
+        var emittedEglHeadlessDisplay = false
+
+        if (isVirgl3dProfile) {
+            // Always pass `-vga none` for VirGL 3D profiles so no secondary VGA scanout conflicts
+            args.add("-vga")
+            args.add("none")
+            val useVgaGlDevice = isX86Family && requestedVga == "virtio-vga-gl"
+            val glDeviceBase = if (useVgaGlDevice) "virtio-vga-gl" else "virtio-gpu-gl-pci"
+            val glDeviceArg = if (isVenusToggleActive) {
+                "$glDeviceBase,id=gpu0,hostmem=2G,blob=true,venus=true,xres=$xres,yres=$yres"
+            } else {
+                "$glDeviceBase,id=gpu0,xres=$xres,yres=$yres"
             }
+            args.add("-device")
+            args.add(glDeviceArg)
+            args.add("-display")
+            args.add("egl-headless,gl=on")
+            emittedEglHeadlessDisplay = true
+        } else if (usesHardwareGlInQemu && !isWindowsArm64) {
+            args.add("-vga")
+            args.add("none")
             when {
                 isX86Family && requestedVga == "virtio-vga-gl" -> {
+                    val vgaGlArg = if (isVenusToggleActive) {
+                        "virtio-vga-gl,id=gpu0,hostmem=2G,blob=true,venus=true,xres=$xres,yres=$yres"
+                    } else {
+                        "virtio-vga-gl,id=gpu0,xres=$xres,yres=$yres"
+                    }
                     args.add("-device")
-                    args.add("virtio-vga-gl,xres=$xres,yres=$yres")
+                    args.add(vgaGlArg)
                 }
-                effectiveGpuMode == "VULKAN_VENUS" -> {
+                isVenusToggleActive -> {
                     args.add("-device")
-                    args.add("virtio-gpu-gl-pci,venus=on,blob=on,hostmem=512M,xres=$xres,yres=$yres")
+                    args.add("virtio-gpu-gl-pci,id=gpu0,hostmem=2G,blob=true,venus=true,xres=$xres,yres=$yres")
                 }
                 effectiveGpuMode == "RUTABAGA_VULKAN" -> {
                     args.add("-device")
@@ -1384,19 +1508,22 @@ object QemuCommandBuilder {
                 }
                 else -> {
                     args.add("-device")
-                    args.add("virtio-gpu-gl-pci,xres=$xres,yres=$yres")
+                    args.add("virtio-gpu-gl-pci,id=gpu0,xres=$xres,yres=$yres")
                 }
             }
+            args.add("-display")
+            args.add("egl-headless,gl=on")
+            emittedEglHeadlessDisplay = true
         } else if (vm.vGpuEnabled) {
             val safeCard = when {
                 isWindowsArm64 && requestedVga != "bochs-display" -> "ramfb"
                 isArm64 && requestedVga in setOf("std", "cirrus-vga", "vmware-svga", "qxl-vga", "virtio-vga", "virtio-vga-gl", "ati-vga") -> "virtio-gpu-pci"
-                requestedVga == "virtio-gpu-gl-pci" -> "virtio-gpu-pci"
-                requestedVga == "virtio-vga-gl" -> if (isArm64) "virtio-gpu-pci" else "virtio-vga"
                 else -> requestedVga
             }
-            // Prevent x86 Q35/PC from attaching a second default VGA device alongside non-VGA display devices
-            if (isX86Family && safeCard in setOf("virtio-gpu-pci", "bochs-display", "ramfb")) {
+            // Prevent x86 Q35/PC from attaching a second default `-vga std` device on PCI 00:02.0
+            // alongside any `-device` GPU (vmware-svga, qxl-vga, virtio-vga, cirrus-vga, ati-vga, etc.),
+            // which otherwise pushes the GPU to PCI 00:04.0 and causes Windows Device Manager Code 43.
+            if (isX86Family && safeCard != "std") {
                 args.add("-vga")
                 args.add("none")
             }
@@ -1416,6 +1543,29 @@ object QemuCommandBuilder {
                 "bochs-display" -> {
                     args.add("-device")
                     args.add("bochs-display")
+                }
+                "intel-hd-graphics" -> {
+                    args.add("-device")
+                    if (isX86Family && !vm.bootloaderMode.startsWith("UEFI")) {
+                        // Legacy BIOS (Win7/Vista/XP): VGA-compatible PCI display with 64-128MB VRAM + EDID
+                        args.add("VGA,vgamem_mb=${if (isAero3dActive) 128 else 64},edid=on,xres=$xres,yres=$yres")
+                    } else if (isX86Family) {
+                        args.add("bochs-display,edid=on,xres=$xres,yres=$yres")
+                    } else {
+                        args.add("virtio-gpu-pci,edid=on,max_outputs=1,xres=$xres,yres=$yres")
+                    }
+                }
+                "intel-gvt-vgpu" -> {
+                    args.add("-device")
+                    if (isX86Family && usesHardwareGlInQemu) {
+                        args.add("virtio-vga-gl,id=gpu0,xres=$xres,yres=$yres")
+                    } else if (isX86Family) {
+                        args.add("qxl-vga,vgamem_mb=64,ram_size_mb=128,vram_size_mb=128")
+                    } else if (usesHardwareGlInQemu) {
+                        args.add("virtio-gpu-gl-pci,id=gpu0,xres=$xres,yres=$yres")
+                    } else {
+                        args.add("virtio-gpu-pci,edid=on,max_outputs=1,xres=$xres,yres=$yres")
+                    }
                 }
                 "vmware-svga" -> {
                     args.add("-device")
@@ -1452,7 +1602,7 @@ object QemuCommandBuilder {
             }
         }
 
-        // Display Backend: VNC or SPICE (never emit unsupported sdl/egl-headless unless ELF supports it)
+        // Display Backend: VNC or SPICE (paired with -display egl-headless,gl=on for VirGL 3D)
         val port = vm.displayPort.coerceIn(5900, 65535)
         when (vm.displayBackend.uppercase()) {
             DISPLAY_SPICE -> {
@@ -1460,9 +1610,9 @@ object QemuCommandBuilder {
                 args.add("port=$port,addr=127.0.0.1,disable-ticketing=on")
             }
             else -> {
-                if (usesHardwareGlInQemu) {
+                if (usesHardwareGlInQemu && !emittedEglHeadlessDisplay) {
                     args.add("-display")
-                    args.add("egl-headless,gl=es")
+                    args.add("egl-headless,gl=on")
                 }
                 val vncIdx = (port - 5900).coerceAtLeast(0)
                 args.add("-vnc")
@@ -1475,8 +1625,11 @@ object QemuCommandBuilder {
         }
 
         // Emulated Network Interface (-netdev user,id=net0 + selectable NIC model with bundled EFI/PXE ROMs)
+        // Explicitly enable IPv4 DHCP/NAT/DNS (10.0.2.0/24, gw=10.0.2.2, dns=10.0.2.3) and disable
+        // SLIRP IPv6 SLAAC/DHCPv6 (`ipv6=off`) so Windows 7/10/11 never stalls on unreachable IPv6
+        // DNS (fec0::3) or marks Ethernet as "No Internet access" in NCSI.
         if (vm.ethernetEnabled) {
-            val netdevBuilder = StringBuilder("user,id=net0")
+            val netdevBuilder = StringBuilder("user,id=net0,ipv4=on,ipv6=off,net=10.0.2.0/24,host=10.0.2.2,dhcpstart=10.0.2.15,dns=10.0.2.3")
             val parsedForwards = parseHostForwardRules(vm.portForwardRules)
             for (rule in parsedForwards) {
                 netdevBuilder.append(",hostfwd=").append(rule)

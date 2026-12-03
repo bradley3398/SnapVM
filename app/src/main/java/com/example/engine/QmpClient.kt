@@ -127,6 +127,153 @@ class QmpClient {
         return executeCommand(socketPath, payload, "Sent QMP key pulse: ${qcodes.joinToString("+")}")
     }
 
+    /**
+     * Streams a clipboard or text string directly into the guest OS using QMP `send-key`
+     * over a single negotiated QMP LocalSocket connection.
+     */
+    suspend fun typeTextViaQmp(
+        socketPath: String,
+        text: String,
+        holdTimeMs: Int = 30,
+        interKeyDelayMs: Long = 18L
+    ): QmpResponse = withContext(Dispatchers.IO) {
+        if (text.isEmpty()) {
+            return@withContext QmpResponse(false, "", "Clipboard text is empty")
+        }
+        val socketFile = File(socketPath)
+        if (!socketFile.exists()) {
+            return@withContext QmpResponse(
+                success = false,
+                rawJson = "",
+                message = "QMP Unix socket not active at $socketPath (ensure VM is running)"
+            )
+        }
+
+        val capped = text.take(2048)
+        val localSocket = LocalSocket()
+        var typedCount = 0
+        var skippedCount = 0
+        try {
+            localSocket.connect(
+                LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM)
+            )
+            localSocket.soTimeout = 3000
+
+            val reader = BufferedReader(InputStreamReader(localSocket.inputStream, StandardCharsets.UTF_8))
+            val writer = OutputStreamWriter(localSocket.outputStream, StandardCharsets.UTF_8)
+
+            val greeting = reader.readLine() ?: ""
+            if (!greeting.contains("QMP")) {
+                return@withContext QmpResponse(false, greeting, "Unexpected QMP greeting: $greeting")
+            }
+            writer.write("""{"execute":"qmp_capabilities"}""" + "\n")
+            writer.flush()
+            reader.readLine()
+
+            for (ch in capped) {
+                if (ch == '\r') continue
+                val qcodes = charToQcodes(ch)
+                if (qcodes == null) {
+                    skippedCount++
+                    continue
+                }
+                val cmd = buildSendKeyJson(qcodes, holdTimeMs)
+                writer.write(cmd + "\n")
+                writer.flush()
+
+                var replyLine = reader.readLine() ?: ""
+                var attempts = 0
+                while (replyLine.contains("\"event\"") && attempts < 5) {
+                    replyLine = reader.readLine() ?: ""
+                    attempts++
+                }
+                if (replyLine.contains("\"error\"")) {
+                    return@withContext QmpResponse(
+                        success = false,
+                        rawJson = replyLine,
+                        message = "QMP send-key failed after $typedCount chars: $replyLine"
+                    )
+                }
+                typedCount++
+                if (interKeyDelayMs > 0L) {
+                    Thread.sleep(interKeyDelayMs)
+                }
+            }
+
+            val suffix = if (skippedCount > 0) " ($skippedCount unsupported chars skipped)" else ""
+            QmpResponse(
+                success = true,
+                rawJson = """{"return":{"typed":$typedCount}}""",
+                message = "Typed $typedCount chars from clipboard via QMP send-key$suffix"
+            )
+        } catch (e: Exception) {
+            QmpResponse(
+                success = false,
+                rawJson = "",
+                message = "QMP Type Clipboard error after $typedCount chars: ${e.message ?: e.javaClass.simpleName}"
+            )
+        } finally {
+            try {
+                localSocket.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    enum class MacroCombo(
+        val id: String,
+        val label: String,
+        val description: String,
+        val qcodes: List<String>,
+        val vncKeysym: Int,
+        val vncCtrl: Boolean = false,
+        val vncAlt: Boolean = false,
+        val vncShift: Boolean = false,
+        val vncSuper: Boolean = false
+    ) {
+        CTRL_ALT_DEL(
+            id = "ctrl_alt_del",
+            label = "Ctrl+Alt+Del",
+            description = "Windows Secure Attention / Reboot",
+            qcodes = listOf("ctrl", "alt", "delete"),
+            vncKeysym = 0xFFFF,
+            vncCtrl = true,
+            vncAlt = true
+        ),
+        SHIFT_F10(
+            id = "shift_f10",
+            label = "Shift+F10",
+            description = "Windows Setup Command Prompt / Context Menu",
+            qcodes = listOf("shift", "f10"),
+            vncKeysym = 0xFFC7,
+            vncShift = true
+        ),
+        WIN_R(
+            id = "win_r",
+            label = "Win+R",
+            description = "Open Windows Run Dialog",
+            qcodes = listOf("meta_l", "r"),
+            vncKeysym = 0x0072,
+            vncSuper = true
+        ),
+        ALT_TAB(
+            id = "alt_tab",
+            label = "Alt+Tab",
+            description = "Switch Active Guest Window",
+            qcodes = listOf("alt", "tab"),
+            vncKeysym = 0xFF09,
+            vncAlt = true
+        ),
+        ALT_F4(
+            id = "alt_f4",
+            label = "Alt+F4",
+            description = "Close Active Guest Window",
+            qcodes = listOf("alt", "f4"),
+            vncKeysym = 0xFFC1,
+            vncAlt = true
+        )
+    }
+
     companion object {
         fun buildSendKeyJson(qcodes: List<String>, holdTimeMs: Int = 150): String {
             val safeHold = holdTimeMs.coerceIn(20, 2000)
@@ -135,6 +282,52 @@ class QmpClient {
                 """{"type":"qcode","data":"$clean"}"""
             }
             return """{"execute":"send-key","arguments":{"keys":[$keyEntries],"hold-time":$safeHold}}"""
+        }
+
+        /**
+         * Maps a printable US-ASCII character (plus newline and tab) to QEMU QKeyCode sequence(s)
+         * suitable for QMP `send-key`.
+         */
+        fun charToQcodes(ch: Char): List<String>? = when (ch) {
+            in 'a'..'z' -> listOf(ch.toString())
+            in 'A'..'Z' -> listOf("shift", ch.lowercaseChar().toString())
+            in '0'..'9' -> listOf(ch.toString())
+            ' ' -> listOf("spc")
+            '\n' -> listOf("ret")
+            '\t' -> listOf("tab")
+            '-' -> listOf("minus")
+            '_' -> listOf("shift", "minus")
+            '=' -> listOf("equal")
+            '+' -> listOf("shift", "equal")
+            '[' -> listOf("bracket_left")
+            '{' -> listOf("shift", "bracket_left")
+            ']' -> listOf("bracket_right")
+            '}' -> listOf("shift", "bracket_right")
+            '\\' -> listOf("backslash")
+            '|' -> listOf("shift", "backslash")
+            ';' -> listOf("semicolon")
+            ':' -> listOf("shift", "semicolon")
+            '\'' -> listOf("apostrophe")
+            '"' -> listOf("shift", "apostrophe")
+            '`' -> listOf("grave_accent")
+            '~' -> listOf("shift", "grave_accent")
+            ',' -> listOf("comma")
+            '<' -> listOf("shift", "comma")
+            '.' -> listOf("dot")
+            '>' -> listOf("shift", "dot")
+            '/' -> listOf("slash")
+            '?' -> listOf("shift", "slash")
+            '!' -> listOf("shift", "1")
+            '@' -> listOf("shift", "2")
+            '#' -> listOf("shift", "3")
+            '$' -> listOf("shift", "4")
+            '%' -> listOf("shift", "5")
+            '^' -> listOf("shift", "6")
+            '&' -> listOf("shift", "7")
+            '*' -> listOf("shift", "8")
+            '(' -> listOf("shift", "9")
+            ')' -> listOf("shift", "0")
+            else -> null
         }
     }
 

@@ -86,6 +86,9 @@ class QemuProcessManager(
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _vmRuntimeErrors = MutableStateFlow<Map<Int, List<ConsoleLogLine>>>(emptyMap())
+    val vmRuntimeErrors: StateFlow<Map<Int, List<ConsoleLogLine>>> = _vmRuntimeErrors.asStateFlow()
+
     private val _isShuttingDownCleanly = MutableStateFlow(false)
     val isShuttingDownCleanly: StateFlow<Boolean> = _isShuttingDownCleanly.asStateFlow()
 
@@ -116,6 +119,7 @@ class QemuProcessManager(
     private var virglServerProcess: Process? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var monitorJob: Job? = null
+    private val hostDnsSync = AndroidHostDnsSync(context)
     private val openStorageTargets = mutableListOf<ResolvedStorageTarget>()
     @Volatile
     private var processLaunchedAtMs: Long = 0L
@@ -238,6 +242,7 @@ class QemuProcessManager(
             _activeVmId.value = vm.id
             _activeVmName.value = vm.name
             _activeEngineId.value = vm.engineType
+            _vmRuntimeErrors.value = _vmRuntimeErrors.value + (vm.id to emptyList())
             _serialConsoleText.value = ""
             _processState.value = QemuProcessState.STARTING
 
@@ -409,15 +414,32 @@ class QemuProcessManager(
             }
 
             try {
+                // Sync live Android Wi-Fi / 5G DNS servers into <filesDir>/resolv.conf for libslirp.so
+                val dnsSync = hostDnsSync.syncNow()
+                appendLog(
+                    "SYSTEM",
+                    "[NET] Synced live Android DNS (${dnsSync.hostDetectedCount} host + fallback) -> ${dnsSync.resolvConfFile.name}: ${dnsSync.activeDnsServers.joinToString(", ")}"
+                )
+                hostDnsSync.startLiveMonitoring { updated ->
+                    appendLog(
+                        "SYSTEM",
+                        "[NET] Host network changed — updated ${updated.resolvConfFile.name}: ${updated.activeDnsServers.joinToString(", ")}"
+                    )
+                }
+
                 val pb = ProcessBuilder(plan.commandArgs)
                 pb.directory(context.filesDir)
 
-                // Apply environment vars (including LD_LIBRARY_PATH, Vulkan ICD, Zink/Turnip, EGL)
+                // Apply environment vars (including LD_LIBRARY_PATH, VIRGL_RENDER_SERVER_PATH, Vulkan ICD, Zink/Turnip, EGL)
                 val env = pb.environment()
                 env.putAll(plan.environmentVars)
-                if (!env.containsKey("LD_LIBRARY_PATH")) {
-                    env["LD_LIBRARY_PATH"] = preFlight.nativeLibraryDir
+                val virglLibFile = File(preFlight.nativeLibraryDir, "libvirglrenderer.so")
+                val virglRenderServerFile = File(preFlight.nativeLibraryDir, "libvirgl_render_server.so")
+                if (virglRenderServerFile.exists() && !virglRenderServerFile.canExecute()) {
+                    virglRenderServerFile.setExecutable(true)
                 }
+                env["LD_LIBRARY_PATH"] = preFlight.nativeLibraryDir
+                env["VIRGL_RENDER_SERVER_PATH"] = virglRenderServerFile.absolutePath
                 env["TMPDIR"] = context.cacheDir.absolutePath
                 env["HOME"] = context.filesDir.absolutePath
 
@@ -425,13 +447,30 @@ class QemuProcessManager(
                     "SYSTEM",
                     "Env: LD_LIBRARY_PATH=${env["LD_LIBRARY_PATH"]} GPU=${vm.gpuAccelMode} BOOT=${vm.bootloaderMode}"
                 )
+                val gpuProfile = QemuCommandBuilder.gpuFirmwareDriverProfile(vm.vgaCard, vm.bootloaderMode)
+                val romFile = File(preFlight.qemuShareDir, gpuProfile.romFileName)
+                appendLog(
+                    "SYSTEM",
+                    "[GPU] Card=${gpuProfile.vgaCard} | Firmware=${gpuProfile.romFileName} (${if (romFile.exists()) "VERIFIED ${romFile.length() / 1024}KB" else "UEFI/BUILTIN"}) | Driver=${gpuProfile.driverStackLabel}"
+                )
 
-                // Launch VirGL-EGL 3D Acceleration Server sidecar only when QEMU actually configures a 3D GL/Rutabaga GPU device
+                // Launch VirGL-EGL 3D Acceleration Server sidecar and log explicit 3D library verification
                 val usesVirglDevice = plan.commandArgs.any {
-                    it.contains("virtio-gpu-gl") || it.contains("virtio-gpu-rutabaga")
+                    it.contains("virtio-gpu-gl") || it.contains("virtio-vga-gl") || it.contains("virtio-gpu-rutabaga") || it.contains("egl-headless")
                 }
-                if (usesVirglDevice && preFlight.virglServerExists) {
-                    startVirgl3dSidecar(preFlight.nativeLibraryDir, vm.id)
+                if (usesVirglDevice) {
+                    appendLog(
+                        "VIRGL",
+                        "3D Pipeline Check: libvirglrenderer.so=${if (virglLibFile.exists()) "FOUND (${virglLibFile.length() / 1024}KB)" else "MISSING"} | VIRGL_RENDER_SERVER_PATH=${virglRenderServerFile.absolutePath} (${if (virglRenderServerFile.exists()) "READY" else "MISSING"})"
+                    )
+                    if (!virglLibFile.exists() || !virglRenderServerFile.exists()) {
+                        val missingErr = "VirGL 3D init warning: bundled libvirglrenderer.so / libvirgl_render_server.so missing in ${preFlight.nativeLibraryDir}"
+                        appendLog("EGL_ERR", missingErr)
+                        _lastError.value = missingErr
+                    }
+                    if (preFlight.virglServerExists) {
+                        startVirgl3dSidecar(preFlight.nativeLibraryDir, vm.id)
+                    }
                 }
 
                 val process = pb.start()
@@ -541,7 +580,7 @@ class QemuProcessManager(
                     }
                 }
 
-                // Stream stderr
+                // Stream stderr and surface any EGL / VirGL / Vulkan 3D init diagnostics directly in Full Log
                 val stderrJob = launch(Dispatchers.IO) {
                     try {
                         BufferedReader(InputStreamReader(process.errorStream)).use { reader ->
@@ -549,7 +588,39 @@ class QemuProcessManager(
                             while (reader.readLine().also { line = it } != null) {
                                 line?.let { text ->
                                     stderrBuffer.add(text)
-                                    appendLog("STDERR", text)
+                                    val low = text.lowercase()
+                                    val isGlOrEglLine = low.contains("egl") ||
+                                        low.contains("virgl") ||
+                                        low.contains("venus") ||
+                                        low.contains("virtio-gpu-gl") ||
+                                        low.contains("virtio-vga-gl") ||
+                                        low.contains("opengl") ||
+                                        low.contains("render_server") ||
+                                        low.contains("gl=") ||
+                                        low.contains("vulkan") ||
+                                        low.contains("dri")
+                                    val isGlError = isGlOrEglLine && (
+                                        low.contains("fail") ||
+                                            low.contains("error") ||
+                                            low.contains("not available") ||
+                                            low.contains("not supported") ||
+                                            low.contains("cannot") ||
+                                            low.contains("unknown") ||
+                                            low.contains("invalid") ||
+                                            low.contains("unable")
+                                        )
+                                    when {
+                                        isGlError -> {
+                                            appendLog("EGL_ERR", text)
+                                            _lastError.value = "EGL/VirGL 3D Error: $text"
+                                        }
+                                        isGlOrEglLine -> {
+                                            appendLog("VIRGL", text)
+                                        }
+                                        else -> {
+                                            appendLog("STDERR", text)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -812,6 +883,22 @@ class QemuProcessManager(
         }
     }
 
+    fun typeTextViaQmp(
+        text: String,
+        onResult: ((QmpResponse) -> Unit)? = null
+    ) {
+        val sockPath = _activeQmpSocketPath.value
+        if (sockPath.isNullOrBlank()) {
+            onResult?.invoke(QmpResponse(false, "", "QMP socket not active"))
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val res = qmpClient.typeTextViaQmp(sockPath, text)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
     /**
      * Writes raw bytes directly into QEMU `-serial stdio` (EDK2 PL011 UART ConIn), allowing
      * immediate keypress acknowledgement in UEFI/cdboot prompts even if USB HID is busy.
@@ -858,13 +945,32 @@ class QemuProcessManager(
             pb.directory(virglDir)
             val env = pb.environment()
             env["LD_LIBRARY_PATH"] = nativeLibraryDir
+            env["VIRGL_RENDER_SERVER_PATH"] = File(nativeLibraryDir, "libvirgl_render_server.so").absolutePath
             env["TMPDIR"] = context.cacheDir.absolutePath
             env["VTEST_USE_EGL_SURFACE"] = "1"
             pb.redirectErrorStream(true)
-            virglServerProcess = pb.start()
-            appendLog("SYSTEM", "[VIRGL-3D] Hardware OpenGL ES / GL4ES 3D server active on ${sockFile.name}")
+            val proc = pb.start()
+            virglServerProcess = proc
+            appendLog("VIRGL", "VirGL-EGL 3D render sidecar started on ${sockFile.name} (LD_LIBRARY_PATH=$nativeLibraryDir)")
+            scope.launch(Dispatchers.IO) {
+                try {
+                    BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            line?.takeIf { it.isNotBlank() }?.let { msg ->
+                                val isErr = msg.contains("fail", ignoreCase = true) ||
+                                    msg.contains("error", ignoreCase = true) ||
+                                    msg.contains("unable", ignoreCase = true)
+                                appendLog(if (isErr) "EGL_ERR" else "VIRGL", "[virgl-server] $msg")
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
         } catch (e: Exception) {
-            appendLog("SYSTEM", "[VIRGL-3D] Sidecar deferred (${e.message ?: "EGL headless"})")
+            val errMsg = "[virgl-server] EGL/VirGL sidecar failed to start: ${e.message ?: e.javaClass.simpleName}"
+            appendLog("EGL_ERR", errMsg)
         }
     }
 
@@ -961,6 +1067,7 @@ class QemuProcessManager(
         shutdownTimeoutJob = null
         _isShuttingDownCleanly.value = false
         releaseCpuWakeLock()
+        hostDnsSync.stopLiveMonitoring()
         audioBridge.stopStreaming()
         stopVirgl3dSidecar()
         currentProcess = null
@@ -1091,6 +1198,10 @@ class QemuProcessManager(
         }
     }
 
+    fun clearErrorsForVm(vmId: Int) {
+        _vmRuntimeErrors.value = _vmRuntimeErrors.value + (vmId to emptyList())
+    }
+
     fun appendLog(stream: String, text: String) {
         val entry = ConsoleLogLine(
             timestamp = timeFormat.format(Date()),
@@ -1098,6 +1209,30 @@ class QemuProcessManager(
             text = text
         )
         _consoleLogs.value = (_consoleLogs.value + entry).takeLast(400)
+
+        val currentVmId = _activeVmId.value
+        if (currentVmId != null && isRuntimeErrorOrWarning(stream, text)) {
+            val prev = _vmRuntimeErrors.value[currentVmId].orEmpty()
+            _vmRuntimeErrors.value = _vmRuntimeErrors.value + (currentVmId to (prev + entry).takeLast(150))
+        }
+    }
+
+    private fun isRuntimeErrorOrWarning(stream: String, text: String): Boolean {
+        if (stream == "STDERR" || stream == "EGL_ERR" || stream == "VNC_ERR") return true
+        val low = text.lowercase()
+        if (stream == "VIRGL") {
+            return low.contains("fail") || low.contains("error") || low.contains("warn") ||
+                low.contains("missing") || low.contains("unable") || low.contains("denied")
+        }
+        return low.contains("error:") ||
+            low.contains("qmp error") ||
+            low.contains("failed") ||
+            low.contains("cannot ") ||
+            low.contains("not available") ||
+            low.contains("not supported") ||
+            low.contains("fatal") ||
+            low.contains("crash") ||
+            low.contains("permission denied")
     }
 
     private fun forceKillProcessInternal() {

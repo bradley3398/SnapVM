@@ -552,9 +552,9 @@ fun EditVmBottomSheet(
                     }
 
                     2 -> {
-                        CategorySectionCard("Windows 7 / Vista Aero Glass 3D Accelerator", Icons.Default.Bolt, accentSecondary = true) {
+                        CategorySectionCard("Windows 7 / Vista Display Accelerator (No Code 43)", Icons.Default.Bolt, accentSecondary = true) {
                             Text(
-                                text = "Enable WDDM 3D Hardware Acceleration for Windows 7 Aero Glass transparency, Flip 3D, and DirectX 9/10/11 desktop composition (VMware SVGA-II 3D 128MB VRAM, VirtIO-VGA 3D VirGL, or QXL WDDM Dod).",
+                                text = "Use QXL 128MB (qxldod/qxl on VirtIO ISO) or VirtIO-VGA for crisp Windows 7 WDDM acceleration without Code 43. Note: QEMU's vmware-svga only emulates 2D XPDM—VMware Tools' WDDM 'SVGA 3D' driver causes Code 43 in QEMU.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -563,17 +563,18 @@ fun EditVmBottomSheet(
                                     onClick = {
                                         vGpu = true
                                         enable3dAcceleration = true
-                                        virgl = true
-                                        turnipZink = true
-                                        vgaCard = "vmware-svga"
-                                        gpuAccelMode = "VIRGL_OPENGL_ES"
+                                        virgl = false
+                                        turnipZink = false
+                                        vgaCard = if (architecture == QemuCommandBuilder.ARCH_AARCH64) "virtio-gpu-pci" else "qxl-vga"
+                                        gpuAccelMode = "AERO_WDDM_3D"
+                                        onMountVirtioDriversClick(vm)
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f).testTag("edit_vm_enable_aero_3d_svga_button")
                                 ) {
                                     Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Aero 3D (SVGA-II)", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                    Text("Win7 QXL 128MB", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
                                 }
                                 OutlinedButton(
                                     onClick = {

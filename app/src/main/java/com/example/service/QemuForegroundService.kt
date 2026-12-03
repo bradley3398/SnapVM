@@ -16,12 +16,15 @@ import com.example.MainActivity
 import com.example.R
 
 /**
- * Keeps active QEMU virtual machine processes alive in the background with a
- * PARTIAL_WAKE_LOCK and a persistent foreground notification offering Pause/Resume and Stop actions.
+ * Keeps active QEMU virtual machine processes alive in the background on One UI / Android 14-17
+ * using FOREGROUND_SERVICE_TYPE_SPECIAL_USE, a PARTIAL_WAKE_LOCK, and a persistent foreground
+ * notification offering Pause/Resume and Graceful Stop (QMP system_powerdown) actions.
  */
 class QemuForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var currentVmName: String = "QEMU Virtual Machine"
+    private var currentPid: Int = -1
 
     override fun onCreate() {
         super.onCreate()
@@ -34,26 +37,35 @@ class QemuForegroundService : Service() {
                 val vmName = intent.getStringExtra(EXTRA_VM_NAME) ?: "QEMU Virtual Machine"
                 val pid = intent.getIntExtra(EXTRA_PID, -1)
                 val isPaused = intent.getBooleanExtra(EXTRA_IS_PAUSED, false)
+                currentVmName = vmName
+                currentPid = pid
+                createNotificationChannel()
                 acquireWakeLockIfNeeded()
-                val notification = buildNotification(vmName, pid, isPaused)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
+                val notification = buildNotification(vmName, pid, isPaused, isShuttingDown = false)
+                startForegroundSpecialUse(notification)
             }
             ACTION_PAUSE_RESUME -> {
                 onPauseResumeCallback?.invoke()
             }
             ACTION_STOP_VM -> {
-                onStopVmCallback?.invoke()
-                releaseWakeLock()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                val stopCb = onStopVmCallback
+                if (stopCb != null) {
+                    // Trigger QMP system_powerdown via QemuProcessManager; keep FGS alive while
+                    // guest OS flushes disks and shuts down cleanly (cleanupAfterExit stops service).
+                    createNotificationChannel()
+                    val shuttingDownNotification = buildNotification(
+                        vmName = currentVmName,
+                        pid = currentPid,
+                        isPaused = false,
+                        isShuttingDown = true
+                    )
+                    startForegroundSpecialUse(shuttingDownNotification)
+                    stopCb.invoke()
+                } else {
+                    releaseWakeLock()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
             ACTION_SHUTDOWN_SERVICE -> {
                 releaseWakeLock()
@@ -62,6 +74,18 @@ class QemuForegroundService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun startForegroundSpecialUse(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
     }
 
     private fun acquireWakeLockIfNeeded() {
@@ -86,7 +110,12 @@ class QemuForegroundService : Service() {
         wakeLock = null
     }
 
-    private fun buildNotification(vmName: String, pid: Int, isPaused: Boolean): Notification {
+    private fun buildNotification(
+        vmName: String,
+        pid: Int,
+        isPaused: Boolean,
+        isShuttingDown: Boolean
+    ): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -117,13 +146,13 @@ class QemuForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val statusText = if (isPaused) {
-            "PAUSED (PID ${if (pid > 0) pid else "?"}) • Tap to return"
-        } else {
-            "RUNNING in background (PID ${if (pid > 0) pid else "?"}) • Tap to return"
+        val statusText = when {
+            isShuttingDown -> "Graceful ACPI shutdown in progress (tap again to force stop)"
+            isPaused -> "PAUSED (PID ${if (pid > 0) pid else "?"}) • Tap to return"
+            else -> "RUNNING in background (PID ${if (pid > 0) pid else "?"}) • WakeLock active"
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("SnapVM: $vmName")
             .setContentText(statusText)
@@ -132,17 +161,20 @@ class QemuForegroundService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(contentPending)
-            .addAction(
+
+        if (!isShuttingDown) {
+            builder.addAction(
                 0,
                 if (isPaused) "Resume" else "Pause",
                 pauseResumePending
             )
-            .addAction(
-                0,
-                "Stop VM",
-                stopPending
-            )
-            .build()
+        }
+        builder.addAction(
+            0,
+            if (isShuttingDown) "Force Stop" else "Graceful Stop",
+            stopPending
+        )
+        return builder.build()
     }
 
     private fun createNotificationChannel() {

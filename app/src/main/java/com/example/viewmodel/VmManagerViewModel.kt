@@ -31,6 +31,7 @@ import com.example.engine.QemuFirmwareManager
 import com.example.engine.QemuPreFlightStatus
 import com.example.engine.QemuProcessManager
 import com.example.engine.QemuProcessState
+import com.example.engine.QmpClient
 import com.example.engine.CvbiImportProgress
 import com.example.engine.SafStorageHelper
 import com.example.engine.SnapVmRuntimeHost
@@ -41,6 +42,10 @@ import com.example.engine.VirtualizationEngineType
 import com.example.engine.VmAssetCategory
 import com.example.engine.VmAssetDownloadManager
 import com.example.engine.VmAssetId
+import com.example.engine.VmDriverDownloadState
+import com.example.engine.VmDriverManager
+import com.example.engine.VmDriverPackageId
+import com.example.engine.VmPackagedDriverIsoInfo
 import com.example.engine.VncClient
 import com.example.engine.VncConnectionState
 import com.example.ui.theme.OsVisualTheme
@@ -72,7 +77,7 @@ enum class ResolutionScalingMode(val label: String) {
 
 enum class CursorInputMode(val label: String) {
     DIRECT_TOUCH("Direct Touch"),
-    TRACKPAD_RELATIVE("Trackpad")
+    TRACKPAD_RELATIVE("Trackpad Mode")
 }
 
 data class PickedSafFile(
@@ -93,6 +98,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     private val procReader = ProcTelemetryReader(application)
     private val processManager = SnapVmRuntimeHost.getProcessManager(application)
     private val assetDownloadManager = VmAssetDownloadManager(application, viewModelScope)
+    private val driverManager = VmDriverManager(application, viewModelScope)
     private val vncClient = SnapVmRuntimeHost.getVncClient()
 
     val virtualMachines: StateFlow<List<VirtualMachineEntity>>
@@ -106,10 +112,18 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val activeCommandLine: StateFlow<String> = processManager.activeCommandLine
     val lastError: StateFlow<String?> = processManager.lastError
     val consoleLogs: StateFlow<List<ConsoleLogLine>> = processManager.consoleLogs
+    val vmRuntimeErrors: StateFlow<Map<Int, List<ConsoleLogLine>>> = processManager.vmRuntimeErrors
+
+    fun clearVmRuntimeErrors(vmId: Int) {
+        processManager.clearErrorsForVm(vmId)
+    }
     val serialConsoleText: StateFlow<String> = processManager.serialConsoleText
 
     val managedAssets: StateFlow<Map<VmAssetId, ManagedVmAssetState>> = assetDownloadManager.assetsState
     val onDemandModules: StateFlow<List<OnDemandEngineModuleStatus>> = assetDownloadManager.onDemandModules
+    val vmDriverStates: StateFlow<Map<String, VmDriverDownloadState>> = driverManager.driverStates
+    val vmPackagedDriverIsos: StateFlow<Map<Int, VmPackagedDriverIsoInfo>> = driverManager.packagedIsos
+    val vmIsPackagingDriverIso: StateFlow<Map<Int, Boolean>> = driverManager.isPackagingForVm
 
     val vncConnectionState: StateFlow<VncConnectionState> = vncClient.connectionState
     val vncFramebuffer: StateFlow<ImageBitmap?> = vncClient.framebuffer
@@ -700,6 +714,27 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun compactLocalQcow2Disk(path: String) {
+        val state = processManager.processState.value
+        val activeId = processManager.activeVmId.value
+        if (activeId != null && (state == QemuProcessState.RUNNING || state == QemuProcessState.PAUSED || state == QemuProcessState.STARTING)) {
+            val activeVm = virtualMachines.value.firstOrNull { it.id == activeId }
+            val activePath = activeVm?.primaryImageUri.orEmpty()
+            if (activePath == path || (activePath.isNotBlank() && java.io.File(activePath).name == java.io.File(path).name)) {
+                _statusBanner.value = "Stop '${activeVm?.name ?: "the running VM"}' before compacting its active QCOW2 disk"
+                return
+            }
+        }
+        _statusBanner.value = "Compacting QCOW2 disk safely via qemu-img convert (temp file + verify)..."
+        viewModelScope.launch(Dispatchers.IO) {
+            val (ok, msg) = diskCreator.compactQcow2Disk(path)
+            _createdLocalDisks.value = diskCreator.listCreatedDisks()
+            _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(getApplication())
+            processManager.appendLog(if (ok) "SYSTEM" else "STDERR", msg)
+            _statusBanner.value = msg
+        }
+    }
+
     fun getAutoLinkedBiosForConfig(arch: String, bootloaderMode: String): PickedSafFile? {
         return when {
             bootloaderMode == "SEABIOS_LEGACY" -> getVerifiedAssetAsPickedFile(VmAssetId.SEABIOS_FIRMWARE)
@@ -924,17 +959,17 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun enableAero3dAccelerator(vm: VirtualMachineEntity) {
         viewModelScope.launch(Dispatchers.IO) {
             val isArm64 = vm.architecture == QemuCommandBuilder.ARCH_AARCH64
-            val aeroCard = if (isArm64) "virtio-gpu-pci" else "vmware-svga"
+            val aeroCard = if (isArm64) "virtio-gpu-pci" else "qxl-vga"
             val updated = vm.copy(
                 enable3dAcceleration = true,
-                virglOpenGlEs = true,
+                virglOpenGlEs = isArm64,
                 vGpuEnabled = true,
                 gpuAccelMode = "AERO_WDDM_3D",
                 vgaCard = aeroCard,
                 hyperVEnlightenments = true
             )
             repository.updateVm(updated)
-            _statusBanner.value = "Enabled Windows 7 Aero Glass 3D Accelerator ($aeroCard 128MB VRAM + VirGL 3D) on '${vm.name}'"
+            _statusBanner.value = "Enabled Windows WDDM Display ($aeroCard 128MB VRAM, -vga none, no Code 43) on '${vm.name}'"
         }
     }
 
@@ -1161,6 +1196,87 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun refreshDriversForVm(vmId: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            driverManager.refreshStateForVm(vmId)
+        }
+    }
+
+    fun getRecommendedDriverIdsForVm(vm: VirtualMachineEntity): Set<VmDriverPackageId> =
+        driverManager.recommendedDriverIdsForVm(vm)
+
+    private fun attachPackagedDriverIsoToVm(vm: VirtualMachineEntity, isoFile: java.io.File, bannerText: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val latestVm = virtualMachines.value.firstOrNull { it.id == vm.id } ?: vm
+            val updated = latestVm.copy(
+                driverIsoUri = isoFile.absolutePath,
+                driverIsoName = isoFile.name
+            )
+            repository.updateVm(updated)
+            val isRunning = processManager.activeVmId.value == latestVm.id &&
+                (processManager.processState.value == QemuProcessState.RUNNING ||
+                    processManager.processState.value == QemuProcessState.PAUSED)
+            if (isRunning) {
+                processManager.hotSwapIsoViaQmp(isoFile.absolutePath) { res ->
+                    _statusBanner.value = if (res.success) {
+                        "$bannerText • Hot-swapped into live CD-ROM!"
+                    } else {
+                        bannerText
+                    }
+                }
+            } else {
+                _statusBanner.value = bannerText
+            }
+        }
+    }
+
+    fun downloadAndAutoPackageVmDriver(vm: VirtualMachineEntity, driverId: VmDriverPackageId) {
+        _statusBanner.value = "Downloading '${driverId.title}' for '${vm.name}'..."
+        driverManager.downloadAndAutoPackageDriver(vm, driverId) { isoFile, summary ->
+            attachPackagedDriverIsoToVm(vm, isoFile, summary)
+        }
+    }
+
+    fun cancelVmDriverDownload(vmId: Int, driverId: VmDriverPackageId) {
+        driverManager.cancelDownload(vmId, driverId)
+    }
+
+    fun repackageAndMountVmDriverIso(vm: VirtualMachineEntity) {
+        driverManager.repackageAllForVm(vm) { isoFile, msg ->
+            if (isoFile != null) {
+                attachPackagedDriverIsoToVm(vm, isoFile, msg)
+            } else {
+                _statusBanner.value = msg
+            }
+        }
+    }
+
+    fun downloadCustomDriverUrlForVm(vm: VirtualMachineEntity, rawUrl: String) {
+        _statusBanner.value = "Downloading custom driver URL & packaging ISO..."
+        driverManager.downloadCustomUrlAndPackage(vm, rawUrl) { isoFile, msg ->
+            if (isoFile != null) {
+                attachPackagedDriverIsoToVm(vm, isoFile, msg)
+            } else {
+                _statusBanner.value = msg
+            }
+        }
+    }
+
+    fun quickSwitchVmGpu(vm: VirtualMachineEntity, newVgaCard: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val latestVm = virtualMachines.value.firstOrNull { it.id == vm.id } ?: vm
+            val enableAero = newVgaCard in setOf("qxl-vga", "intel-hd-graphics", "intel-gvt-vgpu", "virtio-vga-gl", "virtio-gpu-gl-pci")
+            val updated = latestVm.copy(
+                vGpuEnabled = true,
+                vgaCard = newVgaCard,
+                enable3dAcceleration = enableAero,
+                gpuAccelMode = if (newVgaCard in setOf("virtio-vga-gl", "virtio-gpu-gl-pci")) "VIRGL_OPENGL_ES" else "AERO_WDDM_3D"
+            )
+            repository.updateVm(updated)
+            _statusBanner.value = "Switched '${latestVm.name}' display adapter to $newVgaCard"
+        }
+    }
+
     fun ejectIsoForVm(vm: VirtualMachineEntity) {
         val updated = vm.copy(driverIsoUri = null, driverIsoName = null)
         viewModelScope.launch(Dispatchers.IO) {
@@ -1299,6 +1415,43 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
         vncClient.sendClientCutText(text)
         _statusBanner.value = "Sent ${text.length} chars from Android clipboard to VM"
+    }
+
+    fun typeClipboardViaQmp(context: Context) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+        if (text.isNullOrEmpty()) {
+            _statusBanner.value = "Android clipboard is empty"
+            return
+        }
+        _statusBanner.value = "Typing ${text.length.coerceAtMost(2048)} clipboard chars into guest via QMP send-key..."
+        processManager.typeTextViaQmp(text) { res ->
+            if (res.success) {
+                _statusBanner.value = res.message
+            } else {
+                // Fallback to VNC typing if QMP socket isn't ready
+                ensureVncConnectedIfVmRunning()
+                vncClient.sendTextString(text.take(2048))
+                _statusBanner.value = "Typed ${text.length.coerceAtMost(2048)} clipboard chars via VNC fallback (${res.message})"
+            }
+        }
+    }
+
+    fun sendDisplayMacro(macro: QmpClient.MacroCombo) {
+        ensureVncConnectedIfVmRunning()
+        processManager.sendKeyViaQmp(macro.qcodes, holdTimeMs = 150) { res ->
+            if (!res.success) {
+                vncClient.sendKeyClick(
+                    keysym = macro.vncKeysym,
+                    ctrl = macro.vncCtrl,
+                    alt = macro.vncAlt,
+                    shift = macro.vncShift,
+                    superWin = macro.vncSuper,
+                    holdMs = 110L
+                )
+            }
+        }
+        _statusBanner.value = "Dispatched macro ${macro.label} (${macro.description})"
     }
 
     fun createSnapshot(vmId: Int, tag: String, description: String) {

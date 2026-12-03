@@ -8,6 +8,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,9 +72,12 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -81,6 +85,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -134,6 +139,7 @@ import com.example.engine.KeySymMap
 import com.example.engine.PointerAcceleration
 import com.example.engine.QemuCommandBuilder
 import com.example.engine.QemuProcessState
+import com.example.engine.QmpClient
 import com.example.engine.VncConnectionState
 import com.example.viewmodel.CursorInputMode
 import com.example.viewmodel.ResolutionScalingMode
@@ -148,6 +154,9 @@ fun DisplayAndConsoleScreen(
     activePid: Int?,
     activeCommandLine: String,
     consoleLogs: List<ConsoleLogLine>,
+    vmRuntimeErrors: List<ConsoleLogLine> = emptyList(),
+    lastError: String? = null,
+    onClearVmErrors: () -> Unit = {},
     serialConsoleText: String = "",
     onSendSerialText: (String) -> Unit = {},
     vncConnectionState: VncConnectionState,
@@ -168,6 +177,8 @@ fun DisplayAndConsoleScreen(
     onToggleTurboVideoMode: () -> Unit = {},
     onToggleAudioMute: () -> Unit = {},
     onPasteClipboardToVm: () -> Unit = {},
+    onTypeClipboardViaQmp: () -> Unit = {},
+    onSendMacro: (QmpClient.MacroCombo) -> Unit = {},
     onQmpBalloonReclaim: () -> Unit = {},
     onQmpWakeup: () -> Unit = {},
     onConnectVnc: (Int) -> Unit,
@@ -215,7 +226,33 @@ fun DisplayAndConsoleScreen(
     var softKeyboardActive by remember { mutableStateOf(false) }
     var liveImeFieldValue by remember { mutableStateOf(TextFieldValue(" ", TextRange(1))) }
     var showFunctionKeysRow by remember { mutableStateOf(false) }
+    var showQuickMacrosMenu by remember { mutableStateOf(false) }
+    var showHudMacrosMenu by remember { mutableStateOf(false) }
     var hudExpanded by remember { mutableStateOf(true) }
+    var showLiveErrorWindow by remember(activeVm?.id) { mutableStateOf(false) }
+    var dismissedErrorCount by remember(activeVm?.id) { mutableIntStateOf(0) }
+    val combinedRuntimeErrors = remember(vmRuntimeErrors, lastError, vncConnectionState) {
+        val list = vmRuntimeErrors.toMutableList()
+        if (!lastError.isNullOrBlank() && list.none { it.text == lastError }) {
+            list.add(ConsoleLogLine("LIVE", "EGL_ERR", lastError))
+        }
+        val vncErr = (vncConnectionState as? VncConnectionState.Error)?.message
+        if (!vncErr.isNullOrBlank() && list.none { it.text == vncErr }) {
+            list.add(ConsoleLogLine("VNC", "VNC_ERR", vncErr))
+        }
+        list
+    }
+    val hasCriticalRuntimeError = remember(combinedRuntimeErrors) {
+        combinedRuntimeErrors.any { it.stream == "EGL_ERR" || it.stream == "VNC_ERR" }
+    }
+    LaunchedEffect(combinedRuntimeErrors.size, hasCriticalRuntimeError, processState) {
+        if ((processState == QemuProcessState.RUNNING || processState == QemuProcessState.ERROR) &&
+            hasCriticalRuntimeError &&
+            combinedRuntimeErrors.size > dismissedErrorCount
+        ) {
+            showLiveErrorWindow = true
+        }
+    }
     val serialHasPrompt = remember(serialConsoleText) {
         serialConsoleText.contains("login:", ignoreCase = true) ||
             serialConsoleText.contains("~#") ||
@@ -378,6 +415,35 @@ fun DisplayAndConsoleScreen(
                                 selectedLabelColor = MaterialTheme.colorScheme.primary
                             ),
                             modifier = Modifier.testTag("tab_qemu_logcat")
+                        )
+
+                        FilterChip(
+                            selected = showLiveErrorWindow,
+                            onClick = {
+                                showDisplayView = true
+                                showLiveErrorWindow = !showLiveErrorWindow
+                                if (!showLiveErrorWindow) dismissedErrorCount = combinedRuntimeErrors.size
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.WarningAmber,
+                                    contentDescription = null,
+                                    tint = if (combinedRuntimeErrors.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = if (combinedRuntimeErrors.isNotEmpty()) "Errors (${combinedRuntimeErrors.size})" else "Errors",
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.error
+                            ),
+                            modifier = Modifier.testTag("toggle_live_error_window_chip")
                         )
                     }
 
@@ -610,6 +676,13 @@ fun DisplayAndConsoleScreen(
 
                     QmpActionChip(
                         icon = Icons.Default.ContentPaste,
+                        label = "Type Clipboard",
+                        onClick = onTypeClipboardViaQmp,
+                        testTag = "qmp_type_clipboard_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.ContentPaste,
                         label = "Paste -> VM",
                         onClick = onPasteClipboardToVm,
                         testTag = "qmp_paste_clipboard_button"
@@ -698,7 +771,8 @@ fun DisplayAndConsoleScreen(
                         ) {
                             ProKeyButton(
                                 label = cursorMode.label,
-                                onClick = onToggleCursorMode
+                                onClick = onToggleCursorMode,
+                                testTag = "toggle_cursor_input_mode_button"
                             )
                             if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
                                 ProKeyButton(
@@ -874,7 +948,7 @@ fun DisplayAndConsoleScreen(
                                 }
                             } else {
                                 // TRACKPAD_RELATIVE: zero-touchSlop raw finger glide + double-tap-drag + 2-finger scroll/right-click
-                                val holdLeftButton = (downTimeMs - lastSingleTapMs) in 1L..270L
+                                var holdLeftButton = (downTimeMs - lastSingleTapMs) in 1L..270L
                                 if (holdLeftButton) {
                                     trackpadDraggingButton = true
                                     latestSendPointer(1, trackpadX.toInt(), trackpadY.toInt())
@@ -888,6 +962,11 @@ fun DisplayAndConsoleScreen(
                                     lastEventTimeMs = nowMs
 
                                     if (pressedChanges.size >= 2) {
+                                        if (holdLeftButton) {
+                                            holdLeftButton = false
+                                            trackpadDraggingButton = false
+                                            latestSendPointer(0, trackpadX.toInt(), trackpadY.toInt())
+                                        }
                                         isMultiTouch = true
                                         var sumDy = 0f
                                         var sumDx = 0f
@@ -1109,10 +1188,15 @@ fun DisplayAndConsoleScreen(
                                     } else {
                                         log.text
                                     }
+                                    val liveLogColor = when (log.stream) {
+                                        "STDERR", "EGL_ERR" -> MaterialTheme.colorScheme.error
+                                        "VIRGL" -> Color(0xFF00E5FF)
+                                        else -> Color(0xFFE2E8F0)
+                                    }
                                     Text(
                                         text = "[${log.stream}] $displayLine",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (log.stream == "STDERR") MaterialTheme.colorScheme.error else Color(0xFFE2E8F0)
+                                        color = liveLogColor
                                     )
                                 }
                             }
@@ -1241,6 +1325,38 @@ fun DisplayAndConsoleScreen(
                                         ProKeyButton("${vncCurrentFps}/${vncTargetFps} FPS") { onCycleTargetFps() }
                                         ProKeyButton(if (vncTurboVideoMode) "16b Video" else "32b HD") { onToggleTurboVideoMode() }
                                         ProKeyButton(if (audioMuted) "Muted" else "Sound") { onToggleAudioMute() }
+                                        ProKeyButton("Type Clip", testTag = "hud_type_clipboard_button") {
+                                            onTypeClipboardViaQmp()
+                                        }
+                                        Box {
+                                            ProKeyButton("Macros", testTag = "hud_macros_button") {
+                                                showHudMacrosMenu = true
+                                            }
+                                            DropdownMenu(
+                                                expanded = showHudMacrosMenu,
+                                                onDismissRequest = { showHudMacrosMenu = false }
+                                            ) {
+                                                QmpClient.MacroCombo.entries.forEach { macro ->
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Column {
+                                                                Text(macro.label, fontWeight = FontWeight.Bold)
+                                                                Text(
+                                                                    macro.description,
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                )
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            showHudMacrosMenu = false
+                                                            onSendMacro(macro)
+                                                        },
+                                                        modifier = Modifier.testTag("hud_macro_${macro.id}")
+                                                    )
+                                                }
+                                            }
+                                        }
                                         ProKeyButton("Paste") { onPasteClipboardToVm() }
                                         ProKeyButton("Shot") { onQmpScreenshot() }
                                         ProKeyButton("Reset") { onQmpReset() }
@@ -1258,6 +1374,12 @@ fun DisplayAndConsoleScreen(
                                         ProKeyButton("Serial") {
                                             consoleSubTab = 0
                                             showDisplayView = false
+                                        }
+                                        ProKeyButton(
+                                            if (combinedRuntimeErrors.isNotEmpty()) "Errors (${combinedRuntimeErrors.size})" else "Errors"
+                                        ) {
+                                            showLiveErrorWindow = !showLiveErrorWindow
+                                            if (!showLiveErrorWindow) dismissedErrorCount = combinedRuntimeErrors.size
                                         }
                                         ProKeyButton("Logcat") {
                                             onToggleFullscreen(false)
@@ -1365,6 +1487,32 @@ fun DisplayAndConsoleScreen(
                         .focusRequester(imeFocusRequester)
                         .testTag("vm_live_soft_keyboard_proxy")
                 )
+
+                // Per-VM Floating Live Error Monitor Window (draggable over running VM)
+                if (showLiveErrorWindow) {
+                    com.example.ui.components.VmFloatingErrorWindow(
+                        vmName = activeVm?.name ?: "Virtual Machine",
+                        errors = combinedRuntimeErrors,
+                        onClearErrors = {
+                            onClearVmErrors()
+                            dismissedErrorCount = 0
+                        },
+                        onOpenFullLog = {
+                            onToggleFullscreen(false)
+                            consoleSubTab = 1
+                            showDisplayView = false
+                            showLiveErrorWindow = false
+                        },
+                        onCopyReport = onCopyLogs,
+                        onDismiss = {
+                            dismissedErrorCount = combinedRuntimeErrors.size
+                            showLiveErrorWindow = false
+                        },
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(start = 10.dp, top = if (isImmersiveFullscreen) 56.dp else 10.dp, end = 10.dp)
+                    )
+                }
 
                 val hasIsoAttached = !activeVm?.driverIsoName.isNullOrBlank() ||
                     !activeVm?.driverIsoUri.isNullOrBlank() ||
@@ -1479,6 +1627,41 @@ fun DisplayAndConsoleScreen(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        ProKeyButton("Type Clipboard", testTag = "quick_type_clipboard_button") {
+                            onTypeClipboardViaQmp()
+                        }
+                        Box {
+                            ProKeyButton("Macros ▾", testTag = "quick_macros_button") {
+                                showQuickMacrosMenu = true
+                            }
+                            DropdownMenu(
+                                expanded = showQuickMacrosMenu,
+                                onDismissRequest = { showQuickMacrosMenu = false }
+                            ) {
+                                QmpClient.MacroCombo.entries.forEach { macro ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(macro.label, fontWeight = FontWeight.Bold)
+                                                Text(
+                                                    macro.description,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            showQuickMacrosMenu = false
+                                            onSendMacro(macro)
+                                        },
+                                        modifier = Modifier.testTag("quick_macro_${macro.id}")
+                                    )
+                                }
+                            }
+                        }
+                        ProKeyButton(cursorMode.label, testTag = "quick_cursor_mode_toggle") {
+                            onToggleCursorMode()
+                        }
                         ProKeyButton("Boot Key", testTag = "pro_key_boot_any") {
                             onSendBootAnyKey()
                         }
@@ -1732,6 +1915,39 @@ fun DisplayAndConsoleScreen(
                         )
                     }
 
+                    val virglDiagnostics = consoleLogs.filter { it.stream == "VIRGL" || it.stream == "EGL_ERR" }
+                    if (virglDiagnostics.isNotEmpty()) {
+                        val hasEglErr = virglDiagnostics.any { it.stream == "EGL_ERR" }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (hasEglErr) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f) else Color(0xFF00E5FF).copy(alpha = 0.12f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasEglErr) MaterialTheme.colorScheme.error.copy(alpha = 0.7f) else Color(0xFF00E5FF).copy(alpha = 0.55f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = if (hasEglErr) "EGL / VirGL 3D Init Error Detected" else "EGL / VirGL 3D Pipeline Active",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (hasEglErr) MaterialTheme.colorScheme.error else Color(0xFF00E5FF)
+                                )
+                                virglDiagnostics.takeLast(4).forEach { diag ->
+                                    Text(
+                                        text = "[${diag.stream}] ${diag.text}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (diag.stream == "EGL_ERR") MaterialTheme.colorScheme.error else Color(0xFFE2E8F0)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     LazyColumn(
                         state = logListState,
                         modifier = Modifier
@@ -1742,7 +1958,8 @@ fun DisplayAndConsoleScreen(
                     ) {
                         items(consoleLogs) { line ->
                             val lineColor = when (line.stream) {
-                                "STDERR" -> MaterialTheme.colorScheme.error
+                                "STDERR", "EGL_ERR" -> MaterialTheme.colorScheme.error
+                                "VIRGL" -> Color(0xFF00E5FF)
                                 "CMD" -> MaterialTheme.colorScheme.primary
                                 "QMP" -> Color(0xFFB388FF)
                                 "PREFLIGHT" -> MaterialTheme.colorScheme.secondary

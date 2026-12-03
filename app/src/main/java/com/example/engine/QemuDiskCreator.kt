@@ -136,6 +136,95 @@ class QemuDiskCreator(
         return ok to if (ok) "Integrity OK (${file.name}): $out" else "Check (${file.name}): $out"
     }
 
+    /**
+     * Safely compacts a bloated QCOW2 disk image using bundled `libqemu-img.so convert -O qcow2`:
+     * 1. Writes compacted output to `<disk>.compact.tmp` (never modifies original in-place).
+     * 2. Verifies exit code 0, non-zero file size, valid QCOW2 magic header (`QFI\xfb`), and `qemu-img check`.
+     * 3. Atomically swaps `<disk> -> <disk>.compact.bak`, `<disk>.compact.tmp -> <disk>`, and deletes backup
+     *    (rolling back on any rename failure).
+     */
+    fun compactQcow2Disk(diskPath: String): Pair<Boolean, String> {
+        val src = File(diskPath)
+        if (!src.exists() || !src.isFile) {
+            return false to "QCOW2 disk not found: $diskPath"
+        }
+        if (!isValidQcow2Header(src)) {
+            return false to "Compact aborted: '${src.name}' is not a valid QCOW2 image"
+        }
+        val outDir = src.parentFile ?: getDisksDirectory()
+        val tempFile = File(outDir, "${src.name}.compact.tmp")
+        val backupFile = File(outDir, "${src.name}.compact.bak")
+        if (tempFile.exists()) tempFile.delete()
+        if (backupFile.exists()) backupFile.delete()
+
+        val beforeBytes = src.length()
+        val (convertOk, convertOut) = runQemuImgBinary(
+            listOf("convert", "-O", "qcow2", src.absolutePath, tempFile.absolutePath),
+            outDir
+        )
+        if (!convertOk || !tempFile.exists() || tempFile.length() <= 0L) {
+            tempFile.delete()
+            return false to "Compact failed (original untouched): $convertOut"
+        }
+
+        if (!isValidQcow2Header(tempFile)) {
+            tempFile.delete()
+            return false to "Compact verification failed (invalid QCOW2 header; original untouched)"
+        }
+
+        val (checkOk, checkOut) = runQemuImgBinary(
+            listOf("check", tempFile.absolutePath),
+            outDir
+        )
+        if (!checkOk) {
+            tempFile.delete()
+            return false to "Compact verification failed (`qemu-img check`; original untouched): $checkOut"
+        }
+
+        // Atomic safe swap with rollback protection
+        if (!src.renameTo(backupFile)) {
+            tempFile.delete()
+            return false to "Compact aborted: unable to stage backup for ${src.name}"
+        }
+        if (!tempFile.renameTo(src)) {
+            backupFile.renameTo(src)
+            tempFile.delete()
+            return false to "Compact aborted: unable to swap compacted disk into place (restored original)"
+        }
+        backupFile.delete()
+
+        val afterBytes = src.length()
+        val savedBytes = (beforeBytes - afterBytes).coerceAtLeast(0L)
+        return true to "Compacted ${src.name}: ${formatCompactBytes(beforeBytes)} -> ${formatCompactBytes(afterBytes)} (reclaimed ${formatCompactBytes(savedBytes)})"
+    }
+
+    companion object {
+        fun isValidQcow2Header(file: File): Boolean {
+            if (!file.exists() || !file.isFile || file.length() < 104L) return false
+            return try {
+                val hdr = ByteArray(8)
+                file.inputStream().use { ins ->
+                    if (ins.read(hdr) < 8) return false
+                }
+                val bb = ByteBuffer.wrap(hdr).order(ByteOrder.BIG_ENDIAN)
+                val magic = bb.getInt(0)
+                val version = bb.getInt(4)
+                magic == 0x514649FB && (version == 2 || version == 3)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun formatCompactBytes(bytes: Long): String {
+            return when {
+                bytes >= 1024L * 1024L * 1024L -> String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+                bytes >= 1024L * 1024L -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+                bytes >= 1024L -> String.format("%.1f KB", bytes / 1024.0)
+                else -> "$bytes B"
+            }
+        }
+    }
+
     fun createVirtualDisk(
         rawName: String,
         format: String, // "qcow2", "raw", "vmdk", "vhdx", "vhd", "vdi"

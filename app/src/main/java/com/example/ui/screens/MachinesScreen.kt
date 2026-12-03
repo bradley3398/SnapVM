@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -161,6 +162,10 @@ fun MachinesScreen(
     onCreateVmFromAsset: (VmAssetId, Boolean) -> Unit = { _, _ -> },
     openCreateVmRequested: Boolean = false,
     onConsumeOpenCreateVmRequest: () -> Unit = {},
+    vmRuntimeErrors: Map<Int, List<com.example.engine.ConsoleLogLine>> = emptyMap(),
+    onClearVmRuntimeErrors: (Int) -> Unit = {},
+    onCopyCrashReport: () -> Unit = {},
+    onOpenDisplayTab: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showCreateSheet by remember { mutableStateOf(false) }
@@ -174,6 +179,7 @@ fun MachinesScreen(
     var showVmCatalogSheet by remember { mutableStateOf(false) }
     var vmCategoryFilter by remember { mutableStateOf("ALL") }
     var editingVmId by remember { mutableStateOf<Int?>(null) }
+    var viewingErrorsVmId by remember { mutableStateOf<Int?>(null) }
     val editingVm = remember(editingVmId, virtualMachines) {
         editingVmId?.let { id -> virtualMachines.firstOrNull { it.id == id } }
     }
@@ -442,10 +448,12 @@ fun MachinesScreen(
                 val isThisActive = activeVmId == vm.id
                 val vmState = if (isThisActive) processState else QemuProcessState.STOPPED
 
+                val vmErrCount = vmRuntimeErrors[vm.id]?.size ?: 0
                 VmConfigCard(
                     vm = vm,
                     vmState = vmState,
                     activePid = if (isThisActive) activePid else null,
+                    errorCount = vmErrCount,
                     cliPreview = onBuildCliPreview(vm),
                     onLaunch = { onLaunchVm(vm) },
                     onPause = onPauseVm,
@@ -455,6 +463,7 @@ fun MachinesScreen(
                     onClone = { onCloneVm(vm) },
                     onNativeSpeedBoost = { onNativeSpeedBoost(vm) },
                     onEnableAero3d = { onEnableAero3d(vm) },
+                    onOpenErrorsWindow = { viewingErrorsVmId = vm.id },
                     onMountIso = { onMountIsoForVm(vm) },
                     onMountDriversIso = { onMountDriversIsoForVm(vm) },
                     onMountVirtioDrivers = { onMountVirtioDriversForVm(vm) },
@@ -516,6 +525,21 @@ fun MachinesScreen(
                 onUpdateVm(updated)
                 editingVmId = null
             }
+        )
+    }
+
+    val errorTargetVm = viewingErrorsVmId?.let { id -> virtualMachines.firstOrNull { it.id == id } }
+    if (errorTargetVm != null) {
+        val isErrVmRunning = activeVmId == errorTargetVm.id &&
+            (processState == QemuProcessState.RUNNING || processState == QemuProcessState.STARTING)
+        com.example.ui.components.VmErrorsModalDialog(
+            vmName = errorTargetVm.name,
+            isRunning = isErrVmRunning,
+            errors = vmRuntimeErrors[errorTargetVm.id].orEmpty(),
+            onClearErrors = { onClearVmRuntimeErrors(errorTargetVm.id) },
+            onCopyReport = onCopyCrashReport,
+            onOpenLiveDisplay = onOpenDisplayTab,
+            onDismiss = { viewingErrorsVmId = null }
         )
     }
 
@@ -813,6 +837,7 @@ private fun VmConfigCard(
     vm: VirtualMachineEntity,
     vmState: QemuProcessState,
     activePid: Int?,
+    errorCount: Int = 0,
     cliPreview: String,
     onLaunch: () -> Unit,
     onPause: () -> Unit,
@@ -822,6 +847,7 @@ private fun VmConfigCard(
     onClone: () -> Unit,
     onNativeSpeedBoost: () -> Unit,
     onEnableAero3d: () -> Unit = {},
+    onOpenErrorsWindow: () -> Unit = {},
     onMountIso: () -> Unit,
     onMountDriversIso: () -> Unit = onMountIso,
     onMountVirtioDrivers: () -> Unit = {},
@@ -1266,6 +1292,29 @@ private fun VmConfigCard(
                     Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(if (showCli) "Hide CLI" else "QEMU CLI", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                }
+
+                OutlinedButton(
+                    onClick = onOpenErrorsWindow,
+                    shape = RoundedCornerShape(10.dp),
+                    border = if (errorCount > 0) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error) else null,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.testTag("vm_errors_button_${vm.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = "VM Runtime Errors",
+                        tint = if (errorCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (errorCount > 0) "Errors ($errorCount)" else "Errors",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (errorCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
 
                 if (vmState == QemuProcessState.RUNNING) {

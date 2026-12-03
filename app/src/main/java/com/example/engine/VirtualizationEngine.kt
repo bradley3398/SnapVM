@@ -98,6 +98,7 @@ object NativeProcessEnvironment {
         filesDir.mkdirs()
         return mutableMapOf(
             "LD_LIBRARY_PATH" to nativeLibraryDir,
+            "VIRGL_RENDER_SERVER_PATH" to File(nativeLibraryDir, "libvirgl_render_server.so").absolutePath,
             "TMPDIR" to cacheDir.absolutePath,
             "HOME" to filesDir.absolutePath,
             "PATH" to "$nativeLibraryDir:/apex/com.android.virt/bin:/system/bin:/vendor/bin",
@@ -111,6 +112,10 @@ object NativeProcessEnvironment {
         nativeLibraryDir: String
     ) {
         val gpuMode = vm.gpuAccelMode
+        val renderServerPath = File(nativeLibraryDir, "libvirgl_render_server.so").absolutePath
+        env["LD_LIBRARY_PATH"] = nativeLibraryDir
+        env["VIRGL_RENDER_SERVER_PATH"] = renderServerPath
+
         if (gpuMode == "ZINK_TURNIP" || vm.turnipZinkEnabled) {
             env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
             env["GALLIUM_DRIVER"] = "zink"
@@ -133,10 +138,13 @@ object NativeProcessEnvironment {
                 }
             }
         }
-        if (gpuMode == "VIRGL_OPENGL_ES" || gpuMode == "VULKAN_VENUS" || gpuMode == "ZINK_TURNIP" || vm.virglOpenGlEs) {
+        if (gpuMode == "VIRGL_OPENGL_ES" || gpuMode == "VULKAN_VENUS" || gpuMode == "ZINK_TURNIP" ||
+            vm.virglOpenGlEs || vm.vgaCard == "virtio-gpu-gl-pci" || vm.vgaCard == "virtio-vga-gl"
+        ) {
             env["MESA_GL_VERSION_OVERRIDE"] = "4.5"
             env["MESA_GLES_VERSION_OVERRIDE"] = "3.2"
             env["LIBGL_ALWAYS_SOFTWARE"] = "0"
+            env["VIRGL_DEBUG"] = "verbose"
         }
     }
 }

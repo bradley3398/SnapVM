@@ -85,6 +85,7 @@ fun DisksAndSnapshotsScreen(
     onResizeLocalDisk: (String, Int) -> Unit,
     onConvertLocalDisk: (String, String) -> Unit,
     onCheckLocalDisk: (String) -> Unit,
+    onCompactLocalDisk: (String) -> Unit = {},
     onInspectSafDiskClick: () -> Unit,
     onHotSwapIsoClick: () -> Unit,
     onCreateSnapshot: (vmId: Int, tag: String, description: String) -> Unit,
@@ -417,6 +418,7 @@ fun DisksAndSnapshotsScreen(
                         onConvertLocalDisk(info.uriOrPath, targetFmt)
                     },
                     onCheckIntegrity = { onCheckLocalDisk(info.uriOrPath) },
+                    onCompactQcow2 = { onCompactLocalDisk(info.uriOrPath) },
                     onDelete = { onDeleteLocalDisk(info.uriOrPath) }
                 )
             }
@@ -428,6 +430,7 @@ fun DisksAndSnapshotsScreen(
                     onResizePlus8Gb = {},
                     onConvertFormat = {},
                     onCheckIntegrity = {},
+                    onCompactQcow2 = {},
                     onDelete = {}
                 )
             }
@@ -596,6 +599,7 @@ private fun DiskInfoRowCard(
     onResizePlus8Gb: () -> Unit,
     onConvertFormat: () -> Unit,
     onCheckIntegrity: () -> Unit,
+    onCompactQcow2: () -> Unit,
     onDelete: () -> Unit
 ) {
     Column(
@@ -690,6 +694,17 @@ private fun DiskInfoRowCard(
                     modifier = Modifier.testTag("check_disk_${info.displayName}")
                 ) {
                     Text("qemu-img check", style = MaterialTheme.typography.labelSmall)
+                }
+                if (info.detectedFormat.equals("QCOW2", ignoreCase = true) ||
+                    info.displayName.endsWith(".qcow2", ignoreCase = true)
+                ) {
+                    OutlinedButton(
+                        onClick = onCompactQcow2,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.testTag("compact_disk_${info.displayName}")
+                    ) {
+                        Text("Compact QCOW2", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                    }
                 }
             }
         }
