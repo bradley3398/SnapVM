@@ -25,13 +25,24 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Android SDK & Platform 36
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK Platform 36 & Build-Tools
+      - name: Configure Pre-Installed Android SDK & Install Platform 36.1
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" || sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+
+          SDKMANAGER_BIN="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER_BIN" ]; then
+            SDKMANAGER_BIN="$(which sdkmanager || true)"
+          fi
+          echo "Using sdkmanager: $SDKMANAGER_BIN"
+
+          if [ -n "$SDKMANAGER_BIN" ]; then
+            yes | "$SDKMANAGER_BIN" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER_BIN" "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
+            "$SDKMANAGER_BIN" "platforms;android-36.1" || true
+          fi
+          ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
 
       - name: Generate Debug Keystore from debug.keystore.base64
         run: |
