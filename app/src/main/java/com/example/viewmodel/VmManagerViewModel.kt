@@ -34,6 +34,7 @@ import com.example.engine.QemuProcessState
 import com.example.engine.QmpClient
 import com.example.engine.CvbiImportProgress
 import com.example.engine.SafStorageHelper
+import com.example.engine.SnapVmPackageManager
 import com.example.engine.SnapVmRuntimeHost
 import com.example.engine.SystemToolsRunner
 import com.example.engine.VectrasCvbiImporter
@@ -78,6 +79,55 @@ enum class ResolutionScalingMode(val label: String) {
 enum class CursorInputMode(val label: String) {
     DIRECT_TOUCH("Direct Touch"),
     TRACKPAD_RELATIVE("Trackpad Mode")
+}
+
+enum class VmPerformanceTier(
+    val id: String,
+    val label: String,
+    val cores: Int,
+    val tbSizeMb: Int,
+    val targetFps: Int,
+    val rgb565Turbo: Boolean,
+    val pauthImpdef: Boolean
+) {
+    ECO("ECO", "Eco", 2, 128, 30, false, false),
+    BALANCED("BALANCED", "Balanced", 4, 256, 60, false, false),
+    MAX_TURBO("MAX_TURBO", "Max Turbo", 6, 512, 120, true, true);
+
+    companion object {
+        fun fromVm(vm: VirtualMachineEntity): VmPerformanceTier {
+            return when (vm.performancePreset.uppercase()) {
+                "ECO" -> ECO
+                "BALANCED" -> BALANCED
+                "MAX_TURBO", "TURBO_MAX" -> MAX_TURBO
+                else -> when {
+                    vm.cpuCores <= 2 && vm.tcgTbSizeMb <= 128 -> ECO
+                    vm.cpuCores >= 6 && vm.tcgTbSizeMb >= 512 -> MAX_TURBO
+                    else -> BALANCED
+                }
+            }
+        }
+
+        fun applyToVm(vm: VirtualMachineEntity, tier: VmPerformanceTier): VirtualMachineEntity {
+            val isArm64 = vm.architecture.equals(QemuCommandBuilder.ARCH_AARCH64, ignoreCase = true)
+            val cleanedTokens = vm.cpuExtraFlags
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("pauth", ignoreCase = true) }
+                .toMutableList()
+            if (isArm64 && tier.pauthImpdef) {
+                cleanedTokens.add("pauth-impdef=on")
+            }
+            return vm.copy(
+                cpuCores = tier.cores,
+                tcgTbSizeMb = tier.tbSizeMb,
+                performancePreset = tier.id,
+                nativeSpeedMode = (tier == MAX_TURBO),
+                pinPerformanceCores = (tier != ECO),
+                cpuExtraFlags = cleanedTokens.joinToString(",")
+            )
+        }
+    }
 }
 
 data class PickedSafFile(
@@ -125,6 +175,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val vmPackagedDriverIsos: StateFlow<Map<Int, VmPackagedDriverIsoInfo>> = driverManager.packagedIsos
     val vmIsPackagingDriverIso: StateFlow<Map<Int, Boolean>> = driverManager.isPackagingForVm
 
+    val displayVncClient: VncClient get() = vncClient
     val vncConnectionState: StateFlow<VncConnectionState> = vncClient.connectionState
     val vncFramebuffer: StateFlow<ImageBitmap?> = vncClient.framebuffer
     val vncCurrentFps: StateFlow<Int> = vncClient.currentFps
@@ -133,6 +184,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val vncActiveButtonMask: StateFlow<Int> = vncClient.activeButtonMask
     val audioStreaming: StateFlow<Boolean> = processManager.audioStreaming
     val audioMuted: StateFlow<Boolean> = processManager.audioMuted
+
+    private val _useNativeSurfaceRenderer = MutableStateFlow(
+        prefs.getBoolean("use_native_surface_renderer", true)
+    )
+    val useNativeSurfaceRenderer: StateFlow<Boolean> = _useNativeSurfaceRenderer.asStateFlow()
 
     private val _osTheme = MutableStateFlow(
         OsVisualTheme.fromId(prefs.getString("selected_os_theme", OsVisualTheme.SNAPVM_CYBER.id))
@@ -249,13 +305,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             _createdLocalDisks.value = diskCreator.listCreatedDisks()
             _qemuFileInventory.value = QemuFirmwareManager.listAllExtractedQemuFiles(application)
             _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(application)
-            // Ensure existing VMs with a sound card use the live Android stereo AudioTrack bridge
+            // Preserve user-selected live audio backends (android_live, spice, pa, wav, none)
             repository.allVirtualMachines.collect { list ->
                 for (existing in list) {
                     if (existing.audioDevice != "none" &&
-                        !existing.audioBackend.equals("android_live", ignoreCase = true) &&
-                        !existing.audioBackend.equals("wav", ignoreCase = true) &&
-                        !existing.audioBackend.equals("none", ignoreCase = true)
+                        existing.audioBackend.lowercase() !in setOf("android_live", "wav", "spice", "pa", "none")
                     ) {
                         repository.updateVm(existing.copy(audioBackend = "android_live"))
                     }
@@ -386,6 +440,87 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             CursorInputMode.TRACKPAD_RELATIVE
         } else {
             CursorInputMode.DIRECT_TOUCH
+        }
+    }
+
+    fun toggleNativeSurfaceRenderer() {
+        val next = !_useNativeSurfaceRenderer.value
+        _useNativeSurfaceRenderer.value = next
+        prefs.edit().putBoolean("use_native_surface_renderer", next).apply()
+        _statusBanner.value = if (next) {
+            "Switched to Hardware NativeDisplaySurfaceView (zero-recomposition 60/120Hz)"
+        } else {
+            "Switched to Compose Canvas Fallback Renderer"
+        }
+    }
+
+    fun openExternalDisplayClient(context: Context, mode: String, displayPort: Int) {
+        val uriString = when (mode.uppercase()) {
+            QemuCommandBuilder.DISPLAY_SPICE -> "spice://127.0.0.1:${QemuCommandBuilder.spicePortForDisplayPort(displayPort)}"
+            QemuCommandBuilder.DISPLAY_RDP -> "rdp://127.0.0.1:${QemuCommandBuilder.rdpHostPortForDisplayPort(displayPort)}"
+            else -> "vnc://127.0.0.1:$displayPort"
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            val hint = when (mode.uppercase()) {
+                QemuCommandBuilder.DISPLAY_SPICE -> "Install aSPICE and connect to $uriString"
+                QemuCommandBuilder.DISPLAY_RDP -> "Install Windows App / aFreeRDP and connect to $uriString"
+                else -> "Install bVNC / RealVNC and connect to $uriString"
+            }
+            _statusBanner.value = "No external app handled $uriString — $hint"
+        }
+    }
+
+    fun applyVmPerformanceTier(vm: VirtualMachineEntity, tier: VmPerformanceTier) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = VmPerformanceTier.applyToVm(vm, tier)
+            repository.updateVm(updated)
+            vncClient.setTargetFps(tier.targetFps)
+            vncClient.setTurboVideoMode(tier.rgb565Turbo)
+            prefs.edit()
+                .putInt("default_target_fps", tier.targetFps)
+                .putBoolean("default_turbo_video", tier.rgb565Turbo)
+                .apply()
+            _statusBanner.value = "Applied ${tier.label} to '${vm.name}': ${tier.cores} vCPUs, TB=${tier.tbSizeMb}M, ${tier.targetFps} FPS" +
+                if (tier.rgb565Turbo) " + RGB565 Turbo" else ""
+        }
+    }
+
+    fun exportVmConfigPackage(vm: VirtualMachineEntity) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = SnapVmPackageManager.exportVmPackage(app, vm)
+            if (result.success) {
+                val nvramNote = if (result.includedNvram) " + vars.fd NVRAM" else ""
+                _statusBanner.value = "Exported '${result.fileName}'$nvramNote -> ${result.displayPath}"
+            } else {
+                _statusBanner.value = result.error ?: "Failed to export .snapvm package"
+            }
+        }
+    }
+
+    fun importSnapVmPackage(uri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val parsed = SnapVmPackageManager.importVmPackageFromUri(app, uri)
+            if (!parsed.success || parsed.vm == null) {
+                _statusBanner.value = parsed.error ?: "Invalid .snapvm archive"
+                return@launch
+            }
+            val importedVm = parsed.vm
+            val newId = repository.insertVm(importedVm).toInt()
+            val restoredNvram = SnapVmPackageManager.restoreNvramFileForVm(
+                context = app,
+                newVmId = newId,
+                architecture = importedVm.architecture,
+                tempNvramFile = parsed.restoredNvramTempFile
+            )
+            val nvramSuffix = if (restoredNvram != null) " + restored vars.fd NVRAM" else ""
+            _statusBanner.value = "Imported SnapVM '${importedVm.name}' (${importedVm.architecture})$nvramSuffix"
         }
     }
 
@@ -735,6 +870,26 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun repairLocalQcow2Disk(path: String) {
+        val state = processManager.processState.value
+        val activeId = processManager.activeVmId.value
+        if (activeId != null && (state == QemuProcessState.RUNNING || state == QemuProcessState.PAUSED || state == QemuProcessState.STARTING)) {
+            val activeVm = virtualMachines.value.firstOrNull { it.id == activeId }
+            val activePath = activeVm?.primaryImageUri.orEmpty()
+            if (activePath == path || (activePath.isNotBlank() && java.io.File(activePath).name == java.io.File(path).name)) {
+                _statusBanner.value = "Stop '${activeVm?.name ?: "the running VM"}' before repairing its active QCOW2 disk"
+                return
+            }
+        }
+        _statusBanner.value = "Repairing QCOW2 refcounts via qemu-img check -r all..."
+        viewModelScope.launch(Dispatchers.IO) {
+            val (ok, msg) = diskCreator.repairQcow2Disk(path)
+            _createdLocalDisks.value = diskCreator.listCreatedDisks()
+            processManager.appendLog(if (ok) "SYSTEM" else "STDERR", msg)
+            _statusBanner.value = msg
+        }
+    }
+
     fun getAutoLinkedBiosForConfig(arch: String, bootloaderMode: String): PickedSafFile? {
         return when {
             bootloaderMode == "SEABIOS_LEGACY" -> getVerifiedAssetAsPickedFile(VmAssetId.SEABIOS_FIRMWARE)
@@ -985,14 +1140,16 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun launchVm(vm: VirtualMachineEntity) {
+        val tier = VmPerformanceTier.fromVm(vm)
+        vncClient.setTargetFps(tier.targetFps)
+        vncClient.setTurboVideoMode(tier.rgb565Turbo)
         processManager.launchVm(vm)
         _selectedTab.value = AppTab.DISPLAY_CONSOLE
         _isImmersiveFullscreen.value = _autoFullscreenOnLaunch.value
         viewModelScope.launch(Dispatchers.IO) {
             delay(300L)
             val state = processManager.processState.value
-            if (vm.displayBackend != QemuCommandBuilder.DISPLAY_SPICE &&
-                state != QemuProcessState.ERROR &&
+            if (state != QemuProcessState.ERROR &&
                 state != QemuProcessState.STOPPED
             ) {
                 vncClient.connect("127.0.0.1", vm.displayPort, retryDurationMs = 12000L)
@@ -1805,7 +1962,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             kernelPath = vm.kernelName,
             initrdPath = vm.initrdName,
             dtbPath = vm.dtbName,
-            guestAgentSocketPath = if (vm.guestAgentEnabled) qgaSock else null
+            guestAgentSocketPath = if (vm.guestAgentEnabled) qgaSock else null,
+            qemuCapabilities = status.capabilities
         )
         return plan.commandArgs.joinToString(" ")
     }
@@ -1818,8 +1976,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         val state = processManager.processState.value
         val vm = virtualMachines.value.firstOrNull { it.id == processManager.activeVmId.value }
         if ((state == QemuProcessState.RUNNING || state == QemuProcessState.STARTING) &&
-            vm != null &&
-            vm.displayBackend != QemuCommandBuilder.DISPLAY_SPICE
+            vm != null
         ) {
             val vncState = vncClient.connectionState.value
             if (vncState is VncConnectionState.Disconnected || vncState is VncConnectionState.Error) {

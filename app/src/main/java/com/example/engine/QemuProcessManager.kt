@@ -123,6 +123,8 @@ class QemuProcessManager(
     private val openStorageTargets = mutableListOf<ResolvedStorageTarget>()
     @Volatile
     private var processLaunchedAtMs: Long = 0L
+    @Volatile
+    private var cachedCapabilities: QemuCapabilities? = null
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -182,6 +184,12 @@ class QemuProcessManager(
         val i386Valid = QemuVirtualizationEngine.isValidElfBinary(i386File)
         val qemuImgValid = QemuVirtualizationEngine.isValidElfBinary(qemuImgFile)
 
+        val capabilities = probeAndCacheQemuCapabilities(
+            nativeDir = nativeDir,
+            aarch64File = aarch64File.takeIf { aarch64Valid },
+            x8664File = x8664File.takeIf { x8664Valid }
+        )
+
         val status = QemuPreFlightStatus(
             nativeLibraryDir = nativeDir,
             aarch64BinaryPath = aarch64File.absolutePath,
@@ -205,10 +213,65 @@ class QemuProcessManager(
             engineReports = reports,
             bundledRomCount = extractedRoms.size,
             qemuShareDir = qemuShareDir.absolutePath,
-            virglServerExists = virglValid
+            virglServerExists = virglValid,
+            capabilities = capabilities
         )
         _preFlightStatus.value = status
         return status
+    }
+
+    private fun probeAndCacheQemuCapabilities(
+        nativeDir: String,
+        aarch64File: File?,
+        x8664File: File?
+    ): QemuCapabilities {
+        cachedCapabilities?.let { return it }
+        val targetBin = aarch64File ?: x8664File ?: return QemuCapabilities()
+        if (!targetBin.canExecute()) {
+            try {
+                targetBin.setExecutable(true)
+            } catch (_: Exception) {
+            }
+        }
+        val displays = runQemuHelpProbe(targetBin, nativeDir, "-display")
+        val audios = runQemuHelpProbe(targetBin, nativeDir, "-audiodev")
+        val caps = QemuCapabilities(
+            supportedDisplayBackends = displays,
+            supportedAudioBackends = audios,
+            probedBinaryName = targetBin.name,
+            probeSucceeded = displays.isNotEmpty() || audios.isNotEmpty()
+        )
+        if (caps.probeSucceeded) {
+            cachedCapabilities = caps
+        }
+        return caps
+    }
+
+    private fun runQemuHelpProbe(binary: File, nativeDir: String, flag: String): Set<String> {
+        return try {
+            val pb = ProcessBuilder(binary.absolutePath, flag, "help")
+            pb.directory(context.filesDir)
+            pb.redirectErrorStream(true)
+            val env = pb.environment()
+            env.putAll(
+                NativeProcessEnvironment.buildBaseEnvironment(
+                    nativeLibraryDir = nativeDir,
+                    cacheDir = context.cacheDir,
+                    filesDir = context.filesDir
+                )
+            )
+            val proc = pb.start()
+            val finished = proc.waitFor(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            val output = if (finished) {
+                proc.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                proc.destroyForcibly()
+                ""
+            }
+            QemuCommandBuilder.parseQemuHelpListOutput(output)
+        } catch (_: Exception) {
+            emptySet()
+        }
     }
 
     private fun logPreFlightSummary(status: QemuPreFlightStatus) {
@@ -220,6 +283,14 @@ class QemuProcessManager(
             "PREFLIGHT",
             "QEMU aarch64: ${if (status.aarch64BinaryExists) "FOUND" else "MISSING"} | x86_64: ${if (status.x8664BinaryExists) "FOUND" else "MISSING"} | i386: ${if (status.i386BinaryExists) "FOUND" else "MISSING"} | qemu-img: ${if (status.qemuImgBinaryExists) "FOUND" else "BUILT-IN"}"
         )
+        val caps = status.capabilities
+        if (caps.probeSucceeded) {
+            val buildKind = if (caps.isFullNonHeadlessBuild) "FULL X11/SDL2" else "HEADLESS"
+            appendLog(
+                "PREFLIGHT",
+                "QEMU Capabilities [$buildKind via ${caps.probedBinaryName}]: displays=[${caps.supportedDisplayBackends.sorted().joinToString(",")}] | audiodevs=[${caps.supportedAudioBackends.sorted().joinToString(",")}]"
+            )
+        }
         appendLog(
             "PREFLIGHT",
             "Hardware Accel: ${status.recommendedAccel} | AVF: ${status.avfStatusSummary}"
@@ -233,6 +304,13 @@ class QemuProcessManager(
     }
 
     fun launchVm(vm: VirtualMachineEntity) {
+        launchVmInternal(vm, disableGlAndSdlFallback = false)
+    }
+
+    private fun launchVmInternal(
+        vm: VirtualMachineEntity,
+        disableGlAndSdlFallback: Boolean
+    ) {
         scope.launch(Dispatchers.IO) {
             if (currentProcess != null) {
                 forceKillProcessInternal()
@@ -333,13 +411,46 @@ class QemuProcessManager(
             val audioWavFile = File(audioDir, "vm_${vm.id}_live.wav")
             if (audioWavFile.exists()) audioWavFile.delete()
             val hasSoundCard = vm.audioDevice.isNotBlank() && !vm.audioDevice.equals("none", ignoreCase = true)
-            val wantsLiveAudio = hasSoundCard && !vm.audioBackend.equals("none", ignoreCase = true)
-            val effectiveVm = if (wantsLiveAudio && !vm.audioBackend.equals("android_live", ignoreCase = true) && !vm.audioBackend.equals("wav", ignoreCase = true)) {
-                vm.copy(audioBackend = "android_live")
-            } else {
-                vm
+            val rawAudioBackend = vm.audioBackend.trim().lowercase()
+            val isSpiceDisplay = vm.displayBackend.equals(QemuCommandBuilder.DISPLAY_SPICE, ignoreCase = true)
+            val usesSpiceAudio = hasSoundCard && rawAudioBackend == "spice" && isSpiceDisplay
+            val usesPulseAudio = hasSoundCard && rawAudioBackend == "pa"
+            val wantsLiveWavAudio = hasSoundCard && !rawAudioBackend.equals("none", ignoreCase = true) && !usesSpiceAudio && !usesPulseAudio
+            val baseEffectiveVm = when {
+                !hasSoundCard || rawAudioBackend == "none" -> vm
+                usesSpiceAudio -> vm.copy(audioBackend = "spice")
+                usesPulseAudio -> vm.copy(audioBackend = "pa")
+                else -> vm.copy(audioBackend = "android_live")
             }
-            val audioStreamWavPath = if (wantsLiveAudio) audioWavFile.absolutePath else null
+            val effectiveCapabilities = if (disableGlAndSdlFallback) {
+                preFlight.capabilities.copy(
+                    supportedDisplayBackends = preFlight.capabilities.supportedDisplayBackends - setOf("sdl", "egl-headless")
+                )
+            } else {
+                preFlight.capabilities
+            }
+            val effectiveVm = if (disableGlAndSdlFallback) {
+                val safeDisplay = if (baseEffectiveVm.displayBackend.equals(QemuCommandBuilder.DISPLAY_SDL_NATIVE, ignoreCase = true)) {
+                    QemuCommandBuilder.DISPLAY_SDL2
+                } else {
+                    baseEffectiveVm.displayBackend
+                }
+                val safeVga = when (baseEffectiveVm.vgaCard) {
+                    "virtio-vga-gl" -> "virtio-vga"
+                    "virtio-gpu-gl-pci" -> "virtio-gpu-pci"
+                    else -> baseEffectiveVm.vgaCard
+                }
+                baseEffectiveVm.copy(
+                    displayBackend = safeDisplay,
+                    vgaCard = safeVga,
+                    virglOpenGlEs = false,
+                    enable3dAcceleration = false,
+                    gpuAccelMode = "VIRTIO_2D"
+                )
+            } else {
+                baseEffectiveVm
+            }
+            val audioStreamWavPath = if (wantsLiveWavAudio) audioWavFile.absolutePath else null
 
             var plan = engine.prepareLaunchPlan(
                 context = context,
@@ -355,7 +466,8 @@ class QemuProcessManager(
                 initrdPath = initrdTarget?.pathForQemu,
                 dtbPath = dtbTarget?.pathForQemu,
                 guestAgentSocketPath = qgaPath,
-                audioStreamWavPath = audioStreamWavPath
+                audioStreamWavPath = audioStreamWavPath,
+                qemuCapabilities = effectiveCapabilities
             )
 
             // If a secondary engine (e.g. SELinux-restricted /apex/com.android.virt/bin/crosvm or unbundled TinyEMU/Bochs)
@@ -382,7 +494,8 @@ class QemuProcessManager(
                     initrdPath = initrdTarget?.pathForQemu,
                     dtbPath = dtbTarget?.pathForQemu,
                     guestAgentSocketPath = if (vm.guestAgentEnabled) qgaSocketFile.absolutePath else null,
-                    audioStreamWavPath = audioStreamWavPath
+                    audioStreamWavPath = audioStreamWavPath,
+                    qemuCapabilities = effectiveCapabilities
                 )
             }
 
@@ -414,6 +527,47 @@ class QemuProcessManager(
             }
 
             try {
+                // Auto-repair dirty QCOW2 v3 refcounts before QEMU opens the disk so unclean prior stops
+                // don't spam hundreds of `ERROR cluster ... refcount=0 reference=1` lines at boot.
+                if (engine.engineId == VirtualizationEngineType.QEMU &&
+                    !primaryTarget.pathForQemu.startsWith("/proc/")
+                ) {
+                    val primaryFile = File(primaryTarget.pathForQemu)
+                    if (QemuDiskCreator.isQcow2DirtyFlagSet(primaryFile)) {
+                        val qemuImgBin = File(preFlight.nativeLibraryDir, "libqemu-img.so")
+                        if (qemuImgBin.exists()) {
+                            if (!qemuImgBin.canExecute()) qemuImgBin.setExecutable(true)
+                            appendLog("SYSTEM", "[DISK] Detected dirty QCOW2 refcounts on ${primaryFile.name} — auto-repairing via qemu-img check -r all...")
+                            try {
+                                val repairPb = ProcessBuilder(
+                                    qemuImgBin.absolutePath,
+                                    "check",
+                                    "-r",
+                                    "all",
+                                    primaryFile.absolutePath
+                                )
+                                repairPb.directory(primaryFile.parentFile ?: context.filesDir)
+                                val rEnv = repairPb.environment()
+                                rEnv["LD_LIBRARY_PATH"] = preFlight.nativeLibraryDir
+                                rEnv["TMPDIR"] = context.cacheDir.absolutePath
+                                rEnv["HOME"] = context.filesDir.absolutePath
+                                repairPb.redirectErrorStream(true)
+                                val rProc = repairPb.start()
+                                val repairOut = rProc.inputStream.bufferedReader().readText()
+                                val rExit = rProc.waitFor()
+                                val summary = repairOut.lines()
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() && !it.startsWith("ERROR cluster") && !it.startsWith("Repairing cluster") }
+                                    .takeLast(2)
+                                    .joinToString(" | ")
+                                appendLog("SYSTEM", "[DISK] Pre-boot QCOW2 repair finished (exit=$rExit): ${summary.ifBlank { "clean" }}")
+                            } catch (e: Exception) {
+                                appendLog("SYSTEM", "[DISK] Pre-boot QCOW2 check skipped: ${e.message}")
+                            }
+                        }
+                    }
+                }
+
                 // Sync live Android Wi-Fi / 5G DNS servers into <filesDir>/resolv.conf for libslirp.so
                 val dnsSync = hostDnsSync.syncNow()
                 appendLog(
@@ -477,7 +631,7 @@ class QemuProcessManager(
                 currentProcess = process
                 processLaunchedAtMs = System.currentTimeMillis()
 
-                if (wantsLiveAudio) {
+                if (wantsLiveWavAudio) {
                     audioBridge.startStreaming(audioWavFile) { msg ->
                         appendLog("SYSTEM", msg)
                     }
@@ -582,13 +736,37 @@ class QemuProcessManager(
 
                 // Stream stderr and surface any EGL / VirGL / Vulkan 3D init diagnostics directly in Full Log
                 val stderrJob = launch(Dispatchers.IO) {
+                    var suppressedRefcountLines = 0
+                    var loggedRefcountNotice = false
                     try {
                         BufferedReader(InputStreamReader(process.errorStream)).use { reader ->
                             var line: String?
                             while (reader.readLine().also { line = it } != null) {
                                 line?.let { text ->
-                                    stderrBuffer.add(text)
                                     val low = text.lowercase()
+                                    val isBenignRefcountRepair =
+                                        text.startsWith("ERROR cluster ") && text.contains("refcount=") ||
+                                            text.startsWith("Repairing cluster ") ||
+                                            text.startsWith("Rebuilding refcount structure")
+                                    if (isBenignRefcountRepair) {
+                                        suppressedRefcountLines++
+                                        if (!loggedRefcountNotice) {
+                                            loggedRefcountNotice = true
+                                            appendLog(
+                                                "SYSTEM",
+                                                "[DISK] QEMU auto-rebuilding dirty QCOW2 refcount table (use Disks -> Repair QCOW2 or Graceful Stop to keep disks clean)..."
+                                            )
+                                        }
+                                        return@let
+                                    }
+                                    if (suppressedRefcountLines > 0) {
+                                        appendLog(
+                                            "SYSTEM",
+                                            "[DISK] QEMU finished automatic QCOW2 refcount rebuild ($suppressedRefcountLines cluster entries repaired)."
+                                        )
+                                        suppressedRefcountLines = 0
+                                    }
+                                    stderrBuffer.add(text)
                                     val isGlOrEglLine = low.contains("egl") ||
                                         low.contains("virgl") ||
                                         low.contains("venus") ||
@@ -609,6 +787,7 @@ class QemuProcessManager(
                                             low.contains("invalid") ||
                                             low.contains("unable")
                                         )
+                                    val isBenignTcgWarning = low.contains("warning: tcg doesn't support requested feature")
                                     when {
                                         isGlError -> {
                                             appendLog("EGL_ERR", text)
@@ -617,11 +796,20 @@ class QemuProcessManager(
                                         isGlOrEglLine -> {
                                             appendLog("VIRGL", text)
                                         }
+                                        isBenignTcgWarning -> {
+                                            appendLog("SYSTEM", "[TCG] $text")
+                                        }
                                         else -> {
                                             appendLog("STDERR", text)
                                         }
                                     }
                                 }
+                            }
+                            if (suppressedRefcountLines > 0) {
+                                appendLog(
+                                    "SYSTEM",
+                                    "[DISK] QEMU finished automatic QCOW2 refcount rebuild ($suppressedRefcountLines cluster entries repaired)."
+                                )
                             }
                         }
                     } catch (_: Exception) {
@@ -646,6 +834,33 @@ class QemuProcessManager(
                             .filter { it.isNotBlank() }
                             .takeLast(3)
                             .joinToString(" | ")
+                        val elapsedMs = System.currentTimeMillis() - processLaunchedAtMs
+                        val launchedWithSdlOrEgl = plan.commandArgs.any {
+                            it.startsWith("sdl") || it.startsWith("egl-headless")
+                        }
+                        val lowTail = stderrTail.lowercase()
+                        val isDisplayInitFailure = launchedWithSdlOrEgl && elapsedMs < 8_000L && (
+                            lowTail.contains("sdl") ||
+                                lowTail.contains("egl") ||
+                                lowTail.contains("display") ||
+                                lowTail.contains("opengl") ||
+                                lowTail.contains("virgl") ||
+                                lowTail.contains("x11") ||
+                                lowTail.contains("dri") ||
+                                lowTail.contains("video device") ||
+                                lowTail.isBlank()
+                            )
+                        if (!disableGlAndSdlFallback && isDisplayInitFailure && engine.engineId == VirtualizationEngineType.QEMU) {
+                            val reason = stderrTail.ifBlank { "SDL/EGL display initialization failed (exit=$exitCode)" }
+                            appendLog(
+                                "EGL_ERR",
+                                "Display fallback triggered: $reason -> switching automatically to Triple-Buffered NativeDisplaySurfaceView (VNC/SPICE)..."
+                            )
+                            _lastError.value = "SDL/EGL fallback ($reason) — running in Native SurfaceView mode"
+                            cleanupAfterExit()
+                            launchVmInternal(vm, disableGlAndSdlFallback = true)
+                            return@launch
+                        }
                         val missingHint = if (preFlight.missingTermuxSharedLibs.isNotEmpty() && stderrTail.contains("library", ignoreCase = true)) {
                             " (Missing Termux libs: ${preFlight.missingTermuxSharedLibs.take(4).joinToString(", ")})"
                         } else {

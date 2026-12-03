@@ -80,7 +80,8 @@ interface VirtualizationEngine {
         initrdPath: String? = null,
         dtbPath: String? = null,
         guestAgentSocketPath: String? = null,
-        audioStreamWavPath: String? = null
+        audioStreamWavPath: String? = null,
+        qemuCapabilities: QemuCapabilities = QemuCapabilities()
     ): EngineLaunchPlan
 }
 
@@ -275,7 +276,8 @@ class QemuVirtualizationEngine : VirtualizationEngine {
         initrdPath: String?,
         dtbPath: String?,
         guestAgentSocketPath: String?,
-        audioStreamWavPath: String?
+        audioStreamWavPath: String?,
+        qemuCapabilities: QemuCapabilities
     ): EngineLaunchPlan {
         val qemuShareDir = QemuFirmwareManager.ensureFirmwareExtracted(context)
         val resolvedFirmwarePath = QemuFirmwareManager.resolveFirmwarePath(
@@ -318,8 +320,9 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             guestAgentSocketPath = guestAgentSocketPath,
             qemuShareDirPath = qemuShareDir.absolutePath,
             availableHostRamMb = availableHostRamMb,
-            qemuBinarySupportsEglGl = false,
-            audioStreamWavPath = audioStreamWavPath
+            qemuBinarySupportsEglGl = qemuCapabilities.supportsEglHeadless,
+            audioStreamWavPath = audioStreamWavPath,
+            qemuCapabilities = qemuCapabilities
         )
         val env = NativeProcessEnvironment.buildBaseEnvironment(
             nativeLibraryDir = nativeLibraryDir,
@@ -327,6 +330,14 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             filesDir = context.filesDir
         )
         NativeProcessEnvironment.applyGpuAndVulkanEnv(env, vm, nativeLibraryDir)
+        if (args.any { it.startsWith("sdl") && it.contains("gl=on") }) {
+            env.putIfAbsent("DISPLAY", ":0")
+            env.putIfAbsent("XDG_RUNTIME_DIR", context.cacheDir.absolutePath)
+            env.putIfAbsent("SDL_VIDEODRIVER", "x11")
+        }
+        if (args.any { it.startsWith("pa,id=") }) {
+            env.putIfAbsent("PULSE_SERVER", "127.0.0.1:4713")
+        }
         if (args.any { it.contains("virtio-gpu-gl") || it.contains("virtio-gpu-rutabaga") }) {
             val virglSock = File(File(context.filesDir, "virgl").apply { mkdirs() }, "virgl_vm_${vm.id}.sock")
             env["VTEST_SOCKET_NAME"] = virglSock.absolutePath
@@ -468,7 +479,8 @@ class AvfCrosvmVirtualizationEngine : VirtualizationEngine {
         initrdPath: String?,
         dtbPath: String?,
         guestAgentSocketPath: String?,
-        audioStreamWavPath: String?
+        audioStreamWavPath: String?,
+        qemuCapabilities: QemuCapabilities
     ): EngineLaunchPlan {
         val bundledCrosvm = File(nativeLibraryDir, "libcrosvm.so")
         val apexCrosvm = File("/apex/com.android.virt/bin/crosvm")
@@ -629,7 +641,8 @@ class BochsVirtualizationEngine : VirtualizationEngine {
         initrdPath: String?,
         dtbPath: String?,
         guestAgentSocketPath: String?,
-        audioStreamWavPath: String?
+        audioStreamWavPath: String?,
+        qemuCapabilities: QemuCapabilities
     ): EngineLaunchPlan {
         val binaryPath = File(nativeLibraryDir, "libbochs.so").absolutePath
         val configDir = File(context.filesDir, "bochs").apply { mkdirs() }
@@ -752,7 +765,8 @@ class TinyEmuVirtualizationEngine : VirtualizationEngine {
         initrdPath: String?,
         dtbPath: String?,
         guestAgentSocketPath: String?,
-        audioStreamWavPath: String?
+        audioStreamWavPath: String?,
+        qemuCapabilities: QemuCapabilities
     ): EngineLaunchPlan {
         val binaryPath = File(nativeLibraryDir, "libtemu.so").absolutePath
         val cfgDir = File(context.filesDir, "tinyemu").apply { mkdirs() }
@@ -906,7 +920,8 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         initrdPath: String?,
         dtbPath: String?,
         guestAgentSocketPath: String?,
-        audioStreamWavPath: String?
+        audioStreamWavPath: String?,
+        qemuCapabilities: QemuCapabilities
     ): EngineLaunchPlan {
         val isI386 = vm.architecture.equals(QemuCommandBuilder.ARCH_I386, ignoreCase = true)
         val qemuUserX64 = File(nativeLibraryDir, "libqemu-x86_64.so")

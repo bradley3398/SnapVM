@@ -16,3 +16,9 @@
 local.properties
 .env
 debug.keystore
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.snapvm
+

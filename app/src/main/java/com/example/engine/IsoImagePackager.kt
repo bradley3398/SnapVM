@@ -93,10 +93,14 @@ object IsoImagePackager {
             }
 
             // Generate a helpful Windows driver launcher script + README directly inside the ISO
+            val has7zr = collectedFiles.any { it.name.equals("7zr.exe", ignoreCase = true) }
+            val sevenZipArchives = collectedFiles
+                .filter { it.name.lowercase().endsWith(".7z") }
+                .map { it.name }
             val installerNames = collectedFiles
                 .filter {
                     val low = it.name.lowercase()
-                    low.endsWith(".exe") || low.endsWith(".msi")
+                    (low.endsWith(".exe") || low.endsWith(".msi")) && low != "7zr.exe"
                 }
                 .map { it.name }
 
@@ -107,44 +111,80 @@ object IsoImagePackager {
             batBuilder.append("echo   SnapVM Studio Driver Pack CD-ROM ($volumeLabel)\r\n")
             batBuilder.append("echo ===================================================\r\n")
             batBuilder.append("echo.\r\n")
-            if (installerNames.isEmpty()) {
+            if (installerNames.isEmpty() && sevenZipArchives.isEmpty()) {
                 batBuilder.append("echo Open Device Manager, right-click the adapter, choose Update Driver,\r\n")
                 batBuilder.append("echo and browse to this CD-ROM drive to install .INF drivers.\r\n")
             } else {
-                batBuilder.append("echo Found ${installerNames.size} driver installer(s) on this CD-ROM:\r\n")
-                for (name in installerNames) {
-                    batBuilder.append("echo  - $name\r\n")
+                if (installerNames.isNotEmpty()) {
+                    batBuilder.append("echo Found ${installerNames.size} driver installer(s) on this CD-ROM:\r\n")
+                    for (name in installerNames) {
+                        batBuilder.append("echo  - $name\r\n")
+                    }
+                    batBuilder.append("echo.\r\n")
+                    for (name in installerNames) {
+                        if (name.lowercase().endsWith(".msi")) {
+                            batBuilder.append("echo Launching $name ...\r\n")
+                            batBuilder.append("msiexec /i \"%~dp0$name\"\r\n")
+                        } else {
+                            batBuilder.append("echo Launching $name ...\r\n")
+                            batBuilder.append("start /wait \"\" \"%~dp0$name\"\r\n")
+                        }
+                    }
                 }
-                batBuilder.append("echo.\r\n")
-                for (name in installerNames) {
-                    if (name.lowercase().endsWith(".msi")) {
-                        batBuilder.append("echo Launching $name ...\r\n")
-                        batBuilder.append("msiexec /i \"%~dp0$name\"\r\n")
+                if (sevenZipArchives.isNotEmpty()) {
+                    batBuilder.append("echo.\r\n")
+                    batBuilder.append("echo Found ${sevenZipArchives.size} compressed .7z driver archive(s):\r\n")
+                    for (archive in sevenZipArchives) {
+                        batBuilder.append("echo  - $archive\r\n")
+                    }
+                    if (has7zr) {
+                        batBuilder.append("echo.\r\n")
+                        batBuilder.append("if not exist \"C:\\SnapVM_Drivers\" mkdir \"C:\\SnapVM_Drivers\"\r\n")
+                        for (archive in sevenZipArchives) {
+                            val folderName = archive.substringBeforeLast('.')
+                                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                .take(40)
+                                .ifBlank { "Archive" }
+                            batBuilder.append("echo Extracting $archive to C:\\SnapVM_Drivers\\$folderName ...\r\n")
+                            batBuilder.append("\"%~dp07zr.exe\" x \"%~dp0$archive\" -o\"C:\\SnapVM_Drivers\\$folderName\" -y\r\n")
+                            batBuilder.append("if exist \"C:\\SnapVM_Drivers\\$folderName\\systemwidedeploy.cmd\" (\r\n")
+                            batBuilder.append("  echo Launching Mesa3D systemwidedeploy.cmd for OpenGL 4.6 ^& Direct3D 9-11 apps...\r\n")
+                            batBuilder.append("  pushd \"C:\\SnapVM_Drivers\\$folderName\"\r\n")
+                            batBuilder.append("  call systemwidedeploy.cmd\r\n")
+                            batBuilder.append("  popd\r\n")
+                            batBuilder.append(") else if exist \"C:\\SnapVM_Drivers\\$folderName\\perappdeploy.cmd\" (\r\n")
+                            batBuilder.append("  echo Mesa3D extracted to C:\\SnapVM_Drivers\\$folderName ^(run perappdeploy.cmd^).\r\n")
+                            batBuilder.append("  explorer \"C:\\SnapVM_Drivers\\$folderName\"\r\n")
+                            batBuilder.append(")\r\n")
+                        }
                     } else {
-                        batBuilder.append("echo Launching $name ...\r\n")
-                        batBuilder.append("start /wait \"\" \"%~dp0$name\"\r\n")
+                        batBuilder.append("echo NOTE: Windows 7 has no built-in .7z extractor. Re-build the Driver ISO\r\n")
+                        batBuilder.append("echo while online in SnapVM Studio to auto-bundle 7zr.exe, or install 7-Zip.\r\n")
                     }
                 }
             }
             batBuilder.append("echo.\r\n")
             batBuilder.append("echo Tip: Run Enable_Win7_Aero_3D.bat (Right-Click -> Run as Administrator)\r\n")
-            batBuilder.append("echo to activate Windows 7 Aero Glass & Direct3D WARP acceleration!\r\n")
-            batBuilder.append("echo Done! Reboot Windows to activate Aero Glass / Display / Audio drivers.\r\n")
+            batBuilder.append("echo to check WDDM/LDDM display status and optimize DWM/Themes.\r\n")
+            batBuilder.append("echo Done! Reboot Windows to activate installed Display, 3D, Audio, and Network drivers.\r\n")
             batBuilder.append("pause\r\n")
 
             val batFile = File(stagingDir, "Install_Drivers.bat")
             batFile.writeText(batBuilder.toString(), StandardCharsets.UTF_8)
             collectedFiles.add(batFile)
 
-            // Windows 7 Aero Glass & Direct3D 10.1 WARP / DWM 3D Acceleration Enabler
+            // Windows 7/8/10/11 Display WDDM/LDDM Diagnostics & DWM Enabler
             val aeroBatContent = buildString {
                 append("@echo off\r\n")
-                append("title SnapVM Studio - Windows 7 Aero Glass & 3D Enabler\r\n")
+                append("title SnapVM Studio - Display WDDM/LDDM & DWM Diagnostics\r\n")
                 append("echo ===========================================================\r\n")
-                append("echo   SnapVM Studio - Windows 7 Aero Glass ^& 3D DWM Enabler\r\n")
+                append("echo   SnapVM Studio - Windows Display WDDM/LDDM ^& DWM Check\r\n")
                 append("echo ===========================================================\r\n")
                 append("echo.\r\n")
-                append("echo Enabling DWM Composition, Aero Glass ^& Direct3D WARP 3D...\r\n")
+                append("echo Detected Graphics Adapter:\r\n")
+                append("wmic path win32_videocontroller get Name,DriverVersion 2>nul\r\n")
+                append("echo.\r\n")
+                append("echo Applying DWM Composition ^& Themes settings...\r\n")
                 append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v Composition /t REG_DWORD /d 1 /f\r\n")
                 append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v CompositionPolicy /t REG_DWORD /d 2 /f\r\n")
                 append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v ColorizationOpaqueBlend /t REG_DWORD /d 0 /f\r\n")
@@ -158,32 +198,83 @@ object IsoImagePackager {
                 append("echo Restarting Desktop Window Manager (uxsms) ^& Themes...\r\n")
                 append("sc config Themes start= auto\r\n")
                 append("sc config uxsms start= auto\r\n")
-                append("net start Themes\r\n")
-                append("net stop uxsms\r\n")
-                append("net start uxsms\r\n")
+                append("net start Themes 2>nul\r\n")
+                append("net stop uxsms 2>nul\r\n")
+                append("net start uxsms 2>nul\r\n")
                 append("echo.\r\n")
-                append("echo Running WinSAT DWM assessment to unlock Personalization Aero themes...\r\n")
-                append("winsat dwm\r\n")
+                append("echo Running WinSAT DWM assessment...\r\n")
+                append("winsat dwm > \"%TEMP%\\snapvm_winsat.log\" 2>&1\r\n")
+                append("type \"%TEMP%\\snapvm_winsat.log\"\r\n")
                 append("echo.\r\n")
-                append("echo Done! If you also downloaded SoftGPU or Mesa3D, run Install_Drivers.bat\r\n")
-                append("echo for full Direct3D 9/10/11 ^& OpenGL 4.6 3D acceleration, then reboot.\r\n")
+                append("findstr /i \"no LDDM\" \"%TEMP%\\snapvm_winsat.log\" >nul\r\n")
+                append("if not errorlevel 1 (\r\n")
+                append("  echo ===========================================================\r\n")
+                append("  echo   NOTICE: Active Windows 7 Display Driver is XDDM ^(2D-Only^)\r\n")
+                append("  echo ===========================================================\r\n")
+                append("  echo Windows 7 Aero Glass transparency strictly requires a WDDM 1.0/1.1\r\n")
+                append("  echo ^(LDDM^) hardware Direct3D 9Ex driver. Upstream QEMU virtual GPUs\r\n")
+                append("  echo ^(QXL, StdVGA, VirtIO-VGA^) provide XDDM 2D on Windows 7 ^(WDDM-DOD\r\n")
+                append("  echo requires Windows 8/10/11^), so DWM Aero Glass cannot run on Win7\r\n")
+                append("  echo without physical GPU passthrough.\r\n")
+                append("  echo.\r\n")
+                append("  echo Recommended next steps:\r\n")
+                append("  echo  1. Keep Windows 7 Basic theme with QXL for crisp high-res 2D.\r\n")
+                append("  echo  2. Run Install_Drivers.bat to auto-extract ^& deploy Mesa3D for\r\n")
+                append("  echo     OpenGL 4.6 ^& Direct3D 9-11 acceleration inside 3D apps/games.\r\n")
+                append("  echo  3. For hardware VirGL 3D, use Linux ^(Mesa^) or Windows 11 ^(viogpu3d^).\r\n")
+                append(") else (\r\n")
+                append("  echo DWM assessment completed! If Windows supports WDDM on this adapter,\r\n")
+                append("  echo select an Aero theme in Personalization and reboot.\r\n")
+                append(")\r\n")
+                append("del \"%TEMP%\\snapvm_winsat.log\" 2>nul\r\n")
+                append("echo.\r\n")
                 append("pause\r\n")
             }
             val aeroBatFile = File(stagingDir, "Enable_Win7_Aero_3D.bat")
             aeroBatFile.writeText(aeroBatContent, StandardCharsets.UTF_8)
             collectedFiles.add(aeroBatFile)
 
+            // Windows 7/10/11 60 FPS Remote Desktop + Aero Desktop Composition Redirection Enabler
+            val rdpBatContent = buildString {
+                append("@echo off\r\n")
+                append("title SnapVM Studio - Enable 60 FPS Windows RDP & Aero Redirection\r\n")
+                append("echo ===================================================================\r\n")
+                append("echo   SnapVM Studio - 60 FPS Windows RDP ^& Desktop Composition Setup\r\n")
+                append("echo ===================================================================\r\n")
+                append("echo.\r\n")
+                append("echo Enabling Remote Desktop (Port 3389) ^& Desktop Composition (Aero over RDP)...\r\n")
+                append("reg add \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\" /v fDenyTSConnections /t REG_DWORD /d 0 /f\r\n")
+                append("reg add \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp\" /v UserAuthentication /t REG_DWORD /d 0 /f\r\n")
+                append("reg add \"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\" /v AllowDesktopComposition /t REG_DWORD /d 1 /f\r\n")
+                append("reg add \"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\" /v fEnableWddmDriver /t REG_DWORD /d 1 /f\r\n")
+                append("netsh advfirewall firewall set rule group=\"remote desktop\" new enable=Yes\r\n")
+                append("sc config TermService start= auto\r\n")
+                append("net start TermService 2>nul\r\n")
+                append("echo.\r\n")
+                append("echo Done! In SnapVM Studio, select Display Backend: RDP (Port 3389)\r\n")
+                append("echo and connect Microsoft Remote Desktop / aRDP to 127.0.0.1:3389 for 60 FPS!\r\n")
+                append("pause\r\n")
+            }
+            val rdpBatFile = File(stagingDir, "Enable_Win7_RDP_60FPS.bat")
+            rdpBatFile.writeText(rdpBatContent, StandardCharsets.UTF_8)
+            collectedFiles.add(rdpBatFile)
+
             val finalReadme = readmeText ?: buildString {
                 append("SnapVM Studio Auto-Packaged Driver ISO\r\n")
                 append("Volume: $volumeLabel\r\n")
                 append("Files included (${collectedFiles.size}):\r\n")
                 collectedFiles.forEach { append("  - ${it.name} (${it.length()} bytes)\r\n") }
-                append("\r\nHow to install drivers & enable Aero Glass / 3D in Windows 7 / 10 / 11:\r\n")
+                append("\r\nHow to install drivers in Windows 7 / 8 / 10 / 11:\r\n")
                 append("1. Open Computer -> CD Drive ($volumeLabel).\r\n")
-                append("2. Run Install_Drivers.bat (or launch SoftGPU / Mesa3D / QXL / VirtIO / Intel HD installers directly).\r\n")
-                append("3. Right-click Enable_Win7_Aero_3D.bat -> Run as Administrator to unlock Aero Glass & DWM 3D.\r\n")
+                append("2. Run Install_Drivers.bat (auto-runs .exe/.msi installers and auto-extracts .7z\r\n")
+                append("   archives such as Mesa3D into C:\\SnapVM_Drivers using bundled 7zr.exe).\r\n")
+                append("3. Right-click Enable_Win7_Aero_3D.bat -> Run as Administrator to inspect\r\n")
+                append("   WDDM/LDDM display support and apply DWM/Themes settings.\r\n")
+                append("   Note: Windows 7 Aero Glass requires hardware WDDM 1.0/1.1 (LDDM), which\r\n")
+                append("   QEMU's virtual QXL/VGA adapters do not expose to Win7; use QXL 2D + Mesa3D\r\n")
+                append("   for OpenGL/Direct3D apps on Win7, or Linux/Win11 for hardware VirGL 3D.\r\n")
                 append("4. For raw .inf drivers, open Device Manager -> Update Driver Software -> Browse this CD drive.\r\n")
-                append("5. Reboot Windows to activate Aero Glass WDDM, 3D, Audio, and Network.\r\n")
+                append("5. Reboot Windows to activate Display, 3D, Audio, and Network drivers.\r\n")
             }
             val readmeFile = File(stagingDir, "README_DRIVERS.txt")
             readmeFile.writeText(finalReadme, StandardCharsets.UTF_8)

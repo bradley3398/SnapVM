@@ -86,6 +86,7 @@ fun DisksAndSnapshotsScreen(
     onConvertLocalDisk: (String, String) -> Unit,
     onCheckLocalDisk: (String) -> Unit,
     onCompactLocalDisk: (String) -> Unit = {},
+    onRepairLocalDisk: (String) -> Unit = {},
     onInspectSafDiskClick: () -> Unit,
     onHotSwapIsoClick: () -> Unit,
     onCreateSnapshot: (vmId: Int, tag: String, description: String) -> Unit,
@@ -98,7 +99,7 @@ fun DisksAndSnapshotsScreen(
     var diskSizeGbSlider by remember { mutableFloatStateOf(32f) }
     var clusterSizeKb by remember { mutableIntStateOf(64) }
     var preallocation by remember { mutableStateOf("off") }
-    var lazyRefcounts by remember { mutableStateOf(true) }
+    var lazyRefcounts by remember { mutableStateOf(false) }
 
     var selectedVmIdForSnap by remember(virtualMachines) {
         mutableIntStateOf(virtualMachines.firstOrNull()?.id ?: -1)
@@ -419,6 +420,7 @@ fun DisksAndSnapshotsScreen(
                     },
                     onCheckIntegrity = { onCheckLocalDisk(info.uriOrPath) },
                     onCompactQcow2 = { onCompactLocalDisk(info.uriOrPath) },
+                    onRepairQcow2 = { onRepairLocalDisk(info.uriOrPath) },
                     onDelete = { onDeleteLocalDisk(info.uriOrPath) }
                 )
             }
@@ -431,6 +433,7 @@ fun DisksAndSnapshotsScreen(
                     onConvertFormat = {},
                     onCheckIntegrity = {},
                     onCompactQcow2 = {},
+                    onRepairQcow2 = {},
                     onDelete = {}
                 )
             }
@@ -600,6 +603,7 @@ private fun DiskInfoRowCard(
     onConvertFormat: () -> Unit,
     onCheckIntegrity: () -> Unit,
     onCompactQcow2: () -> Unit,
+    onRepairQcow2: () -> Unit,
     onDelete: () -> Unit
 ) {
     Column(
@@ -704,6 +708,13 @@ private fun DiskInfoRowCard(
                         modifier = Modifier.testTag("compact_disk_${info.displayName}")
                     ) {
                         Text("Compact QCOW2", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                    }
+                    OutlinedButton(
+                        onClick = onRepairQcow2,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.testTag("repair_disk_${info.displayName}")
+                    ) {
+                        Text("Repair QCOW2", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }

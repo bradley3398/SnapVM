@@ -131,6 +131,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.AlertDialog
 import com.example.data.VirtualMachineEntity
 import com.example.data.VmSnapshotEntity
@@ -140,7 +141,9 @@ import com.example.engine.PointerAcceleration
 import com.example.engine.QemuCommandBuilder
 import com.example.engine.QemuProcessState
 import com.example.engine.QmpClient
+import com.example.engine.VncClient
 import com.example.engine.VncConnectionState
+import com.example.ui.components.NativeDisplaySurfaceView
 import com.example.viewmodel.CursorInputMode
 import com.example.viewmodel.ResolutionScalingMode
 import kotlin.math.abs
@@ -160,7 +163,10 @@ fun DisplayAndConsoleScreen(
     serialConsoleText: String = "",
     onSendSerialText: (String) -> Unit = {},
     vncConnectionState: VncConnectionState,
-    vncFramebuffer: ImageBitmap?,
+    vncClient: VncClient,
+    useNativeSurfaceRenderer: Boolean = true,
+    onToggleNativeSurfaceRenderer: () -> Unit = {},
+    onOpenExternalDisplay: (String, Int) -> Unit = { _, _ -> },
     vncCurrentFps: Int = 0,
     vncTargetFps: Int = 120,
     vncTurboVideoMode: Boolean = true,
@@ -288,15 +294,15 @@ fun DisplayAndConsoleScreen(
         pointerAcceleration.speedScale = pointerSpeedScale
     }
 
-    LaunchedEffect(vncFramebuffer?.width, vncFramebuffer?.height) {
-        val fb = vncFramebuffer ?: return@LaunchedEffect
-        val dims = fb.width to fb.height
-        if (dims != lastSyncedFbDims) {
-            val cx = (fb.width / 2f).coerceIn(0f, (fb.width - 1).coerceAtLeast(0).toFloat())
-            val cy = (fb.height / 2f).coerceIn(0f, (fb.height - 1).coerceAtLeast(0).toFloat())
+    val connectedFbDims = (vncConnectionState as? VncConnectionState.Connected)?.let { it.width to it.height }
+    LaunchedEffect(connectedFbDims) {
+        val (fbW, fbH) = connectedFbDims ?: return@LaunchedEffect
+        if (fbW > 0 && fbH > 0 && connectedFbDims != lastSyncedFbDims) {
+            val cx = (fbW / 2f).coerceIn(0f, (fbW - 1).coerceAtLeast(0).toFloat())
+            val cy = (fbH / 2f).coerceIn(0f, (fbH - 1).coerceAtLeast(0).toFloat())
             trackpadX = cx
             trackpadY = cy
-            lastSyncedFbDims = dims
+            lastSyncedFbDims = connectedFbDims
             if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
                 onSendVncPointer(0, cx.toInt(), cy.toInt())
             }
@@ -306,7 +312,7 @@ fun DisplayAndConsoleScreen(
     var textToSend by remember { mutableStateOf("") }
     var hmpCommandText by remember { mutableStateOf("") }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
-    val latestFramebuffer by rememberUpdatedState(vncFramebuffer)
+    val latestVncClient by rememberUpdatedState(vncClient)
     val latestCanvasSize by rememberUpdatedState(canvasSize)
     val latestCursorMode by rememberUpdatedState(cursorMode)
     val latestScalingMode by rememberUpdatedState(scalingMode)
@@ -675,6 +681,34 @@ fun DisplayAndConsoleScreen(
                     )
 
                     QmpActionChip(
+                        icon = Icons.Default.Speed,
+                        label = if (useNativeSurfaceRenderer) "SurfaceView HW" else "Compose Canvas",
+                        onClick = onToggleNativeSurfaceRenderer,
+                        testTag = "qmp_renderer_toggle_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.OpenInNew,
+                        label = "Open aSPICE",
+                        onClick = { onOpenExternalDisplay("SPICE", displayPort) },
+                        testTag = "qmp_open_aspice_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.OpenInNew,
+                        label = "Open RDP",
+                        onClick = { onOpenExternalDisplay("RDP", 3389) },
+                        testTag = "qmp_open_rdp_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.OpenInNew,
+                        label = "External VNC",
+                        onClick = { onOpenExternalDisplay("VNC", displayPort) },
+                        testTag = "qmp_open_external_vnc_button"
+                    )
+
+                    QmpActionChip(
                         icon = Icons.Default.ContentPaste,
                         label = "Type Clipboard",
                         onClick = onTypeClipboardViaQmp,
@@ -888,9 +922,10 @@ fun DisplayAndConsoleScreen(
                                 }
                             }
 
-                            val fb = latestFramebuffer ?: return@awaitEachGesture
-                            val fbMaxX = (fb.width - 1).coerceAtLeast(0).toFloat()
-                            val fbMaxY = (fb.height - 1).coerceAtLeast(0).toFloat()
+                            val (fbWidth, fbHeight) = latestVncClient.currentFramebufferSize()
+                            if (fbWidth <= 0 || fbHeight <= 0) return@awaitEachGesture
+                            val fbMaxX = (fbWidth - 1).coerceAtLeast(0).toFloat()
+                            val fbMaxY = (fbHeight - 1).coerceAtLeast(0).toFloat()
                             val downTimeMs = down.uptimeMillis
                             var lastEventTimeMs = downTimeMs
                             var totalTravelPx = 0f
@@ -905,8 +940,8 @@ fun DisplayAndConsoleScreen(
                                     touchY = down.position.y,
                                     canvasWidth = cSize.width.toFloat(),
                                     canvasHeight = cSize.height.toFloat(),
-                                    fbWidth = fb.width,
-                                    fbHeight = fb.height,
+                                    fbWidth = fbWidth,
+                                    fbHeight = fbHeight,
                                     scalingMode = latestScalingMode
                                 )
                                 trackpadX = lastVx.toFloat()
@@ -927,8 +962,8 @@ fun DisplayAndConsoleScreen(
                                                     touchY = activeChange.position.y,
                                                     canvasWidth = curSize.width.toFloat(),
                                                     canvasHeight = curSize.height.toFloat(),
-                                                    fbWidth = fb.width,
-                                                    fbHeight = fb.height,
+                                                    fbWidth = fbWidth,
+                                                    fbHeight = fbHeight,
                                                     scalingMode = latestScalingMode
                                                 )
                                                 lastVx = vx
@@ -998,8 +1033,8 @@ fun DisplayAndConsoleScreen(
                                                 dxPx = delta.x,
                                                 dyPx = delta.y,
                                                 density = latestDensity,
-                                                fbWidth = fb.width,
-                                                fbHeight = fb.height,
+                                                fbWidth = fbWidth,
+                                                fbHeight = fbHeight,
                                                 dtMs = dtMs
                                             )
                                             if (stepX != 0f || stepY != 0f) {
@@ -1052,75 +1087,45 @@ fun DisplayAndConsoleScreen(
                     .testTag("vnc_framebuffer_canvas"),
                 contentAlignment = Alignment.Center
             ) {
-                if (displayBackend == QemuCommandBuilder.DISPLAY_SDL2 && vncFramebuffer == null) {
+                val hasActiveFrame = vncConnectionState is VncConnectionState.Connected &&
+                    vncConnectionState.width > 0 &&
+                    vncConnectionState.height > 0
+
+                if (hasActiveFrame && useNativeSurfaceRenderer) {
                     AndroidView(
                         factory = { ctx ->
-                            SurfaceView(ctx).apply {
-                                isFocusable = true
-                                isFocusableInTouchMode = true
-                                holder.addCallback(object : SurfaceHolder.Callback {
-                                    override fun surfaceCreated(holder: SurfaceHolder) {}
-                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-                                    override fun surfaceDestroyed(holder: SurfaceHolder) {}
-                                })
+                            NativeDisplaySurfaceView(ctx).apply {
+                                attachClient(vncClient)
                             }
                         },
-                        modifier = Modifier.fillMaxSize()
+                        update = { view ->
+                            view.attachClient(vncClient)
+                            view.updateOverlayState(
+                                scaling = scalingMode,
+                                cursor = cursorMode,
+                                cursorX = trackpadX,
+                                cursorY = trackpadY,
+                                dragging = trackpadDraggingButton,
+                                buttonMask = vncActiveButtonMask
+                            )
+                        },
+                        onRelease = { view ->
+                            view.detachClient()
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("native_display_surface_view")
                     )
-                }
-
-                val frame = vncFramebuffer
-                if (frame != null) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val cw = size.width
-                        val ch = size.height
-                        val fw = frame.width.toFloat().coerceAtLeast(1f)
-                        val fh = frame.height.toFloat().coerceAtLeast(1f)
-
-                        val (dstOffset, dstSize) = computeDisplayViewport(
-                            canvasWidth = cw,
-                            canvasHeight = ch,
-                            fbWidth = frame.width,
-                            fbHeight = frame.height,
-                            scalingMode = scalingMode
-                        )
-
-                        drawImage(
-                            image = frame,
-                            dstOffset = dstOffset,
-                            dstSize = dstSize
-                        )
-
-                        if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE || vncActiveButtonMask != 0) {
-                            val cx = dstOffset.x + (trackpadX / fw) * dstSize.width
-                            val cy = dstOffset.y + (trackpadY / fh) * dstSize.height
-                            val cursorCenter = Offset(cx, cy)
-                            val isLeftDown = trackpadDraggingButton || (vncActiveButtonMask and 1) != 0
-                            val isRightDown = (vncActiveButtonMask and 4) != 0
-                            val ringColor = when {
-                                isRightDown -> Color(0xFFFFAB00)
-                                isLeftDown -> Color(0xFF00E676)
-                                else -> Color(0xFF00E5FF)
-                            }
-                            drawCircle(
-                                color = Color.Black.copy(alpha = 0.6f),
-                                radius = 7.dp.toPx(),
-                                center = cursorCenter,
-                                style = Stroke(width = 2.5.dp.toPx())
-                            )
-                            drawCircle(
-                                color = ringColor,
-                                radius = 6.dp.toPx(),
-                                center = cursorCenter,
-                                style = Stroke(width = 1.8.dp.toPx())
-                            )
-                            drawCircle(
-                                color = ringColor,
-                                radius = 2.dp.toPx(),
-                                center = cursorCenter
-                            )
-                        }
-                    }
+                } else if (hasActiveFrame) {
+                    ComposeVncFramebufferLayer(
+                        vncClient = vncClient,
+                        scalingMode = scalingMode,
+                        cursorMode = cursorMode,
+                        trackpadX = trackpadX,
+                        trackpadY = trackpadY,
+                        trackpadDraggingButton = trackpadDraggingButton,
+                        vncActiveButtonMask = vncActiveButtonMask
+                    )
                 } else {
                     // Rich Live Bootloader & QEMU Diagnostic Overlay (Scrollable, never clips STDERR or actions!)
                     Column(
@@ -1225,7 +1230,7 @@ fun DisplayAndConsoleScreen(
                 // Persistent Fullscreen Top HUD: never auto-hides while scrolling; only collapses when the user taps the collapse chevron
                 if (isImmersiveFullscreen) {
                     val statusDotColor = when {
-                        vncFramebuffer != null -> Color(0xFF00E676)
+                        hasActiveFrame -> Color(0xFF00E676)
                         processState == QemuProcessState.ERROR -> Color(0xFFFF5252)
                         else -> Color(0xFFFFAB00)
                     }
@@ -2272,4 +2277,74 @@ internal fun mapCanvasPointToFramebuffer(
     val vy = (normY * maxFbY).toInt().coerceIn(0, maxFbY)
     return vx to vy
 }
+
+/**
+ * Isolated leaf composable for fallback Compose Canvas rendering.
+ * Collecting `vncClient.framebuffer` here keeps per-frame invalidation strictly inside this
+ * leaf instead of recomposing the parent screen or root Scaffold.
+ */
+@Composable
+private fun ComposeVncFramebufferLayer(
+    vncClient: VncClient,
+    scalingMode: ResolutionScalingMode,
+    cursorMode: CursorInputMode,
+    trackpadX: Float,
+    trackpadY: Float,
+    trackpadDraggingButton: Boolean,
+    vncActiveButtonMask: Int
+) {
+    val frame by vncClient.framebuffer.collectAsStateWithLifecycle()
+    val img = frame ?: return
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val cw = size.width
+        val ch = size.height
+        val fw = img.width.toFloat().coerceAtLeast(1f)
+        val fh = img.height.toFloat().coerceAtLeast(1f)
+
+        val (dstOffset, dstSize) = computeDisplayViewport(
+            canvasWidth = cw,
+            canvasHeight = ch,
+            fbWidth = img.width,
+            fbHeight = img.height,
+            scalingMode = scalingMode
+        )
+
+        drawImage(
+            image = img,
+            dstOffset = dstOffset,
+            dstSize = dstSize
+        )
+
+        if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE || vncActiveButtonMask != 0) {
+            val cx = dstOffset.x + (trackpadX / fw) * dstSize.width
+            val cy = dstOffset.y + (trackpadY / fh) * dstSize.height
+            val cursorCenter = Offset(cx, cy)
+            val isLeftDown = trackpadDraggingButton || (vncActiveButtonMask and 1) != 0
+            val isRightDown = (vncActiveButtonMask and 4) != 0
+            val ringColor = when {
+                isRightDown -> Color(0xFFFFAB00)
+                isLeftDown -> Color(0xFF00E676)
+                else -> Color(0xFF00E5FF)
+            }
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.6f),
+                radius = 7.dp.toPx(),
+                center = cursorCenter,
+                style = Stroke(width = 2.5.dp.toPx())
+            )
+            drawCircle(
+                color = ringColor,
+                radius = 6.dp.toPx(),
+                center = cursorCenter,
+                style = Stroke(width = 1.8.dp.toPx())
+            )
+            drawCircle(
+                color = ringColor,
+                radius = 2.dp.toPx(),
+                center = cursorCenter
+            )
+        }
+    }
+}
+
 

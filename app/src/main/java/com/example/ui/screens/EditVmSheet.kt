@@ -462,14 +462,28 @@ fun EditVmBottomSheet(
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf(QemuCommandBuilder.ARCH_AARCH64, QemuCommandBuilder.ARCH_X86_64, QemuCommandBuilder.ARCH_I386).forEach { arch ->
-                                    FilterChip(selected = architecture == arch, onClick = { architecture = arch }, label = { Text(arch) })
+                                    FilterChip(
+                                        selected = architecture == arch,
+                                        onClick = {
+                                            architecture = arch
+                                            bootloaderMode = QemuCommandBuilder.coerceOptionForArch(bootloaderMode, QemuCommandBuilder.bootloaderOptionsForArch(arch))
+                                            cpuModel = QemuCommandBuilder.coerceOptionForArch(cpuModel, QemuCommandBuilder.cpuModelOptionsForArch(arch))
+                                            vgaCard = QemuCommandBuilder.coerceOptionForArch(vgaCard, QemuCommandBuilder.vgaCardOptionsForArch(arch))
+                                            audioDevice = QemuCommandBuilder.coerceOptionForArch(audioDevice, QemuCommandBuilder.soundCardOptionsForArch(arch))
+                                            storageController = QemuCommandBuilder.coerceOptionForArch(storageController, QemuCommandBuilder.storageControllerOptionsForArch(arch))
+                                            nicModel = QemuCommandBuilder.coerceOptionForArch(nicModel, QemuCommandBuilder.nicModelOptionsForArch(arch))
+                                            usbController = QemuCommandBuilder.coerceOptionForArch(usbController, QemuCommandBuilder.usbControllerOptionsForArch(arch))
+                                            hidDeviceMode = QemuCommandBuilder.coerceOptionForArch(hidDeviceMode, QemuCommandBuilder.hidDeviceModeOptionsForArch(arch))
+                                        },
+                                        label = { Text(arch) }
+                                    )
                                 }
                             }
                         }
 
-                        CategorySectionCard("BIOS / UEFI & Boot Order", Icons.Default.Memory, accentSecondary = true) {
+                        CategorySectionCard("BIOS / UEFI & Boot Order ($architecture)", Icons.Default.Memory, accentSecondary = true) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.BOOTLOADER_MODES.forEach { (modeId, lbl) ->
+                                QemuCommandBuilder.bootloaderOptionsForArch(architecture).forEach { (modeId, lbl) ->
                                     FilterChip(
                                         selected = bootloaderMode == modeId,
                                         onClick = { bootloaderMode = modeId },
@@ -481,7 +495,8 @@ fun EditVmBottomSheet(
                                 "dc" to "ISO First (dc)",
                                 "cd" to "Disk First (cd)",
                                 "c" to "Disk Only (c)",
-                                "d" to "ISO Only (d)"
+                                "d" to "ISO Only (d)",
+                                "ncd" to "PXE Net First (ncd)"
                             )
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 bootLabels.forEach { (order, lbl) ->
@@ -511,7 +526,7 @@ fun EditVmBottomSheet(
                             Slider(value = ramMb, onValueChange = { ramMb = (it / 256f).roundToInt() * 256f }, valueRange = 256f..maxRamMb.toFloat())
 
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.CPU_MODEL_OPTIONS.forEach { (cpuId, lbl) ->
+                                QemuCommandBuilder.cpuModelOptionsForArch(architecture).forEach { (cpuId, lbl) ->
                                     FilterChip(selected = cpuModel == cpuId, onClick = { cpuModel = cpuId }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
                                 }
                             }
@@ -520,7 +535,7 @@ fun EditVmBottomSheet(
 
                         CategorySectionCard("JIT Cache & Hypervisor Acceleration", Icons.Default.Bolt, accentSecondary = true) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(256, 512, 1024, 2048).forEach { tb ->
+                                listOf(128, 256, 512, 1024, 2048).forEach { tb ->
                                     FilterChip(selected = tcgTbSizeMb == tb, onClick = { tcgTbSizeMb = tb }, label = { Text("${tb}MB") })
                                 }
                                 listOf("unsafe", "writeback", "none").forEach { cm ->
@@ -603,8 +618,9 @@ fun EditVmBottomSheet(
                                 virgl = it
                             }
                             ToggleRow("Mesa Turnip Vulkan + Zink", turnipZink) { turnipZink = it }
+                            Text("Compatible GPUs for $architecture:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.VGA_CARD_OPTIONS.forEach { (cardId, lbl) ->
+                                QemuCommandBuilder.vgaCardOptionsForArch(architecture).forEach { (cardId, lbl) ->
                                     FilterChip(selected = vgaCard == cardId, onClick = { vgaCard = cardId }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
                                 }
                             }
@@ -627,26 +643,62 @@ fun EditVmBottomSheet(
                                     FilterChip(selected = displayResolution == res, onClick = { displayResolution = res }, label = { Text(res, style = MaterialTheme.typography.labelSmall) })
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(QemuCommandBuilder.DISPLAY_VNC, QemuCommandBuilder.DISPLAY_SPICE).forEach { backend ->
-                                    FilterChip(selected = displayBackend == backend, onClick = { displayBackend = backend }, label = { Text(backend) })
+                            Text(
+                                text = if (preFlight.capabilities.supportsNativeSdl) {
+                                    "Display Backend (Full QEMU SDL2 + GL Unlocked):"
+                                } else {
+                                    "Display Backend (Headless QEMU — SDL auto-hidden):"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                QemuCommandBuilder.availableDisplayBackendOptions(preFlight.capabilities.supportsNativeSdl).forEach { (backend, label) ->
+                                    FilterChip(
+                                        selected = displayBackend.equals(backend, ignoreCase = true),
+                                        onClick = { displayBackend = backend },
+                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                    )
                                 }
                             }
                         }
 
-                        CategorySectionCard("Sound Card & QEMU Audio Driver", Icons.Default.DisplaySettings, accentSecondary = true) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.SOUND_CARD_OPTIONS.forEach { (id, lbl) ->
-                                    FilterChip(selected = audioDevice == id, onClick = { audioDevice = id }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
+                        CategorySectionCard("Guest Audio Engine (Win7 / Win11 / Linux)", Icons.Default.DisplaySettings, accentSecondary = true) {
+                            val audioEnabled = !audioDevice.equals("none", ignoreCase = true)
+                            ToggleRow(
+                                label = "Audio Output (ich9-intel-hda + hda-duplex)",
+                                checked = audioEnabled,
+                                onCheckedChange = { enabled ->
+                                    if (enabled) {
+                                        audioDevice = "ich9-intel-hda"
+                                        if (audioBackend == "none") {
+                                            audioBackend = if (displayBackend.equals(QemuCommandBuilder.DISPLAY_SPICE, ignoreCase = true)) {
+                                                "spice"
+                                            } else {
+                                                "android_live"
+                                            }
+                                        }
+                                    } else {
+                                        audioDevice = "none"
+                                    }
                                 }
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.AUDIO_BACKEND_OPTIONS.forEach { (ab, lbl) ->
-                                    FilterChip(
-                                        selected = audioBackend == ab,
-                                        onClick = { audioBackend = ab },
-                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
-                                    )
+                            )
+                            if (audioEnabled) {
+                                Text("Compatible Sound Cards ($architecture):", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    QemuCommandBuilder.soundCardOptionsForArch(architecture).filter { it.first != "none" }.forEach { (id, lbl) ->
+                                        FilterChip(selected = audioDevice == id, onClick = { audioDevice = id }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
+                                    }
+                                }
+                                Text("Host Audio Driver (-audiodev):", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    QemuCommandBuilder.AUDIO_BACKEND_OPTIONS.forEach { (ab, lbl) ->
+                                        FilterChip(
+                                            selected = audioBackend == ab,
+                                            onClick = { audioBackend = ab },
+                                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -660,7 +712,7 @@ fun EditVmBottomSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.STORAGE_CONTROLLER_OPTIONS.forEach { (id, lbl) ->
+                                QemuCommandBuilder.storageControllerOptionsForArch(architecture).forEach { (id, lbl) ->
                                     FilterChip(
                                         selected = storageController == id,
                                         onClick = { storageController = id },
@@ -672,7 +724,7 @@ fun EditVmBottomSheet(
                             ToggleRow("VirtIO Net (-netdev user,id=net0)", ethernet) { ethernet = it }
                             if (ethernet) {
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    QemuCommandBuilder.NIC_MODEL_OPTIONS.forEach { (id, lbl) ->
+                                    QemuCommandBuilder.nicModelOptionsForArch(architecture).forEach { (id, lbl) ->
                                         FilterChip(selected = nicModel == id, onClick = { nicModel = id }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
                                     }
                                 }
@@ -685,7 +737,7 @@ fun EditVmBottomSheet(
                                 )
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.USB_CONTROLLER_OPTIONS.forEach { (id, lbl) ->
+                                QemuCommandBuilder.usbControllerOptionsForArch(architecture).forEach { (id, lbl) ->
                                     FilterChip(
                                         selected = usbController == id,
                                         onClick = { usbController = id; usbXhciEnabled = id != "none" },
@@ -694,7 +746,7 @@ fun EditVmBottomSheet(
                                 }
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.HID_DEVICE_MODES.forEach { (id, lbl) ->
+                                QemuCommandBuilder.hidDeviceModeOptionsForArch(architecture).forEach { (id, lbl) ->
                                     FilterChip(selected = hidDeviceMode == id, onClick = { hidDeviceMode = id }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
                                 }
                             }
@@ -719,12 +771,13 @@ fun EditVmBottomSheet(
                             )
 
                             val updatedVm = buildUpdatedVm()
-                            val cliString = remember(updatedVm) {
+                            val cliString = remember(updatedVm, preFlight.capabilities) {
                                 QemuCommandBuilder.generateCliPreview(
                                     vm = updatedVm,
                                     primaryPath = updatedVm.primaryImageName,
                                     driverIsoPath = updatedVm.driverIsoName,
-                                    uefiBiosPath = updatedVm.uefiBiosName
+                                    uefiBiosPath = updatedVm.uefiBiosName,
+                                    qemuCapabilities = preFlight.capabilities
                                 )
                             }
 

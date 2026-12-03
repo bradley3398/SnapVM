@@ -4,6 +4,21 @@ import com.example.data.VirtualMachineEntity
 import com.example.ui.theme.OsVisualTheme
 import java.io.File
 
+data class QemuCapabilities(
+    val supportedDisplayBackends: Set<String> = emptySet(),
+    val supportedAudioBackends: Set<String> = emptySet(),
+    val probedBinaryName: String = "",
+    val probeSucceeded: Boolean = false
+) {
+    val supportsNativeSdl: Boolean get() = "sdl" in supportedDisplayBackends
+    val supportsEglHeadless: Boolean get() = "egl-headless" in supportedDisplayBackends
+    val supportsSpiceDisplay: Boolean get() = "spice-app" in supportedDisplayBackends || "spice" in supportedDisplayBackends
+    val supportsSpiceAudio: Boolean get() = "spice" in supportedAudioBackends
+    val supportsPulseAudio: Boolean get() = "pa" in supportedAudioBackends
+    val supportsWavAudio: Boolean get() = "wav" in supportedAudioBackends
+    val isFullNonHeadlessBuild: Boolean get() = supportsNativeSdl
+}
+
 data class QemuPreFlightStatus(
     val nativeLibraryDir: String,
     val aarch64BinaryPath: String,
@@ -27,7 +42,8 @@ data class QemuPreFlightStatus(
     val engineReports: List<EngineAvailabilityReport> = emptyList(),
     val bundledRomCount: Int = 0,
     val qemuShareDir: String = "",
-    val virglServerExists: Boolean = false
+    val virglServerExists: Boolean = false,
+    val capabilities: QemuCapabilities = QemuCapabilities()
 )
 
 /**
@@ -80,13 +96,62 @@ object QemuCommandBuilder {
     const val ARCH_I386 = "i386"
 
     const val DISPLAY_SDL2 = "SDL2"
+    const val DISPLAY_SDL_NATIVE = "SDL_NATIVE"
     const val DISPLAY_SPICE = "SPICE"
     const val DISPLAY_VNC = "VNC"
+    const val DISPLAY_RDP = "RDP"
+
+    val DISPLAY_BACKEND_OPTIONS = listOf(
+        DISPLAY_SDL2 to "Native SurfaceView (Triple-Buffered VNC 60/120Hz)",
+        DISPLAY_SDL_NATIVE to "QEMU SDL + GL (Termux-X11 DISPLAY=:0 VirGL 3D)",
+        DISPLAY_SPICE to "SPICE 60Hz + Live Preview (QXL/aSPICE)",
+        DISPLAY_RDP to "RDP 60 FPS + Win7 Aero (Port 3389)",
+        DISPLAY_VNC to "VNC Standard (In-App / External VNC)"
+    )
+
+    fun availableDisplayBackendOptions(supportsNativeSdl: Boolean): List<Pair<String, String>> {
+        return if (supportsNativeSdl) {
+            DISPLAY_BACKEND_OPTIONS
+        } else {
+            DISPLAY_BACKEND_OPTIONS.filterNot { it.first == DISPLAY_SDL_NATIVE }
+        }
+    }
+
+    /**
+     * Parses the stdout/stderr output of `qemu-system-* -display help` or `-audiodev help`
+     * into a normalized lowercase set of supported backend identifiers.
+     */
+    fun parseQemuHelpListOutput(rawOutput: String): Set<String> {
+        if (rawOutput.isBlank()) return emptySet()
+        return rawOutput.lineSequence()
+            .map { it.trim() }
+            .filter { line ->
+                line.isNotEmpty() &&
+                    !line.endsWith(":") &&
+                    !line.contains(" ") &&
+                    !line.startsWith("-") &&
+                    line.all { ch -> ch.isLetterOrDigit() || ch == '-' || ch == '_' }
+            }
+            .map { it.lowercase() }
+            .toSet()
+    }
+
+    fun spicePortForDisplayPort(displayPort: Int): Int {
+        val base = displayPort.coerceIn(5900, 65500)
+        return if (base >= 5930) base else (base + 30).coerceAtMost(65535)
+    }
+
+    fun rdpHostPortForDisplayPort(displayPort: Int): Int {
+        val offset = (displayPort - 5900).coerceIn(0, 100)
+        return 3389 + offset
+    }
 
     val SUPPORTED_QEMU_AUDIO_BACKENDS = setOf("android_live", "none", "pa", "alsa", "wav", "spice", "jack")
 
     val AUDIO_BACKEND_OPTIONS = listOf(
         "android_live" to "Live Android Speakers / Bluetooth (44.1kHz Stereo)",
+        "spice" to "SPICE Audio Stream (Zero-Drop with aSPICE)",
+        "pa" to "PulseAudio Server (Termux / TCP 4713)",
         "none" to "Silent / Disabled (Max CPU Speed)"
     )
 
@@ -94,7 +159,7 @@ object QemuCommandBuilder {
         "VIRGL_OPENGL_ES" to "VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
         "VIRTIO_2D" to "2D High-Res (Win7/Win11 viogpudo)",
         "VULKAN_VENUS" to "Vulkan Venus 3D (hostmem=2G, blob + venus)",
-        "AERO_WDDM_3D" to "Win7 Aero DWM / QXL 128MB (SoftGPU + Mesa3D)",
+        "AERO_WDDM_3D" to "Win7 QXL 128MB High-Res + Mesa3D (OpenGL/D3D Apps)",
         "ZINK_TURNIP" to "Mesa Turnip + Zink (Adreno Vulkan -> GL)",
         "RUTABAGA_VULKAN" to "Rutabaga GFXStream Vulkan"
     )
@@ -104,7 +169,7 @@ object QemuCommandBuilder {
         "virtio-vga" to "VirtIO VGA — 2D High-Res (Win7/Win11 viogpudo)",
         "virtio-vga-gl" to "VirtIO VGA-GL — VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
         "virtio-gpu-gl-pci" to "VirtIO-GPU-GL PCI — VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
-        "qxl-vga" to "QXL WDDM / XDDM 128MB (Win7 Aero — No Code 43)",
+        "qxl-vga" to "QXL 128MB (Win7 XDDM 2D / Win8-11 WDDM-DOD — No Code 43)",
         "intel-hd-graphics" to "Intel HD Graphics (Bochs-DRM / WDDM 128MB — Win7/10/11)",
         "intel-gvt-vgpu" to "Intel HD Graphics GVT-g / VirGL 3D (OpenGL/Aero)",
         "vmware-svga" to "VMware SVGA-II (2D XPDM only — WDDM 3D = Code 43)",
@@ -310,20 +375,125 @@ object QemuCommandBuilder {
     )
 
     val BOOTLOADER_MODES = listOf(
-        "UEFI_EDK2" to "UEFI EDK2 (ARM64 / x86_64 OVMF)",
+        "UEFI_EDK2" to "UEFI EDK2 (ARM64 / x86_64 OVMF Fast RAM)",
+        "UEFI_EDK2_NVRAM" to "UEFI EDK2 + Persistent NVRAM (pflash vars.fd)",
         "UEFI_QUBE_EDK2" to "QubeVM EDK2 UEFI (QUBE_ARM / x86 EFI)",
-        "UEFI_EDK2_SECURE" to "UEFI Secure Boot (EDK2 x64/i386 Win11)",
+        "UEFI_EDK2_SECURE" to "UEFI Secure Boot (EDK2 x64 Win11)",
         "UEFI_I386_32BIT" to "UEFI 32-bit (EDK2 i386)",
+        "UEFI_I386_SECURE" to "UEFI 32-bit Secure Boot (EDK2 i386)",
         "UEFI_ARM32" to "UEFI ARM32 (EDK2 ARM)",
         "SEABIOS_LEGACY" to "SeaBIOS 256K Modern Legacy (ACPI/NVMe)",
         "SEABIOS_CLASSIC_128K" to "SeaBIOS 128K Classic Retro (DOS/Win9x/XP)",
         "SEABIOS_MICROVM" to "SeaBIOS MicroVM (Lightweight Fast BIOS)",
         "QBOOT_FAST" to "QBoot Ultra-Fast BIOS (x86 <1s Boot)",
+        "LINUXBOOT_DMA" to "LinuxBoot DMA Fast Boot (linuxboot_dma.bin)",
+        "MULTIBOOT_DMA" to "Multiboot DMA (GRUB / OSDev ELF Kernel)",
+        "PVH_DIRECT" to "PVH Direct Kernel Boot (pvh.bin)",
+        "PXE_NETWORK_BOOT" to "iPXE / Network Boot (PXE/EFI NIC ROM)",
         "UBOOT" to "U-Boot Embedded Firmware",
         "OPENSBI_RISCV64" to "OpenSBI RISC-V 64-bit Firmware",
         "DIRECT_LINUX_KERNEL" to "Direct Linux Kernel (-kernel/-initrd)",
         "OPENCORE_EFI" to "OpenCore EFI (macOS Darwin)"
     )
+
+    fun vgaCardOptionsForArch(architecture: String): List<Pair<String, String>> {
+        val allowed = when (architecture) {
+            ARCH_AARCH64 -> setOf("virtio-gpu-pci", "virtio-gpu-gl-pci", "ramfb", "bochs-display", "intel-gvt-vgpu")
+            ARCH_I386 -> setOf("std", "qxl-vga", "vmware-svga", "cirrus-vga", "ati-vga", "virtio-vga", "bochs-display", "intel-hd-graphics")
+            else -> setOf(
+                "virtio-vga", "virtio-vga-gl", "virtio-gpu-pci", "virtio-gpu-gl-pci",
+                "qxl-vga", "intel-hd-graphics", "intel-gvt-vgpu", "vmware-svga",
+                "bochs-display", "std", "cirrus-vga", "ati-vga"
+            )
+        }
+        return VGA_CARD_OPTIONS.filter { it.first in allowed }
+    }
+
+    fun cpuModelOptionsForArch(architecture: String): List<Pair<String, String>> {
+        val allowed = when (architecture) {
+            ARCH_AARCH64 -> setOf(
+                "SNAPDRAGON_X2_ELITE", "SNAPDRAGON_X_ELITE_84", "SNAPDRAGON_X_ELITE_80",
+                "SNAPDRAGON_X_ELITE_78", "SNAPDRAGON_X_PLUS", "SNAPDRAGON_8CX_GEN3",
+                "SNAPDRAGON_8CX_GEN2_SQ2", "RENEGADE_SDM845", "RENEGADE_SM8250_865",
+                "SNAPDRAGON_8_ELITE", "AUTO_FAST", "cortex-a78ae", "cortex-a76",
+                "cortex-a710", "cortex-a55", "cortex-a53", "neoverse-v1",
+                "neoverse-n2", "neoverse-n1", "max", "host"
+            )
+            ARCH_I386 -> setOf("AUTO_FAST", "X86_ARM64_DYNAREC", "max", "qemu32", "host")
+            else -> setOf("AUTO_FAST", "X86_ARM64_DYNAREC", "max", "Skylake-Client", "Haswell", "EPYC-Milan", "qemu64", "host")
+        }
+        return CPU_MODEL_OPTIONS.filter { it.first in allowed }
+    }
+
+    fun soundCardOptionsForArch(architecture: String): List<Pair<String, String>> {
+        val allowed = when (architecture) {
+            ARCH_AARCH64 -> setOf("ich9-intel-hda", "intel-hda", "virtio-sound-pci", "AC97", "es1370", "usb-audio", "none")
+            else -> SOUND_CARD_OPTIONS.map { it.first }.toSet()
+        }
+        return SOUND_CARD_OPTIONS.filter { it.first in allowed }
+    }
+
+    fun nicModelOptionsForArch(architecture: String): List<Pair<String, String>> {
+        val allowed = when (architecture) {
+            ARCH_AARCH64 -> setOf("virtio-net-pci", "e1000e", "e1000", "e1000-82545em", "rtl8139", "vmxnet3", "usb-net")
+            else -> NIC_MODEL_OPTIONS.map { it.first }.toSet()
+        }
+        return NIC_MODEL_OPTIONS.filter { it.first in allowed }
+    }
+
+    fun storageControllerOptionsForArch(architecture: String): List<Pair<String, String>> {
+        val allowed = when (architecture) {
+            ARCH_AARCH64 -> setOf("virtio-blk", "virtio-scsi", "nvme", "ahci", "usb-storage", "sdhci-pci")
+            else -> STORAGE_CONTROLLER_OPTIONS.map { it.first }.toSet()
+        }
+        return STORAGE_CONTROLLER_OPTIONS.filter { it.first in allowed }
+    }
+
+    fun usbControllerOptionsForArch(architecture: String): List<Pair<String, String>> {
+        val allowed = when (architecture) {
+            ARCH_AARCH64 -> setOf("qemu-xhci", "nec-usb-xhci", "usb-ehci", "pci-ohci", "none")
+            else -> USB_CONTROLLER_OPTIONS.map { it.first }.toSet()
+        }
+        return USB_CONTROLLER_OPTIONS.filter { it.first in allowed }
+    }
+
+    fun hidDeviceModeOptionsForArch(architecture: String): List<Pair<String, String>> {
+        val allowed = when (architecture) {
+            ARCH_AARCH64 -> setOf("VIRTIO_AND_USB", "USB_TABLET_KBD", "USB_MOUSE_KBD", "VIRTIO_ONLY", "VIRTIO_MMIO_ARM64")
+            else -> setOf("VIRTIO_AND_USB", "USB_TABLET_KBD", "USB_MOUSE_KBD", "VIRTIO_ONLY", "PS2_LEGACY")
+        }
+        return HID_DEVICE_MODES.filter { it.first in allowed }
+    }
+
+    fun bootloaderOptionsForArch(architecture: String): List<Pair<String, String>> {
+        val allowed = when (architecture) {
+            ARCH_AARCH64 -> setOf(
+                "UEFI_EDK2", "UEFI_EDK2_NVRAM", "UEFI_QUBE_EDK2",
+                "PXE_NETWORK_BOOT", "UBOOT", "DIRECT_LINUX_KERNEL"
+            )
+            ARCH_I386 -> setOf(
+                "SEABIOS_LEGACY", "SEABIOS_CLASSIC_128K", "SEABIOS_MICROVM",
+                "QBOOT_FAST", "UEFI_I386_32BIT", "UEFI_I386_SECURE",
+                "LINUXBOOT_DMA", "MULTIBOOT_DMA", "PVH_DIRECT",
+                "PXE_NETWORK_BOOT", "DIRECT_LINUX_KERNEL"
+            )
+            else -> setOf(
+                "UEFI_EDK2", "UEFI_EDK2_NVRAM", "UEFI_EDK2_SECURE", "UEFI_QUBE_EDK2",
+                "SEABIOS_LEGACY", "SEABIOS_CLASSIC_128K", "SEABIOS_MICROVM",
+                "QBOOT_FAST", "LINUXBOOT_DMA", "MULTIBOOT_DMA", "PVH_DIRECT",
+                "PXE_NETWORK_BOOT", "DIRECT_LINUX_KERNEL", "OPENCORE_EFI"
+            )
+        }
+        return BOOTLOADER_MODES.filter { it.first in allowed }
+    }
+
+    fun coerceOptionForArch(current: String, allowedOptions: List<Pair<String, String>>): String {
+        return if (allowedOptions.any { it.first == current }) {
+            current
+        } else {
+            allowedOptions.firstOrNull()?.first ?: current
+        }
+    }
 
     val VM_PRESETS: List<VmConfigurationPreset> = listOf(
         VmConfigurationPreset(
@@ -816,7 +986,8 @@ object QemuCommandBuilder {
         qemuShareDirPath: String? = null,
         availableHostRamMb: Int? = null,
         qemuBinarySupportsEglGl: Boolean = false,
-        audioStreamWavPath: String? = null
+        audioStreamWavPath: String? = null,
+        qemuCapabilities: QemuCapabilities = QemuCapabilities()
     ): List<String> {
         val binaryPath = File(nativeLibraryDir, binaryFileNameForArch(vm.architecture)).absolutePath
         val args = mutableListOf<String>()
@@ -875,14 +1046,15 @@ object QemuCommandBuilder {
             vm.virglOpenGlEs -> "VIRGL_OPENGL_ES"
             else -> "VIRTIO_2D"
         }
+        val effectiveSupportsEglGl = qemuBinarySupportsEglGl || qemuCapabilities.supportsEglHeadless
         val isExplicitVirglCard = vm.vgaCard == "virtio-gpu-gl-pci" || vm.vgaCard == "virtio-vga-gl"
-        val usesHardwareGlInQemu = qemuBinarySupportsEglGl &&
+        val usesHardwareGlInQemu = effectiveSupportsEglGl &&
             (effectiveGpuMode == "VIRGL_OPENGL_ES" ||
                 effectiveGpuMode == "AERO_WDDM_3D" ||
                 effectiveGpuMode == "VULKAN_VENUS" ||
                 effectiveGpuMode == "ZINK_TURNIP")
         val usesMemfdBacking = (isExplicitVirglCard && effectiveGpuMode == "VULKAN_VENUS") ||
-            (qemuBinarySupportsEglGl && (effectiveGpuMode == "VULKAN_VENUS" || effectiveGpuMode == "RUTABAGA_VULKAN"))
+            (effectiveSupportsEglGl && (effectiveGpuMode == "VULKAN_VENUS" || effectiveGpuMode == "RUTABAGA_VULKAN"))
 
         // Native-Speed CPU Model Selection + Qualcomm Snapdragon ARM PC Hardware Profiles
         // Under TCG (!useKvm), ARMv8.2 `cortex-a76` (with LSE atomics, FP16, DotProd) avoids
@@ -1028,6 +1200,11 @@ object QemuCommandBuilder {
         val safeExtraCpuFlags = when {
             isArm64 && (cleanExtraCpuFlags.contains("+topoext") || cleanExtraCpuFlags.contains("+invtsc")) -> "pmu=off"
             isX86Family && cleanExtraCpuFlags == "pmu=off" -> ""
+            isX86Family && !useKvm -> cleanExtraCpuFlags
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals("+topoext", ignoreCase = true) && !it.equals("+invtsc", ignoreCase = true) }
+                .joinToString(",")
             isArm64 && resolvedBaseCpu in setOf("cortex-a76", "cortex-a72", "cortex-a57") && cleanExtraCpuFlags == "pmu=off" -> "pmu=off"
             else -> cleanExtraCpuFlags
         }
@@ -1137,14 +1314,15 @@ object QemuCommandBuilder {
         if (!uefiBiosPath.isNullOrBlank() && !vm.biosFirmwareOption.equals("NONE", ignoreCase = true)) {
             val codeFile = File(uefiBiosPath)
             val varsFile = uefiVarsPath?.let { File(it) }
+            val forceNvramPflash = vm.bootloaderMode == "UEFI_EDK2_NVRAM"
             val canUseArm64Pflash = isArm64 &&
-                (isWindowsArm64 || !vm.nativeSpeedMode) &&
+                (forceNvramPflash || isWindowsArm64 || !vm.nativeSpeedMode) &&
                 varsFile != null &&
                 codeFile.exists() &&
                 varsFile.exists()
             val canUseX86Pflash = isX86Family &&
                 !vm.bootloaderMode.startsWith("SEABIOS_") &&
-                vm.bootloaderMode != "QBOOT_FAST" &&
+                vm.bootloaderMode !in setOf("QBOOT_FAST", "LINUXBOOT_DMA", "MULTIBOOT_DMA", "PVH_DIRECT") &&
                 varsFile != null &&
                 codeFile.exists() && codeFile.length() in setOf(2_097_152L, 3_653_632L, 4_194_304L) &&
                 varsFile.exists() && varsFile.length() == 540_672L
@@ -1162,8 +1340,13 @@ object QemuCommandBuilder {
         }
 
         // Bootloader Boot Order & Interactive Boot Menu
-        val safeBootOrder = vm.bootOrder.ifBlank { "dc" }.lowercase()
-        val isLegacyBiosMode = vm.bootloaderMode.startsWith("SEABIOS_") || vm.bootloaderMode == "QBOOT_FAST"
+        val safeBootOrder = if (vm.bootloaderMode == "PXE_NETWORK_BOOT") {
+            "ncd"
+        } else {
+            vm.bootOrder.ifBlank { "dc" }.lowercase()
+        }
+        val isLegacyBiosMode = vm.bootloaderMode.startsWith("SEABIOS_") ||
+            vm.bootloaderMode in setOf("QBOOT_FAST", "LINUXBOOT_DMA", "MULTIBOOT_DMA", "PVH_DIRECT", "PXE_NETWORK_BOOT")
         if (isX86Family || isLegacyBiosMode) {
             args.add("-boot")
             args.add(
@@ -1602,26 +1785,52 @@ object QemuCommandBuilder {
             }
         }
 
-        // Display Backend: VNC or SPICE (paired with -display egl-headless,gl=on for VirGL 3D)
+        // Display Backend:
+        // - SDL_NATIVE: Full QEMU `-display sdl,gl=on` (Termux-X11 DISPLAY=:0) when `sdl` is supported by the binary;
+        //   automatically falls back cleanly to triple-buffered VNC SurfaceView on headless binaries!
+        // - SDL2: Hardware-accelerated Android Native SurfaceView (SDL-style direct GPU blit) over local unthrottled RFB
+        // - SPICE: Real libspice-server 60Hz (QXL + streaming-video + max-refresh-rate=60) paired with live in-app VNC preview
+        // - RDP: Live in-app Native SurfaceView + automatic TCP 3389 hostfwd for 60 FPS Windows RDP & Aero Desktop Composition
+        // - VNC: Standard RFB server (compatible with in-app renderer + external VNC clients)
         val port = vm.displayPort.coerceIn(5900, 65535)
-        when (vm.displayBackend.uppercase()) {
-            DISPLAY_SPICE -> {
-                args.add("-spice")
-                args.add("port=$port,addr=127.0.0.1,disable-ticketing=on")
+        val vncIdx = (port - 5900).coerceAtLeast(0)
+        val backendUpper = vm.displayBackend.uppercase()
+        val useNativeSdlGl = backendUpper == DISPLAY_SDL_NATIVE && qemuCapabilities.supportsNativeSdl
+
+        if (useNativeSdlGl) {
+            // Replace any earlier egl-headless display arg so QEMU uses SDL+GL directly on Termux-X11
+            val eglIdx = args.indexOf("egl-headless,gl=on")
+            if (eglIdx > 0 && args[eglIdx - 1] == "-display") {
+                args[eglIdx] = "sdl,gl=on"
+            } else {
+                args.add("-display")
+                args.add("sdl,gl=on")
             }
-            else -> {
-                if (usesHardwareGlInQemu && !emittedEglHeadlessDisplay) {
-                    args.add("-display")
-                    args.add("egl-headless,gl=on")
-                }
-                val vncIdx = (port - 5900).coerceAtLeast(0)
-                args.add("-vnc")
-                args.add("127.0.0.1:$vncIdx")
-                if (!qemuShareDirPath.isNullOrBlank() && File(qemuShareDirPath, "keymaps/en-us").exists()) {
-                    args.add("-k")
-                    args.add("en-us")
-                }
-            }
+            emittedEglHeadlessDisplay = true
+        } else if (usesHardwareGlInQemu && !emittedEglHeadlessDisplay) {
+            args.add("-display")
+            args.add("egl-headless,gl=on")
+        }
+
+        if (backendUpper == DISPLAY_SPICE) {
+            val spicePort = spicePortForDisplayPort(port)
+            args.add("-spice")
+            args.add("port=$spicePort,addr=127.0.0.1,disable-ticketing=on,image-compression=off,streaming-video=all,playback-compression=off,max-refresh-rate=60")
+        }
+
+        val vncOptions = when {
+            backendUpper == DISPLAY_SDL2 || (backendUpper == DISPLAY_SDL_NATIVE && !useNativeSdlGl) ->
+                "127.0.0.1:$vncIdx,share=force-shared,non-adaptive=on"
+            backendUpper == DISPLAY_SPICE || backendUpper == DISPLAY_RDP ->
+                "127.0.0.1:$vncIdx,share=force-shared"
+            else ->
+                "127.0.0.1:$vncIdx"
+        }
+        args.add("-vnc")
+        args.add(vncOptions)
+        if (!qemuShareDirPath.isNullOrBlank() && File(qemuShareDirPath, "keymaps/en-us").exists()) {
+            args.add("-k")
+            args.add("en-us")
         }
 
         // Emulated Network Interface (-netdev user,id=net0 + selectable NIC model with bundled EFI/PXE ROMs)
@@ -1630,7 +1839,11 @@ object QemuCommandBuilder {
         // DNS (fec0::3) or marks Ethernet as "No Internet access" in NCSI.
         if (vm.ethernetEnabled) {
             val netdevBuilder = StringBuilder("user,id=net0,ipv4=on,ipv6=off,net=10.0.2.0/24,host=10.0.2.2,dhcpstart=10.0.2.15,dns=10.0.2.3")
-            val parsedForwards = parseHostForwardRules(vm.portForwardRules)
+            val parsedForwards = parseHostForwardRules(vm.portForwardRules).toMutableList()
+            if (backendUpper == DISPLAY_RDP && parsedForwards.none { it.endsWith("-:3389") }) {
+                val rdpHostPort = rdpHostPortForDisplayPort(port)
+                parsedForwards.add("tcp:127.0.0.1:$rdpHostPort-:3389")
+            }
             for (rule in parsedForwards) {
                 netdevBuilder.append(",hostfwd=").append(rule)
             }
@@ -1676,25 +1889,28 @@ object QemuCommandBuilder {
             args.add("virtio-9p-pci,id=fs0,fsdev=fsdev0,mount_tag=hostshare")
         }
 
-        // Virtual Sound Card Hardware with Real-Time Android Stereo Speaker Bridge (`wav` audiodev)
+        // Virtual Sound Card Hardware with SPICE, PulseAudio (`pa`), and Live Android Stereo Bridge (`wav`)
         val requestedSound = vm.audioDevice.ifBlank { "none" }
         if (requestedSound != "none") {
             val rawBackend = vm.audioBackend.trim().lowercase()
             val safeSoundCard = when {
-                isArm64 && requestedSound in setOf("sb16", "adlib", "cs4231a") -> "intel-hda"
+                isArm64 && requestedSound in setOf("sb16", "adlib", "cs4231a") -> "ich9-intel-hda"
                 requestedSound == "usb-audio" && usbBusName == null -> "virtio-sound-pci"
                 else -> requestedSound
             }
+            val resolvedAudioBackend = when {
+                rawBackend == "spice" && backendUpper == DISPLAY_SPICE -> "spice"
+                rawBackend == "pa" && (!qemuCapabilities.probeSucceeded || qemuCapabilities.supportsPulseAudio) -> "pa"
+                (rawBackend == "android_live" || rawBackend == "wav") && !audioStreamWavPath.isNullOrBlank() -> "wav"
+                rawBackend in SUPPORTED_QEMU_AUDIO_BACKENDS && rawBackend != "android_live" && rawBackend != "wav" && rawBackend != "spice" -> rawBackend
+                rawBackend == "spice" && !audioStreamWavPath.isNullOrBlank() -> "wav"
+                else -> "none"
+            }
             args.add("-audiodev")
-            if ((rawBackend == "android_live" || rawBackend == "wav") && !audioStreamWavPath.isNullOrBlank()) {
+            if (resolvedAudioBackend == "wav" && !audioStreamWavPath.isNullOrBlank()) {
                 args.add("wav,id=snd0,path=${escapeQemuOpt(audioStreamWavPath)},out.fixed-settings=on,out.frequency=44100,out.channels=2,out.format=s16")
             } else {
-                val fallbackBackend = if (rawBackend in SUPPORTED_QEMU_AUDIO_BACKENDS && rawBackend != "android_live" && rawBackend != "wav") {
-                    rawBackend
-                } else {
-                    "none"
-                }
-                args.add("$fallbackBackend,id=snd0")
+                args.add("$resolvedAudioBackend,id=snd0")
             }
             when (safeSoundCard) {
                 "virtio-sound-pci", "virtio-sound" -> {
@@ -1707,7 +1923,13 @@ object QemuCommandBuilder {
                     args.add("-device")
                     args.add(safeSoundCard)
                     args.add("-device")
-                    val hdaCodec = if (!audioStreamWavPath.isNullOrBlank()) "hda-output" else "hda-duplex"
+                    val hdaCodec = if (safeSoundCard == "ich9-intel-hda" || resolvedAudioBackend in setOf("spice", "pa")) {
+                        "hda-duplex"
+                    } else if (!audioStreamWavPath.isNullOrBlank()) {
+                        "hda-output"
+                    } else {
+                        "hda-duplex"
+                    }
                     args.add("$hdaCodec,audiodev=snd0")
                 }
                 "AC97" -> {
@@ -1905,7 +2127,8 @@ object QemuCommandBuilder {
         vm: VirtualMachineEntity,
         primaryPath: String = vm.primaryImageName.ifBlank { "disk.qcow2" },
         driverIsoPath: String? = vm.driverIsoName,
-        uefiBiosPath: String? = vm.uefiBiosName
+        uefiBiosPath: String? = vm.uefiBiosName,
+        qemuCapabilities: QemuCapabilities = QemuCapabilities()
     ): String {
         val sharePath = if (!vm.sharedFolderUri.isNullOrBlank() && vm.sharedFolderMode.equals("virtio-9p", ignoreCase = true)) {
             "/storage/emulated/0/Download/SnapVM_Share"
@@ -1919,7 +2142,8 @@ object QemuCommandBuilder {
             uefiBiosPath = uefiBiosPath,
             qmpSocketPath = "/data/user/0/com.aistudio.snapvmstudio/files/vm_${vm.id}/qmp.sock",
             sharedFolderHostPath = sharePath,
-            qemuShareDirPath = "/data/user/0/com.aistudio.snapvmstudio/files/qemu-share"
+            qemuShareDirPath = "/data/user/0/com.aistudio.snapvmstudio/files/qemu-share",
+            qemuCapabilities = qemuCapabilities
         )
         return cmd.joinToString(" ") { token ->
             if (token.contains(" ") || token.contains("\"")) "\"$token\"" else token

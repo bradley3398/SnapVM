@@ -299,7 +299,15 @@ class ExampleUnitTest {
         assertTrue(winCmd.contains("-mem-prealloc"))
         assertTrue(winCmd.contains("q35,hpet=off"))
         assertFalse(winCmd.contains("-no-hpet"))
-        assertTrue(winCmd.any { it.contains("max,l3-cache=on,migratable=off,+topoext,hv-relaxed,hv-spinlocks=0x1fff,hv-vapic,hv-time") })
+        assertTrue(winCmd.any { it.contains("max,l3-cache=on,migratable=off,hv-relaxed,hv-spinlocks=0x1fff,hv-vapic,hv-time") })
+        assertFalse(winCmd.any { it.contains("+topoext") })
+        val winKvmCmd = QemuCommandBuilder.buildCommand(
+            vm = winX64Vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = true,
+            primaryImagePath = "/sdcard/win10.qcow2"
+        )
+        assertTrue(winKvmCmd.any { it.contains("+topoext") })
         val (fastCores, maskHex) = com.example.engine.ProcTelemetryReader.readPerformanceCpuMask()
         assertTrue(fastCores.isNotEmpty())
         assertTrue(maskHex.startsWith("0x"))
@@ -320,7 +328,7 @@ class ExampleUnitTest {
         assertTrue(i386Cmd[0].endsWith("libqemu-system-i386.so"))
         assertTrue(i386Cmd.contains("pc,hpet=off"))
         assertTrue(i386Cmd.contains("-spice"))
-        assertTrue(i386Cmd.contains("port=5930,addr=127.0.0.1,disable-ticketing=on"))
+        assertTrue(i386Cmd.any { it.startsWith("port=5930,addr=127.0.0.1,disable-ticketing=on") })
     }
 
     @Test
@@ -961,9 +969,15 @@ class ExampleUnitTest {
                 zos.write("[Version]\nSignature=\"\$WINDOWS NT\$\"\n".toByteArray(Charsets.US_ASCII))
                 zos.closeEntry()
             }
+            val mesa7z = File(tmpDir, "mesa3d-25.0-release-msvc.7z").apply {
+                writeBytes("7z-MOCK-HEADER-PAYLOAD".toByteArray(Charsets.US_ASCII))
+            }
+            val sevenZrExe = File(tmpDir, "7zr.exe").apply {
+                writeBytes("MZ-7ZR-STANDALONE-CONSOLE".toByteArray(Charsets.US_ASCII))
+            }
             val outputIso = File(tmpDir, "vm_1_drivers.iso")
             val result = com.example.engine.IsoImagePackager.packageFilesToIso(
-                sourceFiles = listOf(driverExe, driverZip),
+                sourceFiles = listOf(driverExe, driverZip, mesa7z, sevenZrExe),
                 outputIsoFile = outputIso,
                 volumeLabel = "SNAPVM_DRV",
                 readmeText = "SnapVM Test Drivers ISO",
@@ -973,7 +987,7 @@ class ExampleUnitTest {
             assertTrue(outputIso.exists())
             assertTrue(result.isoSizeBytes > 19L * 2048L)
             assertEquals(0L, result.isoSizeBytes % 2048L)
-            assertTrue(result.includedFileCount >= 4) // exe + extracted inf + Install_Drivers.bat + README_DRIVERS.txt
+            assertTrue(result.includedFileCount >= 6)
 
             val bytes = outputIso.readBytes()
             // Sector 16: Primary Volume Descriptor (\x01CD001)
@@ -986,12 +1000,16 @@ class ExampleUnitTest {
             assertEquals(0xFF.toByte(), bytes[18 * 2048])
             assertEquals("CD001", String(bytes, 18 * 2048 + 1, 5, Charsets.US_ASCII))
 
-            // Verify real payloads, auto-generated launcher, and Win7 Aero 3D Enabler are written inside the ISO sectors
+            // Verify real payloads, 7zr.exe auto-extraction (without launching 7zr.exe bare), and LDDM diagnostic
             val isoAscii = String(bytes, Charsets.ISO_8859_1)
             assertTrue(isoAscii.contains("MZ-SNAPVM-DRIVER-PAYLOAD-001"))
             assertTrue(isoAscii.contains("Signature=\"\$WINDOWS NT\$\""))
             assertTrue(isoAscii.contains("qxl-wddm-dod-0.21.exe"))
+            assertTrue(isoAscii.contains("\"%~dp07zr.exe\" x \"%~dp0mesa3d-25.0-release-msvc.7z\""))
+            assertTrue(isoAscii.contains("systemwidedeploy.cmd"))
+            assertFalse(isoAscii.contains("start /wait \"\" \"%~dp07zr.exe\""))
             assertTrue(isoAscii.contains("ForceSoftwareD3D"))
+            assertTrue(isoAscii.contains("findstr /i \"no LDDM\""))
             assertTrue(isoAscii.contains("SnapVM Test Drivers ISO"))
         } finally {
             tmpDir.deleteRecursively()
@@ -1097,11 +1115,175 @@ class ExampleUnitTest {
             }
             val invalidDisk = File(tmpDir, "bad.qcow2").apply { writeText("not a qcow2") }
             assertTrue(com.example.engine.QemuDiskCreator.isValidQcow2Header(validQcow2))
+            assertFalse(com.example.engine.QemuDiskCreator.isQcow2DirtyFlagSet(validQcow2))
             assertFalse(com.example.engine.QemuDiskCreator.isValidQcow2Header(invalidDisk))
+
+            val dirtyQcow2 = File(tmpDir, "dirty.qcow2").apply {
+                val buf = ByteArray(128)
+                val bb = java.nio.ByteBuffer.wrap(buf).order(java.nio.ByteOrder.BIG_ENDIAN)
+                bb.putInt(0, 0x514649FB)
+                bb.putInt(4, 3)
+                bb.putLong(72, 1L) // QCOW2_INCOMPAT_DIRTY_BIT
+                writeBytes(buf)
+            }
+            assertTrue(com.example.engine.QemuDiskCreator.isQcow2DirtyFlagSet(dirtyQcow2))
         } finally {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `verify full vs headless qemu capabilities audio duplex per-arch filters bootloaders profiles and snapvm zip`() {
+        // 1. Parse QEMU -display help & -audiodev help outputs (Full X11 QEMU vs Headless QEMU)
+        val fullDisplayHelp = """
+            Available display backend types:
+            none
+            dbus
+            egl-headless
+            curses
+            sdl
+            gtk
+            vnc
+            spice-app
+        """.trimIndent()
+        val headlessDisplayHelp = """
+            Available display backend types:
+            none
+            egl-headless
+            vnc
+            spice-app
+        """.trimIndent()
+        val fullDisplays = QemuCommandBuilder.parseQemuHelpListOutput(fullDisplayHelp)
+        val headlessDisplays = QemuCommandBuilder.parseQemuHelpListOutput(headlessDisplayHelp)
+        assertTrue("sdl" in fullDisplays && "vnc" in fullDisplays)
+        assertFalse("sdl" in headlessDisplays)
+
+        val fullCaps = com.example.engine.QemuCapabilities(
+            probeSucceeded = true,
+            supportedDisplayBackends = fullDisplays,
+            supportedAudioBackends = setOf("pa", "spice", "wav", "none")
+        )
+        val headlessCaps = com.example.engine.QemuCapabilities(
+            probeSucceeded = true,
+            supportedDisplayBackends = headlessDisplays,
+            supportedAudioBackends = setOf("spice", "wav", "none")
+        )
+        assertTrue(fullCaps.supportsNativeSdl)
+        assertFalse(headlessCaps.supportsNativeSdl)
+        assertTrue(QemuCommandBuilder.availableDisplayBackendOptions(true).any { it.first == QemuCommandBuilder.DISPLAY_SDL_NATIVE })
+        assertFalse(QemuCommandBuilder.availableDisplayBackendOptions(false).any { it.first == QemuCommandBuilder.DISPLAY_SDL_NATIVE })
+
+        // 2. SDL_NATIVE emits -display sdl,gl=on on full QEMU and falls back cleanly on headless QEMU
+        val sdlVm = VirtualMachineEntity(
+            name = "Linux SDL GL",
+            osFamily = "Linux",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 2048,
+            primaryImageUri = "/sdcard/linux.qcow2",
+            primaryImageName = "linux.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 10_000_000_000L,
+            displayBackend = QemuCommandBuilder.DISPLAY_SDL_NATIVE,
+            vgaCard = "virtio-vga",
+            virglOpenGlEs = true,
+            enable3dAcceleration = true,
+            audioDevice = "ich9-intel-hda",
+            audioBackend = "pa"
+        )
+        val fullSdlCmd = QemuCommandBuilder.buildCommand(
+            vm = sdlVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/linux.qcow2",
+            qemuCapabilities = fullCaps
+        )
+        assertTrue(fullSdlCmd.contains("sdl,gl=on"))
+        assertTrue(fullSdlCmd.contains("pa,id=snd0"))
+        assertTrue(fullSdlCmd.contains("ich9-intel-hda"))
+        assertTrue(fullSdlCmd.contains("hda-duplex,audiodev=snd0"))
+
+        val headlessFallbackCmd = QemuCommandBuilder.buildCommand(
+            vm = sdlVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/linux.qcow2",
+            qemuCapabilities = headlessCaps
+        )
+        assertFalse(headlessFallbackCmd.contains("sdl,gl=on"))
+        assertTrue(headlessFallbackCmd.contains("-vnc"))
+
+        // 3. SPICE audio wiring (-audiodev spice,id=snd0 + ich9-intel-hda + hda-duplex)
+        val spiceAudioCmd = QemuCommandBuilder.buildCommand(
+            vm = sdlVm.copy(displayBackend = QemuCommandBuilder.DISPLAY_SPICE, audioBackend = "spice"),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/linux.qcow2",
+            qemuCapabilities = fullCaps
+        )
+        assertTrue(spiceAudioCmd.contains("spice,id=snd0"))
+        assertTrue(spiceAudioCmd.contains("ich9-intel-hda"))
+        assertTrue(spiceAudioCmd.contains("hda-duplex,audiodev=snd0"))
+
+        // 4. Per-architecture strict device filtering (never mix incompatible ARM64 / x86 devices)
+        val armGpus = QemuCommandBuilder.vgaCardOptionsForArch(QemuCommandBuilder.ARCH_AARCH64).map { it.first }
+        val x64Gpus = QemuCommandBuilder.vgaCardOptionsForArch(QemuCommandBuilder.ARCH_X86_64).map { it.first }
+        assertTrue("ramfb" in armGpus && "virtio-gpu-pci" in armGpus)
+        assertFalse("vmware-svga" in armGpus)
+        assertFalse("cirrus-vga" in armGpus)
+        assertFalse("ramfb" in x64Gpus)
+        assertTrue("qxl-vga" in x64Gpus && "virtio-vga" in x64Gpus)
+
+        val armCpus = QemuCommandBuilder.cpuModelOptionsForArch(QemuCommandBuilder.ARCH_AARCH64).map { it.first }
+        val x64Cpus = QemuCommandBuilder.cpuModelOptionsForArch(QemuCommandBuilder.ARCH_X86_64).map { it.first }
+        assertTrue("SNAPDRAGON_X2_ELITE" in armCpus)
+        assertFalse("Skylake-Client" in armCpus)
+        assertFalse("SNAPDRAGON_X2_ELITE" in x64Cpus)
+        assertTrue("Skylake-Client" in x64Cpus)
+
+        val armBoots = QemuCommandBuilder.bootloaderOptionsForArch(QemuCommandBuilder.ARCH_AARCH64).map { it.first }
+        val x64Boots = QemuCommandBuilder.bootloaderOptionsForArch(QemuCommandBuilder.ARCH_X86_64).map { it.first }
+        val i386Boots = QemuCommandBuilder.bootloaderOptionsForArch(QemuCommandBuilder.ARCH_I386).map { it.first }
+        assertFalse("SEABIOS_LEGACY" in armBoots)
+        assertTrue("UEFI_EDK2_NVRAM" in armBoots && "PXE_NETWORK_BOOT" in armBoots)
+        assertTrue("LINUXBOOT_DMA" in x64Boots && "MULTIBOOT_DMA" in x64Boots && "PVH_DIRECT" in x64Boots)
+        assertTrue("UEFI_I386_SECURE" in i386Boots)
+
+        // PXE network boot prioritizes NIC ('n') in -boot order=ncd
+        val pxeCmd = QemuCommandBuilder.buildCommand(
+            vm = sdlVm.copy(bootloaderMode = "PXE_NETWORK_BOOT"),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/linux.qcow2"
+        )
+        assertTrue(pxeCmd.any { it.startsWith("order=ncd") })
+
+        // 5. One-Tap 3-Way Performance Profiles (Eco / Balanced / Max Turbo)
+        val armVm = sdlVm.copy(architecture = QemuCommandBuilder.ARCH_AARCH64, cpuExtraFlags = "pmu=off")
+        val ecoVm = com.example.viewmodel.VmPerformanceTier.applyToVm(armVm, com.example.viewmodel.VmPerformanceTier.ECO)
+        assertEquals(2, ecoVm.cpuCores)
+        assertEquals(128, ecoVm.tcgTbSizeMb)
+        assertEquals(com.example.viewmodel.VmPerformanceTier.ECO, com.example.viewmodel.VmPerformanceTier.fromVm(ecoVm))
+
+        val balancedVm = com.example.viewmodel.VmPerformanceTier.applyToVm(armVm, com.example.viewmodel.VmPerformanceTier.BALANCED)
+        assertEquals(4, balancedVm.cpuCores)
+        assertEquals(256, balancedVm.tcgTbSizeMb)
+        assertEquals(com.example.viewmodel.VmPerformanceTier.BALANCED, com.example.viewmodel.VmPerformanceTier.fromVm(balancedVm))
+
+        val turboVm = com.example.viewmodel.VmPerformanceTier.applyToVm(armVm, com.example.viewmodel.VmPerformanceTier.MAX_TURBO)
+        assertEquals(6, turboVm.cpuCores)
+        assertEquals(512, turboVm.tcgTbSizeMb)
+        assertTrue(turboVm.cpuExtraFlags.contains("pauth-impdef=on"))
+        assertEquals(com.example.viewmodel.VmPerformanceTier.MAX_TURBO, com.example.viewmodel.VmPerformanceTier.fromVm(turboVm))
+
+        // 6. .snapvm package filename sanitization (full JSON + vars.fd ZIP round-trip tested in ExampleRobolectricTest)
+        assertEquals(
+            "Linux_SDL_GL.snapvm",
+            com.example.engine.SnapVmPackageManager.sanitizeExportFileName("Linux SDL/GL?!")
+        )
+    }
 }
+
 
 

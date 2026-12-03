@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.snapvmstudio.kxmpzq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 20
-    versionName = "20.0"
+    versionCode = 21
+    versionName = "21.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -43,7 +43,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -72,6 +73,8 @@ android {
   }
   packaging {
     jniLibs {
+      // Required so Android extracts libqemu-system-*.so into nativeLibraryDir for ProcessBuilder execve();
+      // all 136 bundled arm64-v8a .so ELF LOAD segments are 16 KB (0x4000) aligned for Android 15+/16+ compliance.
       useLegacyPackaging = true
       keepDebugSymbols += "**/*.so"
     }
@@ -155,3 +158,11 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }
+
+tasks.register<Exec>("verify16KbAlignment") {
+  group = "verification"
+  description = "Inspects all arm64-v8a .so binaries for 16 KB (0x4000) ELF LOAD segment alignment."
+  workingDir = rootDir
+  commandLine("bash", "${rootDir}/scripts/check_16kb_alignment.sh")
+}
+

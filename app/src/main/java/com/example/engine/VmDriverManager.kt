@@ -41,24 +41,24 @@ enum class VmDriverPackageId(
     val supportedArchs: Set<String> = setOf("x86_64", "i386", "aarch64")
 ) {
     SPICE_QXL_AERO_TOOLS(
-        title = "QXL WDDM-DOD + SPICE Guest Tools (Win7/10 Aero Ready)",
-        subtitle = "Exact driver bundle for QXL WDDM Dod (qxl-vga). Installs QXL-WDDM-DOD, QXL XDDM, SPICE vdagent, seamless mouse & high-res WDDM display (zero Code 43).",
+        title = "QXL Display + SPICE Guest Tools (Win7 XDDM / Win8-11 WDDM)",
+        subtitle = "Official SPICE tools for qxl-vga: installs QXL XDDM (high-res 2D, zero Code 43) on Windows 7, QXL-WDDM-DOD on Windows 8/10/11, plus SPICE vdagent & seamless mouse.",
         fileName = "spice-guest-tools-latest.exe",
         category = VmDriverCategory.GRAPHICS_AERO,
         primaryUrl = "https://www.spice-space.org/download/windows/spice-guest-tools/spice-guest-tools-latest.exe",
         approxSizeLabel = "~6 MB",
-        targetOsHint = "QXL WDDM Dod • Windows 7 / 8 / 10 (x64 & x86)",
+        targetOsHint = "QXL • Windows 7 (XDDM 2D) / 8-11 (WDDM-DOD)",
         supportedArchs = setOf("x86_64", "i386")
     ),
     QXL_WDDM_DOD_STANDALONE(
-        title = "QXL-WDDM-DOD 0.21 Standalone Display Driver",
-        subtitle = "Direct standalone QXL WDDM Display-Only Driver (for qxl-vga 128MB) — ideal for Windows 7 / 8 / 10 WDDM desktop composition.",
+        title = "QXL-WDDM-DOD 0.21 Standalone Display Driver (Win8/10/11)",
+        subtitle = "Direct standalone QXL WDDM Display-Only Driver (for qxl-vga 128MB) — requires Windows 8 / 8.1 / 10 / 11 (Windows 7 uses XDDM via SPICE Guest Tools).",
         fileName = "qxl-wddm-dod-0.21.exe",
         category = VmDriverCategory.GRAPHICS_AERO,
         primaryUrl = "https://www.spice-space.org/download/windows/qxl-wddm-dod/qxl-wddm-dod-0.21/qxl-wddm-dod-0.21.exe",
         fallbackUrl = "https://www.spice-space.org/download/windows/spice-guest-tools/spice-guest-tools-latest.exe",
         approxSizeLabel = "~2 MB",
-        targetOsHint = "QXL WDDM Dod • Windows 7 / 10 (x64 & x86)",
+        targetOsHint = "QXL WDDM-DOD • Windows 8 / 10 / 11 (x64 & x86)",
         supportedArchs = setOf("x86_64", "i386")
     ),
     VIRTIO_GPU_3D_VIRGL_WDDM(
@@ -71,18 +71,18 @@ enum class VmDriverPackageId(
         githubLatestApiRepo = "utmapp/virtio-gpu-wddm-dod",
         githubAssetPattern = ".zip",
         approxSizeLabel = "~8 MB",
-        targetOsHint = "VirtIO-GPU / VGA-GL 3D • Windows 7 / 10 / 11",
+        targetOsHint = "VirtIO-GPU / VGA-GL 3D • Windows 8 / 10 / 11",
         supportedArchs = setOf("x86_64", "i386", "aarch64")
     ),
     MESA3D_AERO_DIRECTX_OPENGL(
-        title = "Mesa3D DirectX 9-12 & OpenGL 4.6 (Aero / 3D Accelerator)",
-        subtitle = "Live GitHub release of Mesa3D for Windows (MSVC). Enables OpenGL 4.6, D3D9/D3D11 software & Gallium 3D acceleration for Aero apps and games on any GPU.",
+        title = "Mesa3D DirectX 9-12 & OpenGL 4.6 (Auto-Extracted via 7zr.exe)",
+        subtitle = "Live GitHub release of Mesa3D for Windows (MSVC). Auto-bundles official 7zr.exe so Install_Drivers.bat extracts & deploys OpenGL 4.6 / D3D9-11 for 3D apps and games on Win7/10/11.",
         fileName = "mesa3d-win-latest.7z",
         category = VmDriverCategory.GRAPHICS_AERO,
         primaryUrl = "https://github.com/pal1000/mesa-dist-win/releases",
         githubLatestApiRepo = "pal1000/mesa-dist-win",
         githubAssetPattern = "release-msvc",
-        approxSizeLabel = "~38 MB",
+        approxSizeLabel = "~60 MB",
         targetOsHint = "All GPUs • Windows 7 / 10 / 11 (x64 & x86)",
         supportedArchs = setOf("x86_64", "i386")
     ),
@@ -648,11 +648,11 @@ class VmDriverManager(
                         onComplete(existingIso, "Mounted downloaded ISO '${existingIso.name}' on '${vm.name}'")
                         return@launch
                     }
-                    // Still allow building the Windows 7 Aero Glass & 3D Enabler helper ISO immediately
+                    // Still allow building the Display WDDM/LDDM Diagnostics helper ISO immediately
                     val helperResult = packageAllDownloadedForVmSync(vm, filesOverride = emptyList())
                     onComplete(
                         helperResult.isoFile,
-                        "Built & mounted Aero 3D Enabler ISO '${helperResult.isoFile.name}' — run Enable_Win7_Aero_3D.bat inside Windows, or download SoftGPU/Mesa3D to add full 3D drivers!"
+                        "Built & mounted Driver Helper ISO '${helperResult.isoFile.name}' — download SPICE QXL + Mesa3D and tap Build & Mount ISO to bundle auto-extracted 3D/display drivers."
                     )
                     return@launch
                 }
@@ -684,8 +684,16 @@ class VmDriverManager(
         return try {
             val outIso = packagedIsoFile(vm.id)
             val safeVol = "SNAPVM_DRV_${vm.id}"
+            val stagedInputs = filesOverride.toMutableList()
+            val needs7zExtractor = stagedInputs.any { it.name.endsWith(".7z", ignoreCase = true) } &&
+                stagedInputs.none { it.name.equals("7zr.exe", ignoreCase = true) }
+            if (needs7zExtractor) {
+                ensureSevenZipExtractorSync()?.let { sevenZr ->
+                    stagedInputs.add(sevenZr)
+                }
+            }
             val result = IsoImagePackager.packageFilesToIso(
-                sourceFiles = filesOverride,
+                sourceFiles = stagedInputs,
                 outputIsoFile = outIso,
                 volumeLabel = safeVol,
                 extractZipArchives = true
@@ -696,12 +704,63 @@ class VmDriverManager(
                     isoPath = result.isoFile.absolutePath,
                     isoFileName = result.isoFile.name,
                     isoSizeBytes = result.isoSizeBytes,
-                    includedFiles = filesOverride.map { f -> f.name }
+                    includedFiles = stagedInputs.map { f -> f.name }
                 ))
             }
             result
         } finally {
             _isPackagingForVm.update { it + (vm.id to false) }
+        }
+    }
+
+    /**
+     * Downloads and caches the official standalone 7-Zip console extractor (`7zr.exe`, ~600 KB)
+     * from 7-zip.org so Windows 7/8/10/11 guests can automatically extract `.7z` driver archives
+     * (such as Mesa3D) directly from `Install_Drivers.bat` without needing pre-installed 7-Zip.
+     */
+    private fun ensureSevenZipExtractorSync(): File? {
+        val toolsDir = File(File(context.filesDir, "vm_drivers"), "tools").apply { mkdirs() }
+        val target = File(toolsDir, "7zr.exe")
+        if (target.exists() && target.length() > 100_000L && isValidPeExecutable(target)) {
+            return target
+        }
+        val part = File(toolsDir, "7zr.exe.part")
+        return try {
+            val req = Request.Builder()
+                .url("https://www.7-zip.org/a/7zr.exe")
+                .header("User-Agent", "SnapVM-Studio/11.1.4 (Android; OkHttp)")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body ?: return null
+                FileOutputStream(part).use { fos ->
+                    body.byteStream().copyTo(fos, 32768)
+                }
+            }
+            if (part.exists() && part.length() > 100_000L && isValidPeExecutable(part)) {
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) {
+                    part.copyTo(target, overwrite = true)
+                    part.delete()
+                }
+                target
+            } else {
+                part.delete()
+                null
+            }
+        } catch (_: Exception) {
+            part.delete()
+            null
+        }
+    }
+
+    private fun isValidPeExecutable(file: File): Boolean {
+        return try {
+            val header = ByteArray(2)
+            file.inputStream().use { it.read(header) }
+            header[0] == 'M'.code.toByte() && header[1] == 'Z'.code.toByte()
+        } catch (_: Exception) {
+            false
         }
     }
 

@@ -32,4 +32,49 @@ class ExampleRobolectricTest {
         assertEquals(0, snapshot.ramRssMb)
         assertEquals(0, snapshot.threadCount)
     }
+
+    @Test
+    fun `snapvm package zip export and import preserves config and vars fd nvram`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val vm = com.example.data.VirtualMachineEntity(
+            name = "Windows 11 ARM64 Turbo",
+            osFamily = "Windows",
+            engineType = com.example.engine.VirtualizationEngineType.QEMU,
+            architecture = com.example.engine.QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 6,
+            ramLimitMb = 4096,
+            primaryImageUri = "/sdcard/win11.qcow2",
+            primaryImageName = "win11.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 20_000_000_000L,
+            tcgTbSizeMb = 512,
+            cpuExtraFlags = "pmu=off,pauth-impdef=on",
+            audioDevice = "ich9-intel-hda",
+            audioBackend = "spice"
+        )
+        val fakeNvram = java.io.File(context.cacheDir, "vm_1_aarch64_vars.fd").apply {
+            writeBytes(byteArrayOf(0x55, 0xAA.toByte(), 0x12, 0x34, 0x56, 0x78))
+        }
+        val restoredNvram = java.io.File(context.cacheDir, "restored_vars.fd")
+        try {
+            val zipOut = java.io.ByteArrayOutputStream()
+            val includedNvram = com.example.engine.SnapVmPackageManager.writeSnapVmZip(zipOut, vm, fakeNvram)
+            org.junit.Assert.assertTrue(includedNvram)
+
+            val imported = com.example.engine.SnapVmPackageManager.readSnapVmZip(
+                java.io.ByteArrayInputStream(zipOut.toByteArray()),
+                restoredNvram
+            )
+            org.junit.Assert.assertTrue(imported.success)
+            assertEquals(vm.name, imported.vm?.name)
+            assertEquals(6, imported.vm?.cpuCores)
+            assertEquals(512, imported.vm?.tcgTbSizeMb)
+            assertEquals("spice", imported.vm?.audioBackend)
+            org.junit.Assert.assertTrue(imported.restoredNvramTempFile?.exists() == true)
+            assertEquals(6L, imported.restoredNvramTempFile?.length())
+        } finally {
+            fakeNvram.delete()
+            restoredNvram.delete()
+        }
+    }
 }

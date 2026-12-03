@@ -22,6 +22,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.Inflater
@@ -38,14 +39,20 @@ sealed interface VncConnectionState {
 }
 
 /**
- * High-Performance Pure-Kotlin RFB 3.8 / 3.3 VNC client tuned for 60 FPS YouTube & Desktop playback:
- * - Zero-allocation double-buffered reusable Bitmaps (eliminates per-frame GC stalls)
- * - Turbo Video 16-bit RGB565 mode using native C++ `Bitmap.copyPixelsFromBuffer` (50% less bandwidth, zero pixel-loop overhead)
+ * High-Performance Pure-Kotlin RFB 3.8 / 3.3 VNC client tuned for buttery-smooth 60–120 Hz display output:
+ * - Triple-buffered reusable Bitmaps (zero per-frame GC stalls, zero HWUI RenderThread texture contention)
+ * - Full-duplex pipelined FramebufferUpdateRequest sent immediately after reading each frame (before bitmap blit)
+ * - Direct Native SurfaceView frame callback (`addNativeFrameListener`) for SDL-style hardware `lockHardwareCanvas()`
+ *   rendering with ZERO Jetpack Compose main-thread recompositions per frame
+ * - Turbo Video 16-bit RGB565 mode using native C++ `Bitmap.copyPixelsFromBuffer` (50% less bandwidth)
  * - TrueColor 32-bit ARGB_8888 mode with Zlib (encoding 6) + CopyRect (encoding 1) + Raw (encoding 0)
- * - DesktopSize (-223) dynamic resize + LastRect (-224)
- * - Live FPS telemetry counter + Bidirectional Clipboard sync (`ClientCutText` / `ServerCutText`)
+ * - DesktopSize (-223) dynamic resize + LastRect (-224) + Bidirectional Clipboard sync
  */
 class VncClient(private val scope: CoroutineScope) {
+
+    fun interface NativeFrameListener {
+        fun onFrameReady(bitmap: Bitmap, width: Int, height: Int)
+    }
 
     private val _connectionState = MutableStateFlow<VncConnectionState>(VncConnectionState.Disconnected)
     val connectionState: StateFlow<VncConnectionState> = _connectionState.asStateFlow()
@@ -56,7 +63,7 @@ class VncClient(private val scope: CoroutineScope) {
     private val _currentFps = MutableStateFlow(0)
     val currentFps: StateFlow<Int> = _currentFps.asStateFlow()
 
-    private val _targetFps = MutableStateFlow(60)
+    private val _targetFps = MutableStateFlow(120)
     val targetFps: StateFlow<Int> = _targetFps.asStateFlow()
 
     private val _turboVideoMode = MutableStateFlow(true)
@@ -65,8 +72,12 @@ class VncClient(private val scope: CoroutineScope) {
     private val _guestClipboardText = MutableStateFlow<String?>(null)
     val guestClipboardText: StateFlow<String?> = _guestClipboardText.asStateFlow()
 
+    private val nativeFrameListeners = CopyOnWriteArrayList<NativeFrameListener>()
+    private val latestNativeBitmapRef = AtomicReference<Bitmap?>(null)
+
     private var socket: Socket? = null
     private var outStream: DataOutputStream? = null
+    private val outputWriteLock = Any()
     private var readerJob: Job? = null
     private var writerJob: Job? = null
     @Volatile
@@ -96,12 +107,30 @@ class VncClient(private val scope: CoroutineScope) {
     private val _activeButtonMask = MutableStateFlow(0)
     val activeButtonMask: StateFlow<Int> = _activeButtonMask.asStateFlow()
 
+    fun currentFramebufferSize(): Pair<Int, Int> = fbWidth to fbHeight
+
+    fun latestNativeBitmap(): Bitmap? = latestNativeBitmapRef.get()
+
+    fun addNativeFrameListener(listener: NativeFrameListener) {
+        if (!nativeFrameListeners.contains(listener)) {
+            nativeFrameListeners.add(listener)
+        }
+        val bmp = latestNativeBitmapRef.get()
+        if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+            listener.onFrameReady(bmp, bmp.width, bmp.height)
+        }
+    }
+
+    fun removeNativeFrameListener(listener: NativeFrameListener) {
+        nativeFrameListeners.remove(listener)
+    }
+
     fun setTurboVideoMode(enabled: Boolean) {
         if (_turboVideoMode.value == enabled) return
         _turboVideoMode.value = enabled
         val isLive = _connectionState.value is VncConnectionState.Connected
         if (isLive) {
-            connect(lastHost, lastPort, retryDurationMs = 5000L)
+            connect(lastHost, lastPort, retryDurationMs = 5000L, preserveLastFrame = true)
         }
     }
 
@@ -152,7 +181,8 @@ class VncClient(private val scope: CoroutineScope) {
                     try {
                         val candidate = Socket()
                         candidate.tcpNoDelay = true
-                        candidate.receiveBufferSize = 512 * 1024
+                        candidate.receiveBufferSize = 1024 * 1024
+                        candidate.sendBufferSize = 64 * 1024
                         candidate.soTimeout = 10000
                         candidate.connect(InetSocketAddress(host, port), 1500)
                         sock = candidate
@@ -162,14 +192,14 @@ class VncClient(private val scope: CoroutineScope) {
                         if (elapsed >= retryDurationMs) {
                             throw e
                         }
-                        delay(350L)
+                        delay(250L)
                     }
                 }
 
                 val connectedSocket = sock ?: throw (lastConnectError ?: IllegalStateException("VNC socket cancelled"))
                 socket = connectedSocket
 
-                val input = DataInputStream(BufferedInputStream(connectedSocket.getInputStream(), 262144))
+                val input = DataInputStream(BufferedInputStream(connectedSocket.getInputStream(), 524288))
                 val output = DataOutputStream(BufferedOutputStream(connectedSocket.getOutputStream(), 16384))
                 outStream = output
 
@@ -181,10 +211,12 @@ class VncClient(private val scope: CoroutineScope) {
                     throw IllegalStateException("Invalid RFB server banner: $serverVersion")
                 }
                 val is38 = serverVersion.contains("003.008")
-                output.write(
-                    (if (is38) "RFB 003.008\n" else "RFB 003.003\n").toByteArray(StandardCharsets.US_ASCII)
-                )
-                output.flush()
+                synchronized(outputWriteLock) {
+                    output.write(
+                        (if (is38) "RFB 003.008\n" else "RFB 003.003\n").toByteArray(StandardCharsets.US_ASCII)
+                    )
+                    output.flush()
+                }
 
                 // 2. Security handshake (None = type 1)
                 if (is38) {
@@ -200,8 +232,10 @@ class VncClient(private val scope: CoroutineScope) {
                     if (!types.contains(1.toByte())) {
                         throw IllegalStateException("VNC server requires unsupported authentication")
                     }
-                    output.writeByte(1) // Security Type: None
-                    output.flush()
+                    synchronized(outputWriteLock) {
+                        output.writeByte(1) // Security Type: None
+                        output.flush()
+                    }
 
                     val secResult = input.readInt()
                     if (secResult != 0) {
@@ -215,8 +249,10 @@ class VncClient(private val scope: CoroutineScope) {
                 }
 
                 // 3. ClientInit (shared-flag = 1)
-                output.writeByte(1)
-                output.flush()
+                synchronized(outputWriteLock) {
+                    output.writeByte(1)
+                    output.flush()
+                }
 
                 // 4. ServerInit
                 var width = input.readUnsignedShort().coerceIn(64, 4096)
@@ -240,64 +276,74 @@ class VncClient(private val scope: CoroutineScope) {
                 // 5. SetPixelFormat:
                 // Turbo Video = 16-bit RGB565 little-endian (native Android Bitmap.Config.RGB_565 layout!)
                 // TrueColor = 32-bit BGRA little-endian (full 24-bit color)
-                output.writeByte(0) // Message Type 0: SetPixelFormat
-                output.write(ByteArray(3))
-                if (useRgb565) {
-                    output.writeByte(16) // bits-per-pixel
-                    output.writeByte(16) // depth
-                    output.writeByte(0) // little-endian
-                    output.writeByte(1) // true-colour
-                    output.writeShort(31) // red-max (5 bits)
-                    output.writeShort(63) // green-max (6 bits)
-                    output.writeShort(31) // blue-max (5 bits)
-                    output.writeByte(11) // red-shift
-                    output.writeByte(5) // green-shift
-                    output.writeByte(0) // blue-shift
-                } else {
-                    output.writeByte(32) // bits-per-pixel
-                    output.writeByte(24) // depth
-                    output.writeByte(0) // little-endian
-                    output.writeByte(1) // true-colour
-                    output.writeShort(255) // red-max
-                    output.writeShort(255) // green-max
-                    output.writeShort(255) // blue-max
-                    output.writeByte(16) // red-shift
-                    output.writeByte(8) // green-shift
-                    output.writeByte(0) // blue-shift
+                synchronized(outputWriteLock) {
+                    output.writeByte(0) // Message Type 0: SetPixelFormat
+                    output.write(ByteArray(3))
+                    if (useRgb565) {
+                        output.writeByte(16) // bits-per-pixel
+                        output.writeByte(16) // depth
+                        output.writeByte(0) // little-endian
+                        output.writeByte(1) // true-colour
+                        output.writeShort(31) // red-max (5 bits)
+                        output.writeShort(63) // green-max (6 bits)
+                        output.writeShort(31) // blue-max (5 bits)
+                        output.writeByte(11) // red-shift
+                        output.writeByte(5) // green-shift
+                        output.writeByte(0) // blue-shift
+                    } else {
+                        output.writeByte(32) // bits-per-pixel
+                        output.writeByte(24) // depth
+                        output.writeByte(0) // little-endian
+                        output.writeByte(1) // true-colour
+                        output.writeShort(255) // red-max
+                        output.writeShort(255) // green-max
+                        output.writeShort(255) // blue-max
+                        output.writeByte(16) // red-shift
+                        output.writeByte(8) // green-shift
+                        output.writeByte(0) // blue-shift
+                    }
+                    output.write(ByteArray(3))
+                    output.flush()
                 }
-                output.write(ByteArray(3))
-                output.flush()
 
                 // 6. SetEncodings:
-                // In Turbo Video mode over local loopback (127.0.0.1), uncompressed 16-bit Raw + CopyRect
-                // avoids zlib CPU overhead on both QEMU and Android so YouTube hits maximum FPS!
-                // In TrueColor 32-bit mode, include Zlib (6) for compressed desktop transfers.
-                output.writeByte(2) // Message Type 2: SetEncodings
-                output.writeByte(0) // padding
-                if (useRgb565) {
-                    output.writeShort(4)
-                    output.writeInt(1) // CopyRect
-                    output.writeInt(0) // Raw (zero-CPU-overhead native RGB565 blit!)
-                    output.writeInt(-223) // DesktopSize
-                    output.writeInt(-224) // LastRect
-                } else {
-                    output.writeShort(5)
-                    output.writeInt(1) // CopyRect
-                    output.writeInt(6) // Zlib
-                    output.writeInt(0) // Raw
-                    output.writeInt(-223) // DesktopSize
-                    output.writeInt(-224) // LastRect
+                // Over local loopback (127.0.0.1), uncompressed 16-bit Raw + CopyRect avoids zlib CPU overhead
+                // on both QEMU and Android so desktop dragging & video achieve peak FPS!
+                synchronized(outputWriteLock) {
+                    output.writeByte(2) // Message Type 2: SetEncodings
+                    output.writeByte(0) // padding
+                    if (useRgb565) {
+                        output.writeShort(4)
+                        output.writeInt(1) // CopyRect
+                        output.writeInt(0) // Raw (zero-CPU-overhead native RGB565 blit!)
+                        output.writeInt(-223) // DesktopSize
+                        output.writeInt(-224) // LastRect
+                    } else {
+                        output.writeShort(5)
+                        output.writeInt(1) // CopyRect
+                        output.writeInt(6) // Zlib
+                        output.writeInt(0) // Raw
+                        output.writeInt(-223) // DesktopSize
+                        output.writeInt(-224) // LastRect
+                    }
+                    output.flush()
                 }
-                output.flush()
 
                 _connectionState.value = VncConnectionState.Connected(width, height, desktopName)
 
+                // Triple-buffered reusable Bitmaps eliminate RenderThread texture contention
                 val bmpConfig = if (useRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
-                var bmpA = Bitmap.createBitmap(width, height, bmpConfig)
-                var bmpB = Bitmap.createBitmap(width, height, bmpConfig)
-                var imgA = bmpA.asImageBitmap()
-                var imgB = bmpB.asImageBitmap()
-                var useBufA = true
+                var bmps = arrayOf(
+                    Bitmap.createBitmap(width, height, bmpConfig),
+                    Bitmap.createBitmap(width, height, bmpConfig),
+                    Bitmap.createBitmap(width, height, bmpConfig)
+                )
+                var imgs = arrayOf(
+                    bmps[0].asImageBitmap(),
+                    bmps[1].asImageBitmap(),
+                    bmps[2].asImageBitmap()
+                )
+                var bufIdx = 0
 
                 // Persistent backing stores (zero per-frame heap allocation!)
                 var rgb565Bytes = if (useRgb565) ByteArray(width * height * 2) else ByteArray(0)
@@ -308,10 +354,10 @@ class VncClient(private val scope: CoroutineScope) {
                 var zlibUncompressed = ByteArray(65536)
 
                 // Initial full framebuffer request
-                sendFramebufferUpdateRequest(output, incremental = false, width = width, height = height)
-                connectedSocket.soTimeout = 30000
+                sendFramebufferUpdateRequestLocked(output, incremental = false, width = width, height = height)
+                connectedSocket.soTimeout = 2500
 
-                // Single ordered writer coroutine so KeyEvent down/up, PointerEvent, and UpdateRequests never race
+                // Single ordered writer coroutine for pointer/key/clipboard events (synchronized with outputWriteLock)
                 writerJob?.cancel()
                 writerJob = launch(Dispatchers.IO) {
                     try {
@@ -331,9 +377,13 @@ class VncClient(private val scope: CoroutineScope) {
                     val msgType = try {
                         input.readUnsignedByte()
                     } catch (_: SocketTimeoutException) {
-                        // Static screen (e.g. UEFI "Press any key" prompt or idle desktop): stay connected and probe incrementally
-                        sessionWriteChannel.trySend { out ->
-                            sendFramebufferUpdateRequest(out, incremental = true, width = width, height = height)
+                        // Static screen or missed update tick: immediately re-probe incrementally
+                        sendFramebufferUpdateRequestLocked(output, incremental = true, width = width, height = height)
+                        val now = System.currentTimeMillis()
+                        if (now - windowStartMs >= 1200L) {
+                            _currentFps.value = 0
+                            framesInWindow = 0
+                            windowStartMs = now
                         }
                         continue
                     }
@@ -546,10 +596,17 @@ class VncClient(private val scope: CoroutineScope) {
                                         height = newH
                                         fbWidth = newW
                                         fbHeight = newH
-                                        bmpA = Bitmap.createBitmap(newW, newH, bmpConfig)
-                                        bmpB = Bitmap.createBitmap(newW, newH, bmpConfig)
-                                        imgA = bmpA.asImageBitmap()
-                                        imgB = bmpB.asImageBitmap()
+                                        bmps = arrayOf(
+                                            Bitmap.createBitmap(newW, newH, bmpConfig),
+                                            Bitmap.createBitmap(newW, newH, bmpConfig),
+                                            Bitmap.createBitmap(newW, newH, bmpConfig)
+                                        )
+                                        imgs = arrayOf(
+                                            bmps[0].asImageBitmap(),
+                                            bmps[1].asImageBitmap(),
+                                            bmps[2].asImageBitmap()
+                                        )
+                                        bufIdx = 0
                                         rgb565Bytes = if (useRgb565) ByteArray(newW * newH * 2) else ByteArray(0)
                                         rgb565Buffer = ByteBuffer.wrap(rgb565Bytes)
                                         argb32Pixels = if (!useRgb565) IntArray(newW * newH) else IntArray(0)
@@ -568,17 +625,42 @@ class VncClient(private val scope: CoroutineScope) {
                                 }
                             }
 
+                            // FULL-DUPLEX PIPELINING: Request the next frame from QEMU *immediately*
+                            // BEFORE blitting the current frame to Bitmap/SurfaceView so QEMU scans the
+                            // next dirty frame in parallel with Android's GPU upload!
+                            sendFramebufferUpdateRequestLocked(
+                                output,
+                                incremental = !resizedThisUpdate,
+                                width = width,
+                                height = height
+                            )
+
                             if (hadVisualRect || resizedThisUpdate) {
-                                val targetBmp = if (useBufA) bmpA else bmpB
-                                val targetImg = if (useBufA) imgA else imgB
+                                val targetBmp = bmps[bufIdx]
+                                val targetImg = imgs[bufIdx]
                                 if (useRgb565) {
                                     rgb565Buffer.rewind()
                                     targetBmp.copyPixelsFromBuffer(rgb565Buffer)
                                 } else {
                                     targetBmp.setPixels(argb32Pixels, 0, width, 0, 0, width, height)
                                 }
-                                _framebuffer.value = targetImg
-                                useBufA = !useBufA
+                                latestNativeBitmapRef.set(targetBmp)
+                                bufIdx = (bufIdx + 1) % bmps.size
+
+                                // Push directly to Native Hardware SurfaceView listeners (ZERO Compose recomposition!)
+                                val hasNativeSurface = nativeFrameListeners.isNotEmpty()
+                                if (hasNativeSurface) {
+                                    for (listener in nativeFrameListeners) {
+                                        listener.onFrameReady(targetBmp, width, height)
+                                    }
+                                    // Keep Compose fallback primed only on first frame / resize so parent composables
+                                    // never recompose 60 times/sec while Native SurfaceView is rendering!
+                                    if (_framebuffer.value == null || resizedThisUpdate) {
+                                        _framebuffer.value = targetImg
+                                    }
+                                } else {
+                                    _framebuffer.value = targetImg
+                                }
 
                                 framesInWindow++
                                 val now = System.currentTimeMillis()
@@ -589,32 +671,19 @@ class VncClient(private val scope: CoroutineScope) {
                                     windowStartMs = now
                                 }
 
-                                // Frame pacing: 120 FPS runs uncapped (0ms wait) for ultra-smooth 120 Hz display output;
-                                // 30/60/90 FPS apply precise nanosecond pacing to match the chosen target rate.
+                                // Only pace when user explicitly chooses battery-saving 30 FPS;
+                                // 60 / 90 / 120 FPS run unthrottled on local loopback for lowest latency!
                                 val desiredFps = _targetFps.value
-                                val nowNs = System.nanoTime()
-                                if (desiredFps < 120) {
+                                if (desiredFps <= 30) {
+                                    val nowNs = System.nanoTime()
                                     val minIntervalNs = 1_000_000_000L / desiredFps.coerceAtLeast(15)
                                     val elapsedNs = nowNs - lastFramePublishNs
                                     if (elapsedNs < minIntervalNs) {
                                         val sleepMs = (minIntervalNs - elapsedNs) / 1_000_000L
                                         if (sleepMs > 0L) delay(sleepMs)
                                     }
+                                    lastFramePublishNs = System.nanoTime()
                                 }
-                                lastFramePublishNs = System.nanoTime()
-                            }
-
-                            // Immediately pipeline next incremental frame request through the ordered writer
-                            val reqFull = resizedThisUpdate
-                            val reqW = width
-                            val reqH = height
-                            sessionWriteChannel.trySend { out ->
-                                sendFramebufferUpdateRequest(
-                                    out,
-                                    incremental = !reqFull,
-                                    width = reqW,
-                                    height = reqH
-                                )
                             }
                         }
 
@@ -657,11 +726,13 @@ class VncClient(private val scope: CoroutineScope) {
         val ch = writeChannel ?: return
         val bytes = text.toByteArray(StandardCharsets.ISO_8859_1)
         ch.trySend { out ->
-            out.writeByte(6) // ClientCutText
-            out.write(ByteArray(3)) // padding
-            out.writeInt(bytes.size)
-            out.write(bytes)
-            out.flush()
+            synchronized(outputWriteLock) {
+                out.writeByte(6) // ClientCutText
+                out.write(ByteArray(3)) // padding
+                out.writeInt(bytes.size)
+                out.write(bytes)
+                out.flush()
+            }
         }
     }
 
@@ -674,42 +745,37 @@ class VncClient(private val scope: CoroutineScope) {
         lastPointerX = clampedX
         lastPointerY = clampedY
 
-        // Combine touch button mask with any currently held physical volume-key mouse buttons (1=Left, 4=Right)
         val effectiveMask = buttonMask or heldHardwareButtonMask
         val isButtonTransition = effectiveMask != lastSentButtonMask
         val isScrollEvent = (effectiveMask and 0b11000) != 0
 
         if (isButtonTransition || isScrollEvent) {
-            // Button press/release & wheel events must NEVER be coalesced or dropped
             lastSentButtonMask = effectiveMask
             _activeButtonMask.value = effectiveMask and 0b111
             latestMovePointer.set(null)
             ch.trySend { out ->
-                writePointerPacket(out, effectiveMask, clampedX, clampedY)
-                out.flush()
+                synchronized(outputWriteLock) {
+                    writePointerPacket(out, effectiveMask, clampedX, clampedY)
+                    out.flush()
+                }
             }
         } else {
-            // Latest-wins coalescing for pure cursor gliding: prevents 120Hz touch moves from
-            // queuing stale TCP packets behind slow guest frames or starving FramebufferUpdateRequests
             latestMovePointer.set(PointerPacket(effectiveMask, clampedX, clampedY))
             if (moveFlushScheduled.compareAndSet(false, true)) {
                 ch.trySend { out ->
                     moveFlushScheduled.set(false)
                     val packet = latestMovePointer.getAndSet(null)
                     if (packet != null) {
-                        writePointerPacket(out, packet.buttonMask, packet.x, packet.y)
-                        out.flush()
+                        synchronized(outputWriteLock) {
+                            writePointerPacket(out, packet.buttonMask, packet.x, packet.y)
+                            out.flush()
+                        }
                     }
                 }
             }
         }
     }
 
-    /**
-     * Presses or releases a mouse button bit ([buttonBit]: 1 = Left Click, 2 = Middle Click, 4 = Right Click)
-     * at the current cursor position ([lastPointerX], [lastPointerY]), allowing physical Volume Up / Volume Down
-     * keys to perform instant clicks or hold-and-drag gestures while gliding on the trackpad.
-     */
     fun setPointerButtonState(buttonBit: Int, pressed: Boolean) {
         val prevHeld = heldHardwareButtonMask
         val nextHeld = if (pressed) {
@@ -720,7 +786,6 @@ class VncClient(private val scope: CoroutineScope) {
         heldHardwareButtonMask = nextHeld
         _activeButtonMask.value = nextHeld and 0b111
         if (nextHeld == prevHeld && pressed) {
-            // Ignore key auto-repeat while physical volume button is already held down
             return
         }
         sendPointerEvent(nextHeld, lastPointerX, lastPointerY)
@@ -736,15 +801,13 @@ class VncClient(private val scope: CoroutineScope) {
     fun sendKeyEvent(keysym: Int, down: Boolean) {
         val ch = writeChannel ?: return
         ch.trySend { out ->
-            writeKeyPacket(out, keysym, down)
-            out.flush()
+            synchronized(outputWriteLock) {
+                writeKeyPacket(out, keysym, down)
+                out.flush()
+            }
         }
     }
 
-    /**
-     * Presses and holds a key (with optional sticky modifiers) for [holdMs] before releasing,
-     * ensuring QEMU USB/VirtIO HID polling and EDK2/UEFI ReadKeyStroke reliably register the press.
-     */
     fun sendKeyClick(
         keysym: Int,
         ctrl: Boolean = false,
@@ -755,21 +818,25 @@ class VncClient(private val scope: CoroutineScope) {
     ) {
         val ch = writeChannel ?: return
         ch.trySend { out ->
-            if (ctrl) writeKeyPacket(out, 0xFFE3, true)
-            if (alt) writeKeyPacket(out, 0xFFE9, true)
-            if (shift) writeKeyPacket(out, 0xFFE1, true)
-            if (superWin) writeKeyPacket(out, 0xFFEB, true)
-            writeKeyPacket(out, keysym, true)
-            out.flush()
+            synchronized(outputWriteLock) {
+                if (ctrl) writeKeyPacket(out, 0xFFE3, true)
+                if (alt) writeKeyPacket(out, 0xFFE9, true)
+                if (shift) writeKeyPacket(out, 0xFFE1, true)
+                if (superWin) writeKeyPacket(out, 0xFFEB, true)
+                writeKeyPacket(out, keysym, true)
+                out.flush()
+            }
 
             if (holdMs > 0L) delay(holdMs)
 
-            writeKeyPacket(out, keysym, false)
-            if (superWin) writeKeyPacket(out, 0xFFEB, false)
-            if (shift) writeKeyPacket(out, 0xFFE1, false)
-            if (alt) writeKeyPacket(out, 0xFFE9, false)
-            if (ctrl) writeKeyPacket(out, 0xFFE3, false)
-            out.flush()
+            synchronized(outputWriteLock) {
+                writeKeyPacket(out, keysym, false)
+                if (superWin) writeKeyPacket(out, 0xFFEB, false)
+                if (shift) writeKeyPacket(out, 0xFFE1, false)
+                if (alt) writeKeyPacket(out, 0xFFE9, false)
+                if (ctrl) writeKeyPacket(out, 0xFFE3, false)
+                out.flush()
+            }
         }
     }
 
@@ -783,12 +850,16 @@ class VncClient(private val scope: CoroutineScope) {
                     '\t' -> 0xFF09
                     else -> KeySymMap.unicodeToKeysym(rawChar.code)
                 }
-                writeKeyPacket(out, sym, true)
-                out.flush()
-                delay(30L)
-                writeKeyPacket(out, sym, false)
-                out.flush()
-                delay(12L)
+                synchronized(outputWriteLock) {
+                    writeKeyPacket(out, sym, true)
+                    out.flush()
+                }
+                delay(24L)
+                synchronized(outputWriteLock) {
+                    writeKeyPacket(out, sym, false)
+                    out.flush()
+                }
+                delay(10L)
             }
         }
     }
@@ -799,15 +870,19 @@ class VncClient(private val scope: CoroutineScope) {
             val ctrl = 0xFFE3
             val alt = 0xFFE9
             val del = 0xFFFF
-            writeKeyPacket(out, ctrl, true)
-            writeKeyPacket(out, alt, true)
-            writeKeyPacket(out, del, true)
-            out.flush()
+            synchronized(outputWriteLock) {
+                writeKeyPacket(out, ctrl, true)
+                writeKeyPacket(out, alt, true)
+                writeKeyPacket(out, del, true)
+                out.flush()
+            }
             delay(100L)
-            writeKeyPacket(out, del, false)
-            writeKeyPacket(out, alt, false)
-            writeKeyPacket(out, ctrl, false)
-            out.flush()
+            synchronized(outputWriteLock) {
+                writeKeyPacket(out, del, false)
+                writeKeyPacket(out, alt, false)
+                writeKeyPacket(out, ctrl, false)
+                out.flush()
+            }
         }
     }
 
@@ -828,6 +903,7 @@ class VncClient(private val scope: CoroutineScope) {
         socket = null
         outStream = null
         if (clearFramebuffer) {
+            latestNativeBitmapRef.set(null)
             _framebuffer.value = null
         }
         _currentFps.value = 0
@@ -841,18 +917,20 @@ class VncClient(private val scope: CoroutineScope) {
         out.writeInt(keysym)
     }
 
-    private fun sendFramebufferUpdateRequest(
+    private fun sendFramebufferUpdateRequestLocked(
         out: DataOutputStream,
         incremental: Boolean,
         width: Int,
         height: Int
     ) {
-        out.writeByte(3) // FramebufferUpdateRequest
-        out.writeByte(if (incremental) 1 else 0)
-        out.writeShort(0)
-        out.writeShort(0)
-        out.writeShort(width)
-        out.writeShort(height)
-        out.flush()
+        synchronized(outputWriteLock) {
+            out.writeByte(3) // FramebufferUpdateRequest
+            out.writeByte(if (incremental) 1 else 0)
+            out.writeShort(0)
+            out.writeShort(0)
+            out.writeShort(width)
+            out.writeShort(height)
+            out.flush()
+        }
     }
 }

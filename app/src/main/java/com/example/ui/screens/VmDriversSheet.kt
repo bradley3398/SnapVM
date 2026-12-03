@@ -249,7 +249,7 @@ fun VmDriversBottomSheet(
                         modifier = Modifier.size(16.dp)
                     )
                     val quickGpus = listOf(
-                        "qxl-vga" to "Win7 Aero QXL",
+                        "qxl-vga" to "QXL 128MB (Win7/10)",
                         "intel-hd-graphics" to "Intel HD Graphics",
                         "intel-gvt-vgpu" to "Intel GVT-g 3D",
                         "virtio-vga" to "VirtIO-VGA"

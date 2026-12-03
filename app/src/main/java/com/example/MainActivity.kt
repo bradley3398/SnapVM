@@ -157,7 +157,7 @@ fun SnapVmStudioApp(
     val cursorMode by vmViewModel.cursorMode.collectAsStateWithLifecycle()
     val bannerMessage by vmViewModel.statusBanner.collectAsStateWithLifecycle()
     val vncConnectionState by vmViewModel.vncConnectionState.collectAsStateWithLifecycle()
-    val vncFramebuffer by vmViewModel.vncFramebuffer.collectAsStateWithLifecycle()
+    val useNativeSurfaceRenderer by vmViewModel.useNativeSurfaceRenderer.collectAsStateWithLifecycle()
     val vncCurrentFps by vmViewModel.vncCurrentFps.collectAsStateWithLifecycle()
     val vncTargetFps by vmViewModel.vncTargetFps.collectAsStateWithLifecycle()
     val vncTurboVideoMode by vmViewModel.vncTurboVideoMode.collectAsStateWithLifecycle()
@@ -348,6 +348,9 @@ fun SnapVmStudioApp(
                 }
                 SafPickerTarget.IMPORT_VECTRAS_CVBI -> {
                     vmViewModel.importVectrasCvbi(uri)
+                }
+                SafPickerTarget.IMPORT_SNAPVM -> {
+                    vmViewModel.importSnapVmPackage(uri)
                 }
             }
         }
@@ -617,6 +620,12 @@ fun SnapVmStudioApp(
                                 onUpdateVm = { vmViewModel.updateVm(it) },
                                 onCloneVm = { vmViewModel.cloneVm(it) },
                                 onNativeSpeedBoost = { vmViewModel.applyNativeSpeedBoost(it) },
+                                onApplyPerformanceTier = { vm, tier -> vmViewModel.applyVmPerformanceTier(vm, tier) },
+                                onExportSnapVmConfig = { vmViewModel.exportVmConfigPackage(it) },
+                                onImportSnapVmClick = {
+                                    currentSafTarget = SafPickerTarget.IMPORT_SNAPVM
+                                    safPickerLauncher.launch(arrayOf("*/*"))
+                                },
                                 onEnableAero3d = { vmViewModel.enableAero3dAccelerator(it) },
                                 onLaunchVm = { vmViewModel.launchVm(it) },
                                 onPauseVm = { vmViewModel.pauseActiveVmViaQmp() },
@@ -725,6 +734,9 @@ fun SnapVmStudioApp(
                                 onCompactLocalDisk = { path ->
                                     vmViewModel.compactLocalQcow2Disk(path)
                                 },
+                                onRepairLocalDisk = { path ->
+                                    vmViewModel.repairLocalQcow2Disk(path)
+                                },
                                 onInspectSafDiskClick = {
                                     currentSafTarget = SafPickerTarget.PRIMARY_IMAGE
                                     safPickerLauncher.launch(arrayOf("*/*"))
@@ -769,7 +781,10 @@ fun SnapVmStudioApp(
                                 serialConsoleText = serialConsoleText,
                                 onSendSerialText = { text -> vmViewModel.sendSerialText(text) },
                                 vncConnectionState = vncConnectionState,
-                                vncFramebuffer = vncFramebuffer,
+                                vncClient = vmViewModel.displayVncClient,
+                                useNativeSurfaceRenderer = useNativeSurfaceRenderer,
+                                onToggleNativeSurfaceRenderer = { vmViewModel.toggleNativeSurfaceRenderer() },
+                                onOpenExternalDisplay = { mode, port -> vmViewModel.openExternalDisplayClient(context, mode, port) },
                                 vncCurrentFps = vncCurrentFps,
                                 vncTargetFps = vncTargetFps,
                                 vncTurboVideoMode = vncTurboVideoMode,

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
@@ -91,6 +92,7 @@ import com.example.engine.VmAssetId
 import com.example.ui.theme.LocalOsVisualTheme
 import com.example.ui.theme.OsVisualTheme
 import com.example.viewmodel.PickedSafFile
+import com.example.viewmodel.VmPerformanceTier
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -137,6 +139,9 @@ fun MachinesScreen(
     onUpdateVm: (VirtualMachineEntity) -> Unit,
     onCloneVm: (VirtualMachineEntity) -> Unit,
     onNativeSpeedBoost: (VirtualMachineEntity) -> Unit,
+    onApplyPerformanceTier: (VirtualMachineEntity, VmPerformanceTier) -> Unit = { _, _ -> },
+    onExportSnapVmConfig: (VirtualMachineEntity) -> Unit = {},
+    onImportSnapVmClick: () -> Unit = {},
     onEnableAero3d: (VirtualMachineEntity) -> Unit = {},
     onLaunchVm: (VirtualMachineEntity) -> Unit,
     onPauseVm: () -> Unit,
@@ -200,6 +205,7 @@ fun MachinesScreen(
                 onOpenSetupAndAssets = onOpenSetupAndAssets,
                 onOpenVmCatalogClick = { showVmCatalogSheet = true },
                 onImportCvbiClick = onImportCvbiClick,
+                onImportSnapVmClick = onImportSnapVmClick,
                 onCreateVmClick = {
                     onClearPendingFiles()
                     showCreateSheet = true
@@ -357,6 +363,14 @@ fun MachinesScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Import .cvbi", maxLines = 1, softWrap = false)
                         }
+                        OutlinedButton(
+                            onClick = onImportSnapVmClick,
+                            modifier = Modifier.testTag("empty_import_snapvm_button")
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Import .snapvm", maxLines = 1, softWrap = false)
+                        }
                         Button(
                             onClick = {
                                 onClearPendingFiles()
@@ -462,6 +476,8 @@ fun MachinesScreen(
                     onEdit = { editingVmId = vm.id },
                     onClone = { onCloneVm(vm) },
                     onNativeSpeedBoost = { onNativeSpeedBoost(vm) },
+                    onApplyPerformanceTier = { tier -> onApplyPerformanceTier(vm, tier) },
+                    onExportConfig = { onExportSnapVmConfig(vm) },
                     onEnableAero3d = { onEnableAero3d(vm) },
                     onOpenErrorsWindow = { viewingErrorsVmId = vm.id },
                     onMountIso = { onMountIsoForVm(vm) },
@@ -641,6 +657,7 @@ private fun PreFlightBanner(
     onOpenSetupAndAssets: () -> Unit,
     onOpenVmCatalogClick: () -> Unit,
     onImportCvbiClick: () -> Unit,
+    onImportSnapVmClick: () -> Unit,
     onCreateVmClick: () -> Unit
 ) {
     Box(
@@ -700,10 +717,11 @@ private fun PreFlightBanner(
                 }
             }
 
+            val qemuModeLabel = if (preFlight.capabilities.supportsNativeSdl) "FULL SDL2+GL" else "HEADLESS"
             PreFlightStatusRow(
-                label = "QEMU Engines + Bundled ROM/BIOS/UEFI Pack",
+                label = "QEMU 11.1.4 ($qemuModeLabel) + Bundled ROM/BIOS/UEFI Pack",
                 ok = preFlight.aarch64BinaryExists && preFlight.x8664BinaryExists && preFlight.bundledRomCount > 0,
-                detail = "arm64:${if (preFlight.aarch64BinaryExists) "OK" else "NO"} • x64:${if (preFlight.x8664BinaryExists) "OK" else "NO"} • i386:${if (preFlight.i386BinaryExists) "OK" else "NO"} • ROMs:${preFlight.bundledRomCount}"
+                detail = "arm64:${if (preFlight.aarch64BinaryExists) "OK" else "NO"} • x64:${if (preFlight.x8664BinaryExists) "OK" else "NO"} • i386:${if (preFlight.i386BinaryExists) "OK" else "NO"} • ROMs:${preFlight.bundledRomCount} • Disp:${preFlight.capabilities.supportedDisplayBackends.size}"
             )
             PreFlightStatusRow(
                 label = "3D Graphics (${hostSpecs.vulkanVersionLabel} / GLES ${hostSpecs.openGlEsVersion})",
@@ -750,6 +768,21 @@ private fun PreFlightBanner(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = if (isImportingCvbi) "Importing..." else "Import .cvbi",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                OutlinedButton(
+                    onClick = onImportSnapVmClick,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier.testTag("import_snapvm_button")
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Import .snapvm",
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         softWrap = false
@@ -846,6 +879,8 @@ private fun VmConfigCard(
     onEdit: () -> Unit,
     onClone: () -> Unit,
     onNativeSpeedBoost: () -> Unit,
+    onApplyPerformanceTier: (VmPerformanceTier) -> Unit = {},
+    onExportConfig: () -> Unit = {},
     onEnableAero3d: () -> Unit = {},
     onOpenErrorsWindow: () -> Unit = {},
     onMountIso: () -> Unit,
@@ -1077,6 +1112,48 @@ private fun VmConfigCard(
                 SpecBadge(Icons.Default.VolumeUp, "${vm.audioDevice} • ${vm.usbController}")
             }
 
+            // One-Tap 3-Way Performance Profile Selector (Eco / Balanced / Max Turbo)
+            val activePerformanceTier = remember(vm.performancePreset, vm.cpuCores, vm.tcgTbSizeMb) {
+                VmPerformanceTier.fromVm(vm)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Performance Profile",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    VmPerformanceTier.entries.forEach { tier ->
+                        val specHint = when (tier) {
+                            VmPerformanceTier.ECO -> "2vCPU • 128M • 30fps"
+                            VmPerformanceTier.BALANCED -> "4vCPU • 256M • 60fps"
+                            VmPerformanceTier.MAX_TURBO -> "6vCPU • 512M • 120fps"
+                        }
+                        FilterChip(
+                            selected = activePerformanceTier == tier,
+                            onClick = { onApplyPerformanceTier(tier) },
+                            label = {
+                                Text(
+                                    text = "${tier.label} ($specHint)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ),
+                            modifier = Modifier.testTag("vm_profile_${vm.id}_${tier.id.lowercase()}")
+                        )
+                    }
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1292,6 +1369,17 @@ private fun VmConfigCard(
                     Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(if (showCli) "Hide CLI" else "QEMU CLI", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                }
+
+                OutlinedButton(
+                    onClick = onExportConfig,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.testTag("export_snapvm_${vm.id}")
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = "Export VM Config", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Export VM Config", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
 
                 OutlinedButton(

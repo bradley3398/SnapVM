@@ -114,7 +114,7 @@ class QemuDiskCreator(
         val args = mutableListOf("convert", "-O", qemuFmt)
         if (qemuFmt == "qcow2") {
             args.add("-o")
-            args.add("cluster_size=128K,lazy_refcounts=on")
+            args.add("cluster_size=128K,lazy_refcounts=off")
         }
         args.add(src.absolutePath)
         args.add(dst.absolutePath)
@@ -198,6 +198,30 @@ class QemuDiskCreator(
         return true to "Compacted ${src.name}: ${formatCompactBytes(beforeBytes)} -> ${formatCompactBytes(afterBytes)} (reclaimed ${formatCompactBytes(savedBytes)})"
     }
 
+    /**
+     * Repairs dirty QCOW2 refcount tables / leaked clusters using bundled `libqemu-img.so check -r all`.
+     */
+    fun repairQcow2Disk(diskPath: String): Pair<Boolean, String> {
+        val file = File(diskPath)
+        if (!file.exists() || !file.isFile) {
+            return false to "QCOW2 disk not found: $diskPath"
+        }
+        if (!isValidQcow2Header(file)) {
+            return false to "Repair skipped: '${file.name}' is not a valid QCOW2 image"
+        }
+        val (ok, out) = runQemuImgBinary(
+            listOf("check", "-r", "all", file.absolutePath),
+            file.parentFile ?: getDisksDirectory()
+        )
+        val summaryLine = out.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("ERROR cluster") && !it.startsWith("Repairing cluster") }
+            .takeLast(3)
+            .joinToString(" | ")
+            .ifBlank { if (ok) "Refcount table rebuilt cleanly" else out.take(180) }
+        return ok to if (ok) "Repaired ${file.name}: $summaryLine" else "Repair (${file.name}): $summaryLine"
+    }
+
     companion object {
         fun isValidQcow2Header(file: File): Boolean {
             if (!file.exists() || !file.isFile || file.length() < 104L) return false
@@ -210,6 +234,27 @@ class QemuDiskCreator(
                 val magic = bb.getInt(0)
                 val version = bb.getInt(4)
                 magic == 0x514649FB && (version == 2 || version == 3)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        /**
+         * Reads QCOW2 v3 header `incompatible_features` (big-endian uint64 at byte offset 72).
+         * Bit 0 (`0x1L`) is the QCOW2 dirty flag indicating refcounts need rebuilding after an unclean shutdown.
+         */
+        fun isQcow2DirtyFlagSet(file: File): Boolean {
+            if (!file.exists() || !file.isFile || file.length() < 104L) return false
+            return try {
+                val hdr = ByteArray(80)
+                file.inputStream().use { ins ->
+                    if (ins.read(hdr) < 80) return false
+                }
+                val bb = ByteBuffer.wrap(hdr).order(ByteOrder.BIG_ENDIAN)
+                val magic = bb.getInt(0)
+                val version = bb.getInt(4)
+                val incompatibleFeatures = bb.getLong(72)
+                magic == 0x514649FB && version >= 3 && (incompatibleFeatures and 1L) != 0L
             } catch (_: Exception) {
                 false
             }
@@ -231,7 +276,7 @@ class QemuDiskCreator(
         virtualSizeGb: Int,
         clusterSizeKb: Int = 64, // 64, 128, 1024
         preallocation: String = "off", // "off", "metadata", "falloc"
-        lazyRefcounts: Boolean = true,
+        lazyRefcounts: Boolean = false,
         targetDirectoryTreeUri: String? = null
     ): CreatedDiskResult {
         val safeBase = rawName.trim()

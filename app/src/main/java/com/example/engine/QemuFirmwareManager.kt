@@ -242,12 +242,23 @@ object QemuFirmwareManager {
                 QemuCommandBuilder.ARCH_I386 -> "edk2-i386-secure-code.fd"
                 else -> "edk2-aarch64-code.fd"
             }
+            "UEFI_EDK2_NVRAM" -> when (architecture) {
+                QemuCommandBuilder.ARCH_AARCH64 -> "edk2-aarch64-code.fd"
+                QemuCommandBuilder.ARCH_X86_64 -> "edk2-x86_64-code.fd"
+                QemuCommandBuilder.ARCH_I386 -> "edk2-i386-code.fd"
+                else -> "edk2-aarch64-code.fd"
+            }
             "UEFI_I386_32BIT" -> "edk2-i386-code.fd"
+            "UEFI_I386_SECURE" -> "edk2-i386-secure-code.fd"
             "UEFI_ARM32" -> "edk2-arm-code.fd"
             "SEABIOS_LEGACY" -> "bios-256k.bin"
             "SEABIOS_CLASSIC_128K" -> "bios.bin"
             "SEABIOS_MICROVM" -> "bios-microvm.bin"
             "QBOOT_FAST" -> "qboot.rom"
+            "LINUXBOOT_DMA" -> "linuxboot_dma.bin"
+            "MULTIBOOT_DMA" -> "multiboot_dma.bin"
+            "PVH_DIRECT" -> "pvh.bin"
+            "PXE_NETWORK_BOOT" -> if (architecture == QemuCommandBuilder.ARCH_AARCH64) "edk2-aarch64-code.fd" else "bios-256k.bin"
             "OPENSBI_RISCV64" -> "opensbi-riscv64-generic-fw_dynamic.bin"
             "UBOOT" -> if (architecture == QemuCommandBuilder.ARCH_AARCH64) "edk2-aarch64-code.fd" else "u-boot-sam460.bin"
             "OPENCORE_EFI" -> "edk2-x86_64-code.fd"
@@ -281,11 +292,8 @@ object QemuFirmwareManager {
         bootloaderMode: String
     ): String? {
         if (bootloaderMode.startsWith("SEABIOS_") ||
-            bootloaderMode == "QBOOT_FAST" ||
-            bootloaderMode == "DIRECT_LINUX_KERNEL" ||
-            bootloaderMode == "UBOOT" ||
-            bootloaderMode == "OPENSBI_RISCV64" ||
-            (architecture == QemuCommandBuilder.ARCH_AARCH64 && bootloaderMode != "UEFI_QUBE_EDK2")
+            bootloaderMode in setOf("QBOOT_FAST", "LINUXBOOT_DMA", "MULTIBOOT_DMA", "PVH_DIRECT", "DIRECT_LINUX_KERNEL", "UBOOT", "OPENSBI_RISCV64") ||
+            (architecture == QemuCommandBuilder.ARCH_AARCH64 && bootloaderMode !in setOf("UEFI_QUBE_EDK2", "UEFI_EDK2_NVRAM"))
         ) {
             return null
         }
@@ -301,7 +309,7 @@ object QemuFirmwareManager {
                 540_672L,
                 "x86_64"
             )
-            QemuCommandBuilder.ARCH_I386 -> if (bootloaderMode == "UEFI_I386_32BIT" || bootloaderMode == "UEFI_EDK2_SECURE") {
+            QemuCommandBuilder.ARCH_I386 -> if (bootloaderMode in setOf("UEFI_I386_32BIT", "UEFI_I386_SECURE", "UEFI_EDK2_SECURE", "UEFI_EDK2_NVRAM")) {
                 Triple(listOf("edk2-i386-vars.fd", "edk2-x86_64-vars.fd"), 540_672L, "i386")
             } else {
                 return null
