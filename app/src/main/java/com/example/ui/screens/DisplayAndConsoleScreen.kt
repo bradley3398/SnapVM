@@ -205,7 +205,6 @@ fun DisplayAndConsoleScreen(
     var liveImeFieldValue by remember { mutableStateOf(TextFieldValue(" ", TextRange(1))) }
     var showFunctionKeysRow by remember { mutableStateOf(false) }
     var hudExpanded by remember { mutableStateOf(true) }
-    var hudInteractionTick by remember { mutableIntStateOf(0) }
     val serialHasPrompt = remember(serialConsoleText) {
         serialConsoleText.contains("login:", ignoreCase = true) ||
             serialConsoleText.contains("~#") ||
@@ -217,15 +216,6 @@ fun DisplayAndConsoleScreen(
         if (isImmersiveFullscreen) {
             showProKeyboardToolbar = false
             hudExpanded = true
-            hudInteractionTick++
-        }
-    }
-
-    // Auto-hide the fullscreen top bar into a compact floating button after 3.5s of inactivity
-    LaunchedEffect(isImmersiveFullscreen, hudExpanded, hudInteractionTick) {
-        if (isImmersiveFullscreen && hudExpanded) {
-            delay(3500L)
-            hudExpanded = false
         }
     }
 
@@ -1116,7 +1106,7 @@ fun DisplayAndConsoleScreen(
                     }
                 }
 
-                // Auto-Hiding Fullscreen Top HUD: smoothly collapses into a compact floating edge button
+                // Persistent Fullscreen Top HUD: never auto-hides while scrolling; only collapses when the user taps the collapse chevron
                 if (isImmersiveFullscreen) {
                     val statusDotColor = when {
                         vncFramebuffer != null -> Color(0xFF00E676)
@@ -1132,20 +1122,17 @@ fun DisplayAndConsoleScreen(
                         AnimatedContent(
                             targetState = hudExpanded,
                             transitionSpec = { fadeIn() togetherWith fadeOut() },
-                            label = "fullscreen_hud_auto_hide"
+                            label = "fullscreen_hud_manual_toggle"
                         ) { expanded ->
                             if (!expanded) {
-                                // Compact Auto-Hidden Floating Edge Button
+                                // Compact Minimized Floating Pill (only shown when user manually collapsed the bar)
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(20.dp))
-                                        .background(Color(0x990B101B))
-                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
-                                        .clickable {
-                                            hudExpanded = true
-                                            hudInteractionTick++
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .background(Color(0xCC0B101B))
+                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
+                                        .clickable { hudExpanded = true }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
                                         .testTag("fullscreen_hud_expand_button"),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -1157,7 +1144,7 @@ fun DisplayAndConsoleScreen(
                                             .background(statusDotColor)
                                     )
                                     Text(
-                                        text = "${vncCurrentFps} FPS",
+                                        text = "${vncCurrentFps} FPS • Menu",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
@@ -1172,20 +1159,20 @@ fun DisplayAndConsoleScreen(
                                     )
                                 }
                             } else {
-                                // Expanded Translucent Fullscreen Control Bar
+                                // Persistent Translucent Fullscreen Control Bar (stays open during scrolling)
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(24.dp))
-                                        .background(Color(0xCC0B101B))
-                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), RoundedCornerShape(24.dp))
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        .background(Color(0xD90B101B))
+                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     IconButton(
                                         onClick = { onToggleFullscreen(false) },
                                         modifier = Modifier
-                                            .size(30.dp)
+                                            .size(32.dp)
                                             .testTag("exit_fullscreen_button")
                                     ) {
                                         Icon(
@@ -1209,41 +1196,31 @@ fun DisplayAndConsoleScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        ProKeyButton("Mount ISO") { hudInteractionTick++; onHotSwapIsoClick() }
-                                        ProKeyButton("Drivers ISO") { hudInteractionTick++; onMountDriversIsoClick() }
-                                        ProKeyButton("VirtIO Drivers") { hudInteractionTick++; onMountVirtioDriversClick() }
-                                        ProKeyButton("Mount Disk") { hudInteractionTick++; onMountDiskClick() }
-                                        ProKeyButton("Reset") { hudInteractionTick++; onQmpReset() }
-                                        ProKeyButton(if (softKeyboardActive) "Hide Keys" else "Pop-Up Keys") {
-                                            hudInteractionTick++
+                                        ProKeyButton(if (softKeyboardActive) "Hide Keys" else "Keyboard") {
                                             toggleVmSoftKeyboard()
                                         }
-                                        ProKeyButton("${vncCurrentFps}/${vncTargetFps} FPS") { hudInteractionTick++; onCycleTargetFps() }
-                                        ProKeyButton(if (audioMuted) "Muted" else "Sound") { hudInteractionTick++; onToggleAudioMute() }
-                                        ProKeyButton(if (vncTurboVideoMode) "16b Video" else "32b HD") { hudInteractionTick++; onToggleTurboVideoMode() }
-                                        ProKeyButton("Paste") { hudInteractionTick++; onPasteClipboardToVm() }
-                                        ProKeyButton("Boot Key") {
-                                            hudInteractionTick++
-                                            onSendBootAnyKey()
-                                        }
-                                        ProKeyButton("Run BG") {
-                                            hudInteractionTick++
-                                            onMoveToBackground()
-                                        }
+                                        ProKeyButton(cursorMode.label) { onToggleCursorMode() }
+                                        ProKeyButton(scalingMode.label) { onCycleScalingMode() }
+                                        ProKeyButton("Drivers ISO") { onMountDriversIsoClick() }
+                                        ProKeyButton("VirtIO ISO") { onMountVirtioDriversClick() }
+                                        ProKeyButton("Mount ISO") { onHotSwapIsoClick() }
+                                        ProKeyButton("Mount Disk") { onMountDiskClick() }
+                                        ProKeyButton("Boot Key") { onSendBootAnyKey() }
+                                        ProKeyButton("${vncCurrentFps}/${vncTargetFps} FPS") { onCycleTargetFps() }
+                                        ProKeyButton(if (vncTurboVideoMode) "16b Video" else "32b HD") { onToggleTurboVideoMode() }
+                                        ProKeyButton(if (audioMuted) "Muted" else "Sound") { onToggleAudioMute() }
+                                        ProKeyButton("Paste") { onPasteClipboardToVm() }
+                                        ProKeyButton("Shot") { onQmpScreenshot() }
+                                        ProKeyButton("Reset") { onQmpReset() }
                                         ProKeyButton("Boot Menu") {
-                                            hudInteractionTick++
                                             onSendVncKeyWithModifiers(0xFF1B, false, false, false, false)
                                             onSendVncKeyWithModifiers(0xFFC9, false, false, false, false)
                                         }
                                         ProKeyButton("F2") {
-                                            hudInteractionTick++
                                             onSendVncKeyWithModifiers(0xFFBF, false, false, false, false)
                                         }
-                                        ProKeyButton("Shot") { hudInteractionTick++; onQmpScreenshot() }
-                                        ProKeyButton(cursorMode.label) { hudInteractionTick++; onToggleCursorMode() }
-                                        ProKeyButton(scalingMode.label) { hudInteractionTick++; onCycleScalingMode() }
+                                        ProKeyButton("Run BG") { onMoveToBackground() }
                                         ProKeyButton("TTY2") {
-                                            hudInteractionTick++
                                             onSendVncKeyWithModifiers(0xFFBF, true, true, false, false)
                                         }
                                         ProKeyButton("Serial") {
@@ -1259,12 +1236,12 @@ fun DisplayAndConsoleScreen(
                                     IconButton(
                                         onClick = { hudExpanded = false },
                                         modifier = Modifier
-                                            .size(28.dp)
+                                            .size(30.dp)
                                             .testTag("fullscreen_hud_collapse_button")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.KeyboardArrowUp,
-                                            contentDescription = "Hide Top Bar",
+                                            contentDescription = "Minimize Top Bar",
                                             tint = Color.White,
                                             modifier = Modifier.size(18.dp)
                                         )
@@ -1361,41 +1338,41 @@ fun DisplayAndConsoleScreen(
                     !activeVm?.driverIsoUri.isNullOrBlank() ||
                     activeVm?.primaryImageFormat.equals("ISO", ignoreCase = true)
 
-                // Floating Boot Key + Fullscreen + Pop-Up Keyboard Buttons directly on the VM display
+                // Refined Compact Floating Controls positioned above the Windows taskbar tray/clock
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(end = 10.dp, bottom = 38.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (hasIsoAttached) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(Color(0xDD0D131F))
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xBF0B101B))
                                 .border(
                                     1.dp,
-                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f),
-                                    RoundedCornerShape(22.dp)
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f),
+                                    RoundedCornerShape(18.dp)
                                 )
                                 .clickable { onSendBootAnyKey() }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
                                 .testTag("vm_overlay_boot_key_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Album,
                                 contentDescription = "Press Any Key to Boot ISO",
                                 tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(14.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Boot Key",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -1406,12 +1383,12 @@ fun DisplayAndConsoleScreen(
                         IconButton(
                             onClick = { onToggleFullscreen(true) },
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xCC0D131F))
+                                .background(Color(0xBF0B101B))
                                 .border(
                                     1.dp,
-                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f),
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f),
                                     CircleShape
                                 )
                                 .testTag("vm_overlay_enter_fullscreen_button")
@@ -1420,7 +1397,7 @@ fun DisplayAndConsoleScreen(
                                 imageVector = Icons.Default.Fullscreen,
                                 contentDescription = "Return to Fullscreen",
                                 tint = Color.White,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -1428,11 +1405,11 @@ fun DisplayAndConsoleScreen(
                     IconButton(
                         onClick = toggleVmSoftKeyboard,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(38.dp)
                             .clip(CircleShape)
                             .background(
                                 if (softKeyboardActive) MaterialTheme.colorScheme.primary
-                                else Color(0xCC0D131F)
+                                else Color(0xBF0B101B)
                             )
                             .border(
                                 1.dp,
@@ -1445,7 +1422,7 @@ fun DisplayAndConsoleScreen(
                             imageVector = if (softKeyboardActive) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
                             contentDescription = if (softKeyboardActive) "Hide VM Keyboard" else "Pop Up VM Keyboard",
                             tint = if (softKeyboardActive) MaterialTheme.colorScheme.onPrimary else Color.White,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }

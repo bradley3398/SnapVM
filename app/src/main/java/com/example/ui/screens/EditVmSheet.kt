@@ -149,11 +149,58 @@ fun EditVmBottomSheet(
     var cpuExtraFlags by remember(vm.id) { mutableStateOf(vm.cpuExtraFlags) }
     var customFlags by remember(vm.id) { mutableStateOf(vm.customCliFlags) }
 
+    fun buildUpdatedVm(): VirtualMachineEntity = vm.copy(
+        engineType = engineType,
+        architecture = architecture,
+        displayBackend = displayBackend,
+        gpuAccelMode = gpuAccelMode,
+        vulkanIcdMode = vulkanIcdMode,
+        displayResolution = displayResolution,
+        virglOpenGlEs = virgl,
+        turnipZinkEnabled = turnipZink,
+        cpuCores = cores.roundToInt(),
+        ramLimitMb = ramMb.roundToInt(),
+        useKvmIfAvailable = useKvm,
+        vGpuEnabled = vGpu,
+        bootloaderMode = bootloaderMode,
+        bootOrder = bootOrder,
+        bootMenuEnabled = bootMenuEnabled,
+        audioBackend = audioBackend,
+        audioDevice = audioDevice,
+        vgaCard = vgaCard,
+        enable3dAcceleration = enable3dAcceleration,
+        nicModel = nicModel,
+        storageController = storageController,
+        usbController = usbController,
+        hidDeviceMode = hidDeviceMode,
+        cpuModel = cpuModel,
+        nativeSpeedMode = nativeSpeedMode,
+        tpm2Enabled = tpm2Enabled,
+        ethernetEnabled = ethernet,
+        portForwardRules = portForwards,
+        tcgTbSizeMb = tcgTbSizeMb,
+        diskCacheMode = diskCacheMode,
+        ioThreadEnabled = ioThreadEnabled,
+        virtioMultiQueue = virtioMultiQueue,
+        virtioRngEnabled = virtioRngEnabled,
+        usbXhciEnabled = usbXhciEnabled,
+        guestAgentEnabled = guestAgentEnabled,
+        virtioInputEnabled = virtioInputEnabled,
+        gicVersion = gicVersion,
+        rtcHostClock = rtcHostClock,
+        pinPerformanceCores = pinPerformanceCores,
+        fastTrimDiscard = fastTrimDiscard,
+        ramPreallocEnabled = ramPreallocEnabled,
+        noHpetOnX86 = noHpetOnX86,
+        hyperVEnlightenments = hyperVEnlightenments,
+        cpuExtraFlags = cpuExtraFlags,
+        customCliFlags = customFlags
+    )
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
             dismissOnClickOutside = false,
             dismissOnBackPress = true
         )
@@ -164,39 +211,49 @@ fun EditVmBottomSheet(
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f))
                 .systemBarsPadding()
                 .imePadding()
-                .padding(top = 12.dp, start = 4.dp, end = 4.dp),
-            contentAlignment = Alignment.BottomCenter
+                .padding(horizontal = 8.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
         ) {
-            val maxSheetHeight = (maxHeight * 0.92f).coerceAtLeast(320.dp)
+            val maxSheetHeight = (maxHeight - 32.dp).coerceAtMost(maxHeight * 0.85f).coerceAtLeast(300.dp)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 720.dp)
                     .heightIn(max = maxSheetHeight)
                     .testTag("edit_vm_dialog_surface"),
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 12.dp, bottomEnd = 12.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 4.dp
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "Edit ${vm.name}",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        Button(
+                            onClick = { onSave(buildUpdatedVm()) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .testTag("edit_vm_top_save_button")
+                        ) {
+                            Text("Save", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
                         IconButton(
                             onClick = onDismiss,
                             modifier = Modifier.testTag("close_edit_vm_sheet_button")
@@ -262,6 +319,7 @@ fun EditVmBottomSheet(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     FilledTonalButton(
                                         onClick = { onMountIsoClick(vm) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                         modifier = Modifier.weight(1f).testTag("edit_vm_mount_iso_button")
                                     ) {
                                         Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -269,12 +327,14 @@ fun EditVmBottomSheet(
                                         Text(
                                             if (vm.driverIsoName.isNullOrBlank()) "Mount ISO" else "Change ISO",
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             softWrap = false
                                         )
                                     }
                                     if (!vm.driverIsoName.isNullOrBlank()) {
                                         OutlinedButton(
                                             onClick = { onEjectIsoClick(vm) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                             modifier = Modifier.testTag("edit_vm_eject_iso_button")
                                         ) {
                                             Icon(Icons.Default.Close, contentDescription = "Eject ISO", modifier = Modifier.size(16.dp))
@@ -286,32 +346,36 @@ fun EditVmBottomSheet(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     FilledTonalButton(
                                         onClick = { onMountDriversIsoClick(vm) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                         modifier = Modifier.weight(1f).testTag("edit_vm_mount_drivers_iso_button")
                                     ) {
                                         Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
                                         Text(
-                                            "Mount Drivers ISO",
+                                            "Drivers ISO",
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             softWrap = false
                                         )
                                     }
                                     OutlinedButton(
                                         onClick = { onMountVirtioDriversClick(vm) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                         modifier = Modifier.weight(1f).testTag("edit_vm_virtio_drivers_button")
                                     ) {
                                         Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            "VirtIO Drivers",
+                                            "VirtIO ISO",
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             softWrap = false
                                         )
                                     }
                                 }
                             }
 
-                            // 2. Primary Disk Image (.qcow2 / .img / .raw / .vmdk / .vhdx / .iso)
+                            // 2. Primary Disk Image (.qcow2 / .img / .raw / .vmdk / .vhdx / .vhd / .vdi / .iso)
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -340,11 +404,17 @@ fun EditVmBottomSheet(
                                 )
                                 FilledTonalButton(
                                     onClick = { onMountDiskClick(vm) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier.fillMaxWidth().testTag("edit_vm_mount_disk_button")
                                 ) {
                                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Pick Disk / ISO Image from Storage", maxLines = 1, softWrap = false)
+                                    Text(
+                                        "Pick Disk / ISO File",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        softWrap = false
+                                    )
                                 }
 
                                 if (createdLocalDisks.isNotEmpty()) {
@@ -478,9 +548,52 @@ fun EditVmBottomSheet(
                     }
 
                     2 -> {
+                        CategorySectionCard("Windows 7 / Vista Aero Glass 3D Accelerator", Icons.Default.Bolt, accentSecondary = true) {
+                            Text(
+                                text = "Enable WDDM 3D Hardware Acceleration for Windows 7 Aero Glass transparency, Flip 3D, and DirectX 9/10/11 desktop composition (VMware SVGA-II 3D 128MB VRAM, VirtIO-VGA 3D VirGL, or QXL WDDM Dod).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        vGpu = true
+                                        enable3dAcceleration = true
+                                        virgl = true
+                                        turnipZink = true
+                                        vgaCard = "vmware-svga"
+                                        gpuAccelMode = "VIRGL_OPENGL_ES"
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f).testTag("edit_vm_enable_aero_3d_svga_button")
+                                ) {
+                                    Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Aero 3D (SVGA-II)", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        vGpu = true
+                                        enable3dAcceleration = true
+                                        virgl = true
+                                        turnipZink = true
+                                        vgaCard = if (architecture == QemuCommandBuilder.ARCH_AARCH64) "virtio-gpu-pci" else "virtio-vga"
+                                        gpuAccelMode = "VIRGL_OPENGL_ES"
+                                        onMountVirtioDriversClick(vm)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f).testTag("edit_vm_enable_aero_3d_virtio_button")
+                                ) {
+                                    Icon(Icons.Default.DisplaySettings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Aero 3D (VirtIO)", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                }
+                            }
+                        }
+
                         CategorySectionCard("Graphics, 3D Acceleration & Display", Icons.Default.DisplaySettings) {
                             ToggleRow("VirtIO GPU Enabled", vGpu) { vGpu = it }
-                            ToggleRow("Enable 3D Acceleration (VirGL / GL4ES / Turnip)", enable3dAcceleration) {
+                            ToggleRow("Enable 3D Acceleration (VirGL / GL4ES / Turnip / Aero WDDM)", enable3dAcceleration) {
                                 enable3dAcceleration = it
                                 virgl = it
                             }
@@ -597,64 +710,15 @@ fun EditVmBottomSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
             Button(
-                onClick = {
-                    onSave(
-                        vm.copy(
-                            engineType = engineType,
-                            architecture = architecture,
-                            displayBackend = displayBackend,
-                            gpuAccelMode = gpuAccelMode,
-                            vulkanIcdMode = vulkanIcdMode,
-                            displayResolution = displayResolution,
-                            virglOpenGlEs = virgl,
-                            turnipZinkEnabled = turnipZink,
-                            cpuCores = cores.roundToInt(),
-                            ramLimitMb = ramMb.roundToInt(),
-                            useKvmIfAvailable = useKvm,
-                            vGpuEnabled = vGpu,
-                            bootloaderMode = bootloaderMode,
-                            bootOrder = bootOrder,
-                            bootMenuEnabled = bootMenuEnabled,
-                            audioBackend = audioBackend,
-                            audioDevice = audioDevice,
-                            vgaCard = vgaCard,
-                            enable3dAcceleration = enable3dAcceleration,
-                            nicModel = nicModel,
-                            storageController = storageController,
-                            usbController = usbController,
-                            hidDeviceMode = hidDeviceMode,
-                            cpuModel = cpuModel,
-                            nativeSpeedMode = nativeSpeedMode,
-                            tpm2Enabled = tpm2Enabled,
-                            ethernetEnabled = ethernet,
-                            portForwardRules = portForwards,
-                            tcgTbSizeMb = tcgTbSizeMb,
-                            diskCacheMode = diskCacheMode,
-                            ioThreadEnabled = ioThreadEnabled,
-                            virtioMultiQueue = virtioMultiQueue,
-                            virtioRngEnabled = virtioRngEnabled,
-                            usbXhciEnabled = usbXhciEnabled,
-                            guestAgentEnabled = guestAgentEnabled,
-                            virtioInputEnabled = virtioInputEnabled,
-                            gicVersion = gicVersion,
-                            rtcHostClock = rtcHostClock,
-                            pinPerformanceCores = pinPerformanceCores,
-                            fastTrimDiscard = fastTrimDiscard,
-                            ramPreallocEnabled = ramPreallocEnabled,
-                            noHpetOnX86 = noHpetOnX86,
-                            hyperVEnlightenments = hyperVEnlightenments,
-                            cpuExtraFlags = cpuExtraFlags,
-                            customCliFlags = customFlags
-                        )
-                    )
-                },
+                onClick = { onSave(buildUpdatedVm()) },
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 14.dp)
+                    .heightIn(min = 48.dp)
+                    .testTag("edit_vm_bottom_save_button")
             ) {
                 Text("Save Changes", fontWeight = FontWeight.Bold)
             }
-            Spacer(modifier = Modifier.height(4.dp))
                 }
             }
         }

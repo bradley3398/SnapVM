@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://lord-bradley-callison.github.io/SnapVM-Studio/sitemap.xml

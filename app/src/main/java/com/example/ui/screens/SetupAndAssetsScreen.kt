@@ -513,11 +513,11 @@ fun SetupAndAssetsScreen(
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text(
-                            text = "• Full Virtual Hardware Suite + 3D Acceleration: Selectable Graphics Cards (VirtIO-GPU, VirtIO-VGA, VMware SVGA-II, QXL, Bochs, Cirrus, ATI, RamFB) with bundled VirGL/GL4ES 3D Acceleration server, Sound Cards (Intel HDA, VirtIO-Sound, AC97, ES1370, SB16, USB-Audio), NICs (VirtIO-Net, e1000e, e1000, RTL8139, VMXNET3, NE2000), Storage I/O (VirtIO-Blk, VirtIO-SCSI, NVMe, AHCI, IDE, USB), USB Controllers (xHCI, NEC-xHCI, EHCI, UHCI), and HID Modes.",
+                            text = "• Full Virtual Hardware Suite + Windows 7 Aero Glass 3D Acceleration: Selectable Graphics Cards (VirtIO-GPU, VirtIO-VGA-GL 3D, VMware SVGA-II 128MB WDDM Aero, QXL-VGA WDDM, Bochs, Cirrus, ATI, RamFB) with bundled VirGL/GL4ES 3D Acceleration server, Sound Cards (Intel HDA, VirtIO-Sound, AC97, ES1370, SB16, AdLib OPL2, CS4231A, USB-Audio), NICs (VirtIO-Net, e1000e, e1000, e1000-82545em, RTL8139, VMXNET3, PCnet, DEC Tulip, USB-Net, NE2000), Storage I/O (VirtIO-Blk, VirtIO-SCSI, NVMe, AHCI, MegaRAID SAS, Tekram DC-390 SCSI, SDHCI, IDE, USB), USB Controllers (xHCI, NEC-xHCI, EHCI, Intel/VIA UHCI, Apple OHCI), and HID Modes.",
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text(
-                            text = "• Built-In Disk Creation & qemu-img Utilities: Create, resize (+8GB), convert (QCOW2/RAW), and check integrity of .qcow2, .raw, .vmdk, and .vhdx images directly in any SAF directory or internal storage.",
+                            text = "• Built-In Disk Creation & qemu-img Utilities: Create, resize (+8GB), convert (QCOW2/RAW/VMDK/VHDX/VHD/VDI), and check integrity of .qcow2, .raw, .vmdk, .vhdx, .vhd (Microsoft Virtual PC/Hyper-V), and .vdi (VirtualBox) images directly in any SAF directory or internal storage.",
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text(
@@ -574,7 +574,7 @@ private fun AboutAuthorBannerCard() {
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             Text(
-                text = "Application Package: com.aistudio.snapvmstudio.kxmpzq • Version 4.0 (Build 4)",
+                text = "Application Package: com.aistudio.snapvmstudio.kxmpzq • Version 14.0 (Build 14)",
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.primary

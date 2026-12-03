@@ -133,6 +133,7 @@ fun MachinesScreen(
     onUpdateVm: (VirtualMachineEntity) -> Unit,
     onCloneVm: (VirtualMachineEntity) -> Unit,
     onNativeSpeedBoost: (VirtualMachineEntity) -> Unit,
+    onEnableAero3d: (VirtualMachineEntity) -> Unit = {},
     onLaunchVm: (VirtualMachineEntity) -> Unit,
     onPauseVm: () -> Unit,
     onResumeVm: () -> Unit,
@@ -180,13 +181,6 @@ fun MachinesScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item {
-            OsThemeSelectorBar(
-                currentTheme = osTheme,
-                onSelectTheme = onSelectOsTheme
-            )
-        }
-
         item {
             PreFlightBanner(
                 preFlight = preFlightStatus,
@@ -388,6 +382,7 @@ fun MachinesScreen(
                     onEdit = { editingVmId = vm.id },
                     onClone = { onCloneVm(vm) },
                     onNativeSpeedBoost = { onNativeSpeedBoost(vm) },
+                    onEnableAero3d = { onEnableAero3d(vm) },
                     onMountIso = { onMountIsoForVm(vm) },
                     onMountDriversIso = { onMountDriversIsoForVm(vm) },
                     onMountVirtioDrivers = { onMountVirtioDriversForVm(vm) },
@@ -754,6 +749,7 @@ private fun VmConfigCard(
     onEdit: () -> Unit,
     onClone: () -> Unit,
     onNativeSpeedBoost: () -> Unit,
+    onEnableAero3d: () -> Unit = {},
     onMountIso: () -> Unit,
     onMountDriversIso: () -> Unit = onMountIso,
     onMountVirtioDrivers: () -> Unit = {},
@@ -1108,11 +1104,11 @@ private fun VmConfigCard(
                     FilledTonalButton(
                         onClick = onMountDriversIso,
                         shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f).testTag("mount_drivers_iso_vm_${vm.id}")
                     ) {
-                        Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             "Drivers ISO",
                             style = MaterialTheme.typography.labelSmall,
@@ -1124,14 +1120,30 @@ private fun VmConfigCard(
                     OutlinedButton(
                         onClick = onMountVirtioDrivers,
                         shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f).testTag("mount_virtio_drivers_vm_${vm.id}")
                     ) {
-                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            "VirtIO Drivers",
+                            "VirtIO ISO",
                             style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onEnableAero3d,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f).testTag("enable_aero_3d_vm_${vm.id}")
+                    ) {
+                        Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            "Aero 3D",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
                         )

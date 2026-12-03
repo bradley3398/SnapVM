@@ -249,6 +249,27 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+
+        // Auto-exit Display Console container back to Machines tab when the guest OS shuts down
+        viewModelScope.launch(Dispatchers.Main) {
+            var previousState = processManager.processState.value
+            processManager.processState.collect { currentState ->
+                val wasActive = previousState == QemuProcessState.RUNNING ||
+                    previousState == QemuProcessState.PAUSED ||
+                    previousState == QemuProcessState.STARTING
+                if (wasActive && currentState == QemuProcessState.STOPPED) {
+                    vncClient.disconnect()
+                    _isImmersiveFullscreen.value = false
+                    if (_selectedTab.value == AppTab.DISPLAY_CONSOLE) {
+                        _selectedTab.value = AppTab.MACHINES
+                    }
+                    if (_statusBanner.value == null) {
+                        _statusBanner.value = "Guest VM shut down — exited display container to Machines tab"
+                    }
+                }
+                previousState = currentState
+            }
+        }
     }
 
     private fun startRealProcTelemetryPolling() {
@@ -873,6 +894,23 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun enableAero3dAccelerator(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val isArm64 = vm.architecture == QemuCommandBuilder.ARCH_AARCH64
+            val aeroCard = if (isArm64) "virtio-gpu-pci" else "vmware-svga"
+            val updated = vm.copy(
+                enable3dAcceleration = true,
+                virglOpenGlEs = true,
+                vGpuEnabled = true,
+                gpuAccelMode = "AERO_WDDM_3D",
+                vgaCard = aeroCard,
+                hyperVEnlightenments = true
+            )
+            repository.updateVm(updated)
+            _statusBanner.value = "Enabled Windows 7 Aero Glass 3D Accelerator ($aeroCard 128MB VRAM + VirGL 3D) on '${vm.name}'"
+        }
+    }
+
     fun deleteVm(vm: VirtualMachineEntity) {
         viewModelScope.launch(Dispatchers.IO) {
             if (processManager.activeVmId.value == vm.id) {
@@ -904,6 +942,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         vncClient.disconnect()
         processManager.stopActiveVm()
         _isImmersiveFullscreen.value = false
+        if (_selectedTab.value == AppTab.DISPLAY_CONSOLE) {
+            _selectedTab.value = AppTab.MACHINES
+        }
         _statusBanner.value = "Stopped active virtualization engine process"
     }
 

@@ -152,6 +152,40 @@ class DiskImageParser(private val context: Context) {
             )
         }
 
+        // 4b. Microsoft Virtual PC / Hyper-V VHD v1 ('conectix' header cookie)
+        if (ascii8 == "conectix") {
+            val virtSize = if (headerBytes.size >= 48) {
+                bbBig.getLong(40).coerceAtLeast(physicalSize)
+            } else {
+                physicalSize
+            }
+            return DiskImageInfo(
+                displayName = displayName,
+                uriOrPath = uriOrPath,
+                detectedFormat = "VHD",
+                physicalSizeBytes = physicalSize,
+                virtualSizeBytes = virtSize,
+                headerMagicHex = magicHex,
+                summary = "Microsoft VHD (vpc) • Virtual: ${formatSize(virtSize)}"
+            )
+        }
+
+        // 4c. Oracle VirtualBox VDI (signature 0xBEDA107F at offset 64 or "<<< Oracle VM VirtualBox Disk Image >>>")
+        if (headerBytes.size >= 384 &&
+            (bbLittle.getInt(64) == 0xBEDA107F.toInt() || asciiHeader.startsWith("<<< "))
+        ) {
+            val virtSize = bbLittle.getLong(368).coerceAtLeast(physicalSize)
+            return DiskImageInfo(
+                displayName = displayName,
+                uriOrPath = uriOrPath,
+                detectedFormat = "VDI",
+                physicalSizeBytes = physicalSize,
+                virtualSizeBytes = virtSize,
+                headerMagicHex = "7F 10 DA BE",
+                summary = "VirtualBox VDI • Virtual: ${formatSize(virtSize)}"
+            )
+        }
+
         // 5. MBR (0x55AA) / GPT ('EFI PART') Raw Image
         val hasMbr = headerBytes.size >= 512 &&
             (headerBytes[510].toInt() and 0xFF) == 0x55 &&
@@ -191,6 +225,8 @@ class DiskImageParser(private val context: Context) {
                 lower.endsWith(".iso") -> "ISO"
                 lower.endsWith(".vmdk") -> "VMDK"
                 lower.endsWith(".vhdx") -> "VHDX"
+                lower.endsWith(".vhd") || lower.endsWith(".vpc") -> "VHD"
+                lower.endsWith(".vdi") -> "VDI"
                 lower.endsWith(".img") -> "IMG"
                 else -> "RAW"
             }

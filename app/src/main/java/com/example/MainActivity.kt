@@ -611,6 +611,7 @@ fun SnapVmStudioApp(
                                 onUpdateVm = { vmViewModel.updateVm(it) },
                                 onCloneVm = { vmViewModel.cloneVm(it) },
                                 onNativeSpeedBoost = { vmViewModel.applyNativeSpeedBoost(it) },
+                                onEnableAero3d = { vmViewModel.enableAero3dAccelerator(it) },
                                 onLaunchVm = { vmViewModel.launchVm(it) },
                                 onPauseVm = { vmViewModel.pauseActiveVmViaQmp() },
                                 onResumeVm = { vmViewModel.resumeActiveVmViaQmp() },

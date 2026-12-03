@@ -100,17 +100,19 @@ class QemuDiskCreator(
     fun convertVirtualDisk(sourcePath: String, targetFormat: String): Pair<Boolean, String> {
         val src = File(sourcePath)
         if (!src.exists()) return false to "Source disk not found: $sourcePath"
-        val fmt = when (targetFormat.lowercase()) {
-            "raw", "img" -> "raw"
-            "vmdk" -> "vmdk"
-            "vhdx" -> "vhdx"
-            else -> "qcow2"
+        val (qemuFmt, fileExt) = when (targetFormat.lowercase()) {
+            "raw", "img" -> "raw" to "raw"
+            "vmdk" -> "vmdk" to "vmdk"
+            "vhdx" -> "vhdx" to "vhdx"
+            "vhd", "vpc" -> "vpc" to "vhd"
+            "vdi" -> "vdi" to "vdi"
+            else -> "qcow2" to "qcow2"
         }
         val baseName = src.nameWithoutExtension
         val outDir = src.parentFile ?: getDisksDirectory()
-        val dst = File(outDir, "${baseName}_converted.$fmt")
-        val args = mutableListOf("convert", "-O", fmt)
-        if (fmt == "qcow2") {
+        val dst = File(outDir, "${baseName}_converted.$fileExt")
+        val args = mutableListOf("convert", "-O", qemuFmt)
+        if (qemuFmt == "qcow2") {
             args.add("-o")
             args.add("cluster_size=128K,lazy_refcounts=on")
         }
@@ -119,7 +121,7 @@ class QemuDiskCreator(
         val (ok, out) = runQemuImgBinary(args, outDir)
         if (ok && dst.exists()) {
             extraCreatedDiskPaths.add(dst.absolutePath)
-            return true to "Converted ${src.name} -> ${dst.name} ($fmt)"
+            return true to "Converted ${src.name} -> ${dst.name} ($qemuFmt)"
         }
         return false to out
     }
@@ -136,7 +138,7 @@ class QemuDiskCreator(
 
     fun createVirtualDisk(
         rawName: String,
-        format: String, // "qcow2", "raw", "vmdk", "vhdx"
+        format: String, // "qcow2", "raw", "vmdk", "vhdx", "vhd", "vdi"
         virtualSizeGb: Int,
         clusterSizeKb: Int = 64, // 64, 128, 1024
         preallocation: String = "off", // "off", "metadata", "falloc"
@@ -148,13 +150,14 @@ class QemuDiskCreator(
             .substringBeforeLast(".")
             .ifBlank { "virtual_disk" }
 
-        val fmtLower = when (format.lowercase()) {
-            "raw", "img" -> "raw"
-            "vmdk" -> "vmdk"
-            "vhdx" -> "vhdx"
-            else -> "qcow2"
+        val (qemuFmtLower, ext) = when (format.lowercase()) {
+            "raw", "img" -> "raw" to "raw"
+            "vmdk" -> "vmdk" to "vmdk"
+            "vhdx" -> "vhdx" to "vhdx"
+            "vhd", "vpc" -> "vpc" to "vhd"
+            "vdi" -> "vdi" to "vdi"
+            else -> "qcow2" to "qcow2"
         }
-        val ext = fmtLower
         val fileName = "$safeBase.$ext"
 
         // Determine if the user picked a custom directory that resolves to a direct writable filesystem directory
@@ -200,13 +203,13 @@ class QemuDiskCreator(
                 qemuImgBin.absolutePath,
                 "create",
                 "-f",
-                fmtLower
+                qemuFmtLower
             )
-            if (fmtLower == "qcow2") {
+            if (qemuFmtLower == "qcow2") {
                 val lazyVal = if (lazyRefcounts) "on" else "off"
                 cmd.add("-o")
                 cmd.add("cluster_size=${validClusterKb}K,preallocation=$validPrealloc,lazy_refcounts=$lazyVal")
-            } else if (fmtLower == "vmdk") {
+            } else if (qemuFmtLower == "vmdk") {
                 cmd.add("-o")
                 cmd.add("subformat=monolithicSparse")
             }
@@ -227,7 +230,7 @@ class QemuDiskCreator(
                 if (exit == 0 && outFile.exists()) {
                     createdViaBin = true
                     cmdSummary = output.ifBlank {
-                        "qemu-img create -f $fmtLower ${outFile.name} ${sizeGb}G (cluster=${validClusterKb}K, prealloc=$validPrealloc)"
+                        "qemu-img create -f $qemuFmtLower ${outFile.name} ${sizeGb}G (cluster=${validClusterKb}K, prealloc=$validPrealloc)"
                     }
                 }
             } catch (_: Exception) {
@@ -236,13 +239,15 @@ class QemuDiskCreator(
         }
 
         if (!createdViaBin) {
-            when (fmtLower) {
+            when (qemuFmtLower) {
                 "qcow2" -> writeQcow2V3BlankImage(outFile, virtualBytes, validClusterKb, lazyRefcounts)
                 "vmdk" -> writeVmdkSparseBlankImage(outFile, virtualBytes)
                 "vhdx" -> writeVhdxBlankImage(outFile, virtualBytes)
+                "vpc" -> writeVhdBlankImage(outFile, virtualBytes)
+                "vdi" -> writeVdiBlankImage(outFile, virtualBytes)
                 else -> writeSparseRawImage(outFile, virtualBytes)
             }
-            cmdSummary = "Created ${fmtLower.uppercase()} virtual disk '${outFile.name}' ($sizeGb GB, cluster=${validClusterKb}K, prealloc=$validPrealloc) in ${workingDir.absolutePath}"
+            cmdSummary = "Created ${ext.uppercase()} virtual disk '${outFile.name}' ($sizeGb GB, cluster=${validClusterKb}K, prealloc=$validPrealloc) in ${workingDir.absolutePath}"
         }
 
         // If user selected a SAF DocumentTree that was NOT directly writable via POSIX File, export via DocumentsContract
@@ -355,6 +360,34 @@ class QemuDiskCreator(
         targetFile.writeBytes(header)
     }
 
+    private fun writeVhdBlankImage(targetFile: File, virtualSizeBytes: Long) {
+        val header = ByteArray(512)
+        val sig = "conectix".toByteArray(StandardCharsets.US_ASCII)
+        System.arraycopy(sig, 0, header, 0, sig.size)
+        val bb = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
+        bb.putInt(8, 0x00000002) // features = 2 (Reserved)
+        bb.putInt(12, 0x00010000) // file format version 1.0
+        bb.putLong(16, -1L) // fixed/footer offset
+        bb.putLong(40, virtualSizeBytes) // original size in bytes
+        bb.putLong(48, virtualSizeBytes) // current size in bytes
+        bb.putInt(60, 2) // disk type = fixed/dynamic VHD header
+        targetFile.writeBytes(header)
+    }
+
+    private fun writeVdiBlankImage(targetFile: File, virtualSizeBytes: Long) {
+        val header = ByteArray(4096)
+        val textBytes = "<<< Oracle VM VirtualBox Disk Image >>>\n".toByteArray(StandardCharsets.US_ASCII)
+        System.arraycopy(textBytes, 0, header, 0, textBytes.size.coerceAtMost(64))
+        val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putInt(64, 0xBEDA107F.toInt()) // VDI signature
+        bb.putInt(68, 0x00010001) // VDI version 1.1
+        bb.putInt(72, 400) // header size
+        bb.putInt(76, 1) // dynamic VDI image type
+        bb.putLong(368, virtualSizeBytes) // disk size in bytes at offset 368
+        bb.putInt(376, 1048576) // block size = 1MB
+        targetFile.writeBytes(header)
+    }
+
     private fun writeSparseRawImage(targetFile: File, virtualSizeBytes: Long) {
         if (targetFile.exists()) targetFile.delete()
         RandomAccessFile(targetFile, "rw").use { raf ->
@@ -363,3 +396,4 @@ class QemuDiskCreator(
         }
     }
 }
+

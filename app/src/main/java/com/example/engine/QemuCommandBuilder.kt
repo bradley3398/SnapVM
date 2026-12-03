@@ -91,7 +91,8 @@ object QemuCommandBuilder {
     )
 
     val GPU_ACCEL_MODES = listOf(
-        "VIRGL_OPENGL_ES" to "3D Accel: VirGL OpenGL ES (GL4ES)",
+        "VIRGL_OPENGL_ES" to "3D Accel: VirGL OpenGL ES (GL4ES / Aero)",
+        "AERO_WDDM_3D" to "3D Accel: Windows 7 Aero Glass WDDM 3D (128MB VRAM)",
         "VULKAN_VENUS" to "3D Accel: Vulkan Venus / Turnip",
         "ZINK_TURNIP" to "3D Accel: Mesa Turnip + Zink",
         "RUTABAGA_VULKAN" to "3D Accel: Rutabaga GFXStream",
@@ -101,62 +102,75 @@ object QemuCommandBuilder {
     val VGA_CARD_OPTIONS = listOf(
         "virtio-gpu-pci" to "VirtIO-GPU PCI (Fastest ARM64/x64)",
         "virtio-vga" to "VirtIO VGA (x86_64/i386 3D Ready)",
-        "vmware-svga" to "VMware SVGA-II (Windows/Linux)",
-        "qxl-vga" to "QXL 2D/SPICE Accelerated",
+        "virtio-vga-gl" to "VirtIO VGA-GL 3D (VirGL WDDM / Aero)",
+        "virtio-gpu-gl-pci" to "VirtIO-GPU-GL PCI 3D (ARM64/x64 VirGL)",
+        "vmware-svga" to "VMware SVGA-II 3D (Win7 Aero Glass 128MB)",
+        "qxl-vga" to "QXL WDDM Dod (Win7/SPICE 128MB)",
         "bochs-display" to "Bochs DRM / UEFI Display",
-        "std" to "Standard VBE VGA",
+        "std" to "Standard VBE VGA (64MB VRAM)",
         "cirrus-vga" to "Cirrus Logic GD5446 (Retro)",
-        "ati-vga" to "ATI Rage128 Pro",
+        "ati-vga" to "ATI Rage128 Pro / Radeon RV100",
         "ramfb" to "ARM64 UEFI RamFB"
     )
 
     val SOUND_CARD_OPTIONS = listOf(
         "intel-hda" to "Intel HD Audio (Windows/macOS/Linux)",
-        "ich9-intel-hda" to "ICH9 Intel HD Audio (Q35/Modern)",
+        "ich9-intel-hda" to "ICH9 Intel HD Audio (Q35/Win7+)",
         "virtio-sound-pci" to "VirtIO Sound PCI (Low Latency)",
-        "AC97" to "Intel AC'97 (XP/Win7/Linux)",
-        "es1370" to "Ensoniq ES1370 (Retro PCI)",
-        "sb16" to "Sound Blaster 16 (x86/DOS)",
-        "usb-audio" to "USB Audio Class (xHCI)",
+        "AC97" to "Intel 82801AA AC'97 (XP/Win7/Linux)",
+        "es1370" to "Creative AudioPCI ES1370 (Retro PCI)",
+        "sb16" to "Creative Sound Blaster 16 (ISA/DOS)",
+        "adlib" to "Yamaha YM3812 AdLib OPL2",
+        "cs4231a" to "Crystal CS4231A Audio",
+        "usb-audio" to "USB Audio Class 2.0 (xHCI)",
         "none" to "Disabled (Max CPU Speed)"
     )
 
     val NIC_MODEL_OPTIONS = listOf(
-        "virtio-net-pci" to "VirtIO-Net Gigabit (Fastest)",
-        "e1000e" to "Intel e1000e PCIe (Native Win10/11)",
-        "e1000" to "Intel PRO/1000 MT (Universal)",
-        "rtl8139" to "Realtek RTL8139 (WinXP/Legacy)",
-        "vmxnet3" to "VMware VMXNET3 10GbE",
-        "ne2k_pci" to "NE2000 PCI (DOS/Win98)"
+        "virtio-net-pci" to "VirtIO-Net Gigabit (NetKVM Fastest)",
+        "e1000e" to "Intel 82574L e1000e PCIe (Win7/10/11)",
+        "e1000" to "Intel 82540EM PRO/1000 MT (Universal)",
+        "e1000-82545em" to "Intel 82545EM Server Gigabit (Win7/2008)",
+        "rtl8139" to "Realtek RTL8139C+ Fast Ethernet (XP/7)",
+        "vmxnet3" to "VMware Paravirtual VMXNET3 10GbE",
+        "pcnet" to "AMD PCnet-FAST III (Am79C973)",
+        "tulip" to "DEC 21143 Tulip 100Mbps PCI",
+        "usb-net" to "USB RNDIS / CDC Ethernet Adapter",
+        "ne2k_pci" to "Realtek RTL8029AS NE2000 PCI (DOS/98)"
     )
 
     val STORAGE_CONTROLLER_OPTIONS = listOf(
-        "virtio-blk" to "VirtIO-Block IOThread (Fastest IOPS)",
-        "nvme" to "PCIe NVMe SSD (Win8.1+/10/11/macOS)",
-        "ahci" to "SATA / AHCI ICH9 (Win7/Vista/XP/Linux)",
-        "lsi-scsi" to "SCSI Classic LSI 53C895A (Older OSes/2000/XP/7)",
-        "megasas" to "SCSI RAID LSI MegaSAS (Win7+/Server 2008+)",
-        "am53c974" to "SCSI Legacy AMD PCscsi (NT/98/2000/XP)",
-        "virtio-scsi" to "VirtIO-SCSI Multi-Queue + TRIM",
-        "ide" to "Legacy IDE / PATA (MS-DOS/Win95/98/XP)",
-        "usb-storage" to "USB Mass Storage"
+        "virtio-blk" to "VirtIO-Block IOThread (viostor Fastest)",
+        "nvme" to "PCIe NVMe 1.4 SSD (stornvme Win7KB/10/11)",
+        "ahci" to "Intel ICH9 SATA / AHCI 6Gbps (msahci Win7/Vista)",
+        "lsi-scsi" to "LSI Logic 53C895A Ultra2 SCSI (Win7/XP/2000)",
+        "megasas" to "LSI MegaRAID SAS 1078 (megasas Win7/Server)",
+        "megasas-gen2" to "LSI MegaRAID SAS 2108 Gen2 RAID (Win7+)",
+        "am53c974" to "AMD PCscsi AM53C974 (NT/98/2000/XP)",
+        "dc390" to "Tekram DC-390 PCI Fast SCSI",
+        "virtio-scsi" to "VirtIO-SCSI Multi-Queue + TRIM (vioscsi)",
+        "ide" to "Intel PIIX4 Dual-Channel IDE / PATA",
+        "sdhci-pci" to "SDHCI PCI SD/eMMC Card Reader",
+        "usb-storage" to "USB 3.0 Mass Storage Bot/UASP"
     )
 
     val USB_CONTROLLER_OPTIONS = listOf(
-        "qemu-xhci" to "USB 3.0 xHCI (Fastest Modern)",
-        "nec-usb-xhci" to "NEC USB 3.0 xHCI (macOS/Win)",
-        "usb-ehci" to "USB 2.0 EHCI (Win7/Linux)",
-        "piix3-usb-uhci" to "USB 1.1 UHCI (Legacy x86)",
+        "qemu-xhci" to "QEMU USB 3.0 xHCI (Fastest Modern)",
+        "nec-usb-xhci" to "Renesas/NEC uPD720200 USB 3.0 xHCI (Win7/macOS)",
+        "usb-ehci" to "Intel ICH9 USB 2.0 EHCI (Win7/Vista/Linux)",
+        "piix3-usb-uhci" to "Intel PIIX3 USB 1.1 UHCI (In-Box Win7/XP)",
+        "vt82c686b-usb-uhci" to "VIA VT82C686B USB 1.1 UHCI",
+        "pci-ohci" to "Apple/CMD PCI USB 1.1 OHCI",
         "none" to "Disabled (Bare-Metal Speed)"
     )
 
     val HID_DEVICE_MODES = listOf(
-        "VIRTIO_AND_USB" to "VirtIO HID + USB xHCI (Best All-Round)",
-        "USB_TABLET_KBD" to "USB Absolute Tablet + Keyboard",
-        "USB_MOUSE_KBD" to "USB Relative Mouse + Keyboard (FPS)",
-        "VIRTIO_ONLY" to "Pure VirtIO Keyboard + Tablet (Fastest)",
+        "VIRTIO_AND_USB" to "VirtIO HID + USB Tablet (Best All-Round)",
+        "USB_TABLET_KBD" to "USB Absolute Wacom Tablet + Keyboard",
+        "USB_MOUSE_KBD" to "USB Relative Gaming Mouse + Keyboard",
+        "VIRTIO_ONLY" to "Pure VirtIO Keyboard + Tablet (Zero Polling)",
         "VIRTIO_MMIO_ARM64" to "VirtIO MMIO Keyboard + Tablet (ARM64 virt)",
-        "PS2_LEGACY" to "Legacy PS/2 Keyboard & Mouse"
+        "PS2_LEGACY" to "Standard i8042 PS/2 Keyboard & Mouse"
     )
 
     val CPU_MODEL_OPTIONS = listOf(
@@ -470,6 +484,43 @@ object QemuCommandBuilder {
             audioDevice = "intel-hda"
         ),
         VmConfigurationPreset(
+            id = "WIN7_AERO_3D_X64",
+            title = "Windows 7 Ultimate x64 (Aero Glass 3D Accelerator)",
+            subtitle = "SeaBIOS • VMware SVGA-II 3D 128MB VRAM / VirGL • Intel SATA AHCI • USB UHCI • e1000 • AC97",
+            defaultVmName = "Windows 7 Aero Glass 3D x64",
+            osFamily = "Windows",
+            recommendedOsTheme = OsVisualTheme.WINDOWS_11_FLUENT,
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = ARCH_X86_64,
+            recommendedCores = 4,
+            recommendedRamMb = 3072,
+            recommendedDiskSizeGb = 32,
+            displayBackend = DISPLAY_VNC,
+            virglOpenGlEs = true,
+            turnipZinkEnabled = true,
+            vGpuEnabled = true,
+            gpuAccelMode = "AERO_WDDM_3D",
+            bootloaderMode = "SEABIOS_LEGACY",
+            performancePreset = "TURBO_MAX",
+            tcgTbSizeMb = 512,
+            diskCacheMode = "writeback",
+            diskAioMode = "threads",
+            ioThreadEnabled = true,
+            virtioMultiQueue = false,
+            virtioRngEnabled = true,
+            virtioBalloonEnabled = false,
+            cpuExtraFlags = "+topoext",
+            customCliFlags = "",
+            vgaCard = "vmware-svga",
+            enable3dAcceleration = true,
+            nicModel = "e1000",
+            storageController = "ahci",
+            usbController = "piix3-usb-uhci",
+            hidDeviceMode = "USB_TABLET_KBD",
+            cpuModel = "AUTO_FAST",
+            audioDevice = "AC97"
+        ),
+        VmConfigurationPreset(
             id = "WIN7_CLASSIC_X64",
             title = "Windows 7 / Vista x64 Classic (SATA AHCI • UHCI)",
             subtitle = "SeaBIOS • Intel SATA AHCI • USB UHCI Tablet • Standard VGA • e1000 • AC97",
@@ -719,7 +770,10 @@ object QemuCommandBuilder {
             else -> "VIRTIO_2D"
         }
         val usesHardwareGlInQemu = qemuBinarySupportsEglGl &&
-            (effectiveGpuMode == "VIRGL_OPENGL_ES" || effectiveGpuMode == "VULKAN_VENUS" || effectiveGpuMode == "ZINK_TURNIP")
+            (effectiveGpuMode == "VIRGL_OPENGL_ES" ||
+                effectiveGpuMode == "AERO_WDDM_3D" ||
+                effectiveGpuMode == "VULKAN_VENUS" ||
+                effectiveGpuMode == "ZINK_TURNIP")
         val usesMemfdBacking = qemuBinarySupportsEglGl &&
             (effectiveGpuMode == "VULKAN_VENUS" || effectiveGpuMode == "RUTABAGA_VULKAN")
 
@@ -1043,8 +1097,8 @@ object QemuCommandBuilder {
 
         // USB Controller (must be created BEFORE usb-storage / usb-audio / usb-tablet / usb-kbd devices)
         // Windows 7 / Vista / 2008 / XP lack inbox USB 3.0 xHCI drivers (`qemu-xhci`), which breaks
-        // `usb-tablet` and forces relative PS/2 cursor drift. Automatically route them to `piix3-usb-uhci`
-        // unless the user explicitly selected `usb-ehci` or `none`.
+        // `usb-tablet` and forces relative PS/2 cursor drift. Automatically route default `qemu-xhci` to
+        // `piix3-usb-uhci` unless the user explicitly selected `nec-usb-xhci`, `usb-ehci`, `pci-ohci`, or `none`.
         val vmHintLower = "${vm.name} ${primaryImagePath} ${driverIsoPath.orEmpty()}".lowercase()
         val isLegacyWindowsX86 = isX86Family && vm.osFamily.equals("Windows", ignoreCase = true) &&
             listOf("win7", "win 7", "windows 7", "windows7", "winxp", "win xp", "windows xp", "vista", "server 2008", "2008")
@@ -1052,8 +1106,8 @@ object QemuCommandBuilder {
         val effectiveUsbController = when {
             isWindowsArm64 -> "qemu-xhci" // Windows 11 ARM64 uses in-box usbxhci.sys for USB CD-ROM + keyboard + mouse
             !vm.usbXhciEnabled && vm.usbController == "qemu-xhci" -> "none"
-            isLegacyWindowsX86 && (vm.usbController == "qemu-xhci" || vm.usbController == "nec-usb-xhci") -> "piix3-usb-uhci"
-            isArm64 && vm.usbController == "piix3-usb-uhci" -> "qemu-xhci"
+            isLegacyWindowsX86 && vm.usbController == "qemu-xhci" -> "piix3-usb-uhci"
+            isArm64 && vm.usbController in setOf("piix3-usb-uhci", "vt82c686b-usb-uhci") -> "qemu-xhci"
             else -> vm.usbController.ifBlank { "qemu-xhci" }
         }
         val usbBusName: String? = when (effectiveUsbController) {
@@ -1076,6 +1130,16 @@ object QemuCommandBuilder {
                 args.add("-device")
                 args.add("piix3-usb-uhci,id=uhci")
                 "uhci.0"
+            }
+            "vt82c686b-usb-uhci" -> {
+                args.add("-device")
+                args.add("vt82c686b-usb-uhci,id=uhci")
+                "uhci.0"
+            }
+            "pci-ohci" -> {
+                args.add("-device")
+                args.add("pci-ohci,id=ohci")
+                "ohci.0"
             }
             else -> null
         }
@@ -1102,7 +1166,7 @@ object QemuCommandBuilder {
             else -> preStorageCtrl
         }
 
-        // Pre-instantiate selected classic SCSI or SATA/AHCI HBA controllers so both HDD & CD-ROM can bind cleanly
+        // Pre-instantiate selected classic SCSI, SATA/AHCI, or SDHCI HBA controllers so both HDD & CD-ROM can bind cleanly
         when (effectiveStorageCtrl) {
             "ahci" -> {
                 args.add("-device")
@@ -1116,9 +1180,21 @@ object QemuCommandBuilder {
                 args.add("-device")
                 args.add("megasas,id=mega0")
             }
+            "megasas-gen2" -> {
+                args.add("-device")
+                args.add("megasas-gen2,id=mega0")
+            }
             "am53c974" -> {
                 args.add("-device")
                 args.add("am53c974,id=amdscsi0")
+            }
+            "dc390" -> {
+                args.add("-device")
+                args.add("dc390,id=dcscsi0")
+            }
+            "sdhci-pci" -> {
+                args.add("-device")
+                args.add("sdhci-pci,id=sdhci0")
             }
         }
 
@@ -1142,8 +1218,12 @@ object QemuCommandBuilder {
                             args.add("ide-cd,drive=cd0,bootindex=$cdBootIdx")
                         effectiveStorageCtrl == "lsi-scsi" ->
                             args.add("scsi-cd,drive=cd0,bus=lsi0.0,bootindex=$cdBootIdx")
+                        effectiveStorageCtrl in setOf("megasas", "megasas-gen2") ->
+                            args.add("scsi-cd,drive=cd0,bus=mega0.0,bootindex=$cdBootIdx")
                         effectiveStorageCtrl == "am53c974" ->
                             args.add("scsi-cd,drive=cd0,bus=amdscsi0.0,bootindex=$cdBootIdx")
+                        effectiveStorageCtrl == "dc390" ->
+                            args.add("scsi-cd,drive=cd0,bus=dcscsi0.0,bootindex=$cdBootIdx")
                         else ->
                             args.add("scsi-cd,drive=cd0,bus=scsi0.0,bootindex=$cdBootIdx")
                     }
@@ -1153,6 +1233,8 @@ object QemuCommandBuilder {
                         "QCOW2" -> "qcow2"
                         "VMDK" -> "vmdk"
                         "VHDX" -> "vhdx"
+                        "VHD", "VPC" -> "vpc"
+                        "VDI" -> "vdi"
                         else -> "raw"
                     }
                     val trimSuffix = if (vm.fastTrimDiscard) ",discard=unmap,detect-zeroes=unmap" else ""
@@ -1174,13 +1256,21 @@ object QemuCommandBuilder {
                             args.add("-device")
                             args.add("scsi-hd,drive=drive0,bus=lsi0.0,bootindex=$diskBootIdx")
                         }
-                        "megasas" -> {
+                        "megasas", "megasas-gen2" -> {
                             args.add("-device")
                             args.add("scsi-hd,drive=drive0,bus=mega0.0,bootindex=$diskBootIdx")
                         }
                         "am53c974" -> {
                             args.add("-device")
                             args.add("scsi-hd,drive=drive0,bus=amdscsi0.0,bootindex=$diskBootIdx")
+                        }
+                        "dc390" -> {
+                            args.add("-device")
+                            args.add("scsi-hd,drive=drive0,bus=dcscsi0.0,bootindex=$diskBootIdx")
+                        }
+                        "sdhci-pci" -> {
+                            args.add("-device")
+                            args.add("sd-card,drive=drive0,bootindex=$diskBootIdx")
                         }
                         "ahci" -> {
                             args.add("-device")
@@ -1222,8 +1312,12 @@ object QemuCommandBuilder {
                     args.add("ide-cd,drive=cdrom0,id=scsi_cdrom0$bootIdxSuffix")
                 effectiveStorageCtrl == "lsi-scsi" ->
                     args.add("scsi-cd,drive=cdrom0,bus=lsi0.0,id=scsi_cdrom0$bootIdxSuffix")
+                effectiveStorageCtrl in setOf("megasas", "megasas-gen2") ->
+                    args.add("scsi-cd,drive=cdrom0,bus=mega0.0,id=scsi_cdrom0$bootIdxSuffix")
                 effectiveStorageCtrl == "am53c974" ->
                     args.add("scsi-cd,drive=cdrom0,bus=amdscsi0.0,id=scsi_cdrom0$bootIdxSuffix")
+                effectiveStorageCtrl == "dc390" ->
+                    args.add("scsi-cd,drive=cdrom0,bus=dcscsi0.0,id=scsi_cdrom0$bootIdxSuffix")
                 else ->
                     args.add("scsi-cd,drive=cdrom0,bus=scsi0.0,id=scsi_cdrom0$bootIdxSuffix")
             }
@@ -1245,17 +1339,22 @@ object QemuCommandBuilder {
         // another explicitly compatible card (e.g. bochs-display) was chosen.
         val (xres, yres) = parseResolution(vm.displayResolution)
         val requestedVga = vm.vgaCard.ifBlank { if (isWindowsArm64) "ramfb" else if (isArm64) "virtio-gpu-pci" else "virtio-vga" }
+        val isAero3dActive = vm.enable3dAcceleration || vm.gpuAccelMode == "AERO_WDDM_3D"
         if (usesHardwareGlInQemu && !isWindowsArm64) {
             if (isX86Family) {
                 args.add("-vga")
                 args.add("none")
             }
-            when (effectiveGpuMode) {
-                "VULKAN_VENUS" -> {
+            when {
+                isX86Family && requestedVga == "virtio-vga-gl" -> {
+                    args.add("-device")
+                    args.add("virtio-vga-gl,xres=$xres,yres=$yres")
+                }
+                effectiveGpuMode == "VULKAN_VENUS" -> {
                     args.add("-device")
                     args.add("virtio-gpu-gl-pci,venus=on,blob=on,hostmem=512M,xres=$xres,yres=$yres")
                 }
-                "RUTABAGA_VULKAN" -> {
+                effectiveGpuMode == "RUTABAGA_VULKAN" -> {
                     args.add("-device")
                     args.add("virtio-gpu-rutabaga,gfxstream-vulkan=on,cross-domain=on,wsi=headless,xres=$xres,yres=$yres")
                 }
@@ -1267,7 +1366,9 @@ object QemuCommandBuilder {
         } else if (vm.vGpuEnabled) {
             val safeCard = when {
                 isWindowsArm64 && requestedVga != "bochs-display" -> "ramfb"
-                isArm64 && requestedVga in setOf("std", "cirrus-vga", "vmware-svga", "qxl-vga", "virtio-vga", "ati-vga") -> "virtio-gpu-pci"
+                isArm64 && requestedVga in setOf("std", "cirrus-vga", "vmware-svga", "qxl-vga", "virtio-vga", "virtio-vga-gl", "ati-vga") -> "virtio-gpu-pci"
+                requestedVga == "virtio-gpu-gl-pci" -> "virtio-gpu-pci"
+                requestedVga == "virtio-vga-gl" -> if (isArm64) "virtio-gpu-pci" else "virtio-vga"
                 else -> requestedVga
             }
             // Prevent x86 Q35/PC from attaching a second default VGA device alongside non-VGA display devices
@@ -1294,11 +1395,11 @@ object QemuCommandBuilder {
                 }
                 "vmware-svga" -> {
                     args.add("-device")
-                    args.add("vmware-svga")
+                    args.add(if (isAero3dActive) "vmware-svga,vgamem_mb=128" else "vmware-svga")
                 }
                 "qxl-vga" -> {
                     args.add("-device")
-                    args.add("qxl-vga")
+                    args.add(if (isAero3dActive) "qxl-vga,vgamem_mb=64,ram_size_mb=128,vram_size_mb=128" else "qxl-vga")
                 }
                 "cirrus-vga" -> {
                     args.add("-device")
@@ -1363,14 +1464,22 @@ object QemuCommandBuilder {
             args.add(netdevBuilder.toString())
 
             val safeNic = when {
-                isArm64 && vm.nicModel == "ne2k_pci" -> "virtio-net-pci"
-                vm.nicModel in setOf("virtio-net-pci", "e1000e", "e1000", "rtl8139", "vmxnet3", "ne2k_pci") -> vm.nicModel
+                isArm64 && vm.nicModel in setOf("ne2k_pci", "pcnet") -> "virtio-net-pci"
+                vm.nicModel == "usb-net" && usbBusName == null -> "virtio-net-pci"
+                vm.nicModel in setOf(
+                    "virtio-net-pci", "e1000e", "e1000", "e1000-82545em",
+                    "rtl8139", "vmxnet3", "pcnet", "tulip", "ne2k_pci", "usb-net"
+                ) -> vm.nicModel
                 else -> "virtio-net-pci"
             }
             args.add("-device")
-            // Disable X64 PXE Option ROM loading on ARM64 UEFI so EDK2 doesn't stall with "Image type X64 can't be loaded"
-            val romSuffix = if (isArm64 && safeNic != "virtio-net-pci") ",romfile=" else ""
-            args.add("$safeNic,netdev=net0$romSuffix")
+            if (safeNic == "usb-net" && usbBusName != null) {
+                args.add("usb-net,netdev=net0,bus=$usbBusName")
+            } else {
+                // Disable X64 PXE Option ROM loading on ARM64 UEFI so EDK2 doesn't stall with "Image type X64 can't be loaded"
+                val romSuffix = if (isArm64 && safeNic != "virtio-net-pci") ",romfile=" else ""
+                args.add("$safeNic,netdev=net0$romSuffix")
+            }
         } else {
             args.add("-nic")
             args.add("none")
@@ -1389,7 +1498,7 @@ object QemuCommandBuilder {
         if (requestedSound != "none") {
             val rawBackend = vm.audioBackend.trim().lowercase()
             val safeSoundCard = when {
-                isArm64 && requestedSound == "sb16" -> "intel-hda"
+                isArm64 && requestedSound in setOf("sb16", "adlib", "cs4231a") -> "intel-hda"
                 requestedSound == "usb-audio" && usbBusName == null -> "virtio-sound-pci"
                 else -> requestedSound
             }
@@ -1426,6 +1535,14 @@ object QemuCommandBuilder {
                 "sb16" -> {
                     args.add("-device")
                     args.add("sb16,audiodev=snd0")
+                }
+                "adlib" -> {
+                    args.add("-device")
+                    args.add("adlib,audiodev=snd0")
+                }
+                "cs4231a" -> {
+                    args.add("-device")
+                    args.add("cs4231a,audiodev=snd0")
                 }
                 "usb-audio" -> {
                     args.add("-device")

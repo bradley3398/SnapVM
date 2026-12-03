@@ -812,5 +812,64 @@ class ExampleUnitTest {
         val win7Preset = QemuCommandBuilder.VM_PRESETS.first { it.id == "WIN7_CLASSIC_X64" }
         assertEquals("ahci", win7Preset.storageController)
         assertEquals("piix3-usb-uhci", win7Preset.usbController)
+
+        // 6. Windows 7 Aero Glass 3D WDDM Accelerator preset & 128MB VRAM modes
+        val aeroPreset = QemuCommandBuilder.VM_PRESETS.first { it.id == "WIN7_AERO_3D_X64" }
+        assertEquals("vmware-svga", aeroPreset.vgaCard)
+        assertEquals("AERO_WDDM_3D", aeroPreset.gpuAccelMode)
+        assertTrue(aeroPreset.enable3dAcceleration)
+
+        val aeroSvgaCmd = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(
+                vgaCard = "vmware-svga",
+                gpuAccelMode = "AERO_WDDM_3D",
+                enable3dAcceleration = true,
+                virglOpenGlEs = true,
+                storageController = "megasas-gen2",
+                usbController = "vt82c686b-usb-uhci",
+                nicModel = "pcnet",
+                audioDevice = "adlib",
+                primaryImageFormat = "VHD"
+            ),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/win7_aero.vhd"
+        )
+        assertTrue(aeroSvgaCmd.contains("vmware-svga,vgamem_mb=128"))
+        assertTrue(aeroSvgaCmd.contains("megasas-gen2,id=mega0"))
+        assertTrue(aeroSvgaCmd.contains("scsi-hd,drive=drive0,bus=mega0.0,bootindex=2"))
+        assertTrue(aeroSvgaCmd.contains("vt82c686b-usb-uhci,id=uhci"))
+        assertTrue(aeroSvgaCmd.contains("pcnet,netdev=net0"))
+        assertTrue(aeroSvgaCmd.contains("adlib,audiodev=snd0"))
+        assertTrue(aeroSvgaCmd.any { it.contains("file=/sdcard/win7_aero.vhd,format=vpc") })
+
+        val aeroQxlVdiCmd = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(
+                vgaCard = "qxl-vga",
+                gpuAccelMode = "AERO_WDDM_3D",
+                enable3dAcceleration = true,
+                storageController = "sdhci-pci",
+                usbController = "pci-ohci",
+                nicModel = "tulip",
+                audioDevice = "cs4231a",
+                primaryImageFormat = "VDI"
+            ),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/win7_vbox.vdi"
+        )
+        assertTrue(aeroQxlVdiCmd.contains("qxl-vga,vgamem_mb=64,ram_size_mb=128,vram_size_mb=128"))
+        assertTrue(aeroQxlVdiCmd.contains("sdhci-pci,id=sdhci0"))
+        assertTrue(aeroQxlVdiCmd.contains("sd-card,drive=drive0,bootindex=2"))
+        assertTrue(aeroQxlVdiCmd.contains("pci-ohci,id=ohci"))
+        assertTrue(aeroQxlVdiCmd.contains("tulip,netdev=net0"))
+        assertTrue(aeroQxlVdiCmd.contains("cs4231a,audiodev=snd0"))
+        assertTrue(aeroQxlVdiCmd.any { it.contains("file=/sdcard/win7_vbox.vdi,format=vdi") })
+
+        // 7. VHD (.vhd/.vpc) and VDI (.vdi) format inference
+        assertEquals("VHD", com.example.engine.DiskImageParser.inferFormatFromExtension("win7.vhd"))
+        assertEquals("VHD", com.example.engine.DiskImageParser.inferFormatFromExtension("win7.vpc"))
+        assertEquals("VDI", com.example.engine.DiskImageParser.inferFormatFromExtension("ubuntu.vdi"))
     }
 }
+

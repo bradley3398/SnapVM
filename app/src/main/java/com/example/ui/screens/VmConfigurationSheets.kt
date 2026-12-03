@@ -380,7 +380,6 @@ fun CreateVmBottomSheet(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
             dismissOnClickOutside = false,
             dismissOnBackPress = true
         )
@@ -391,39 +390,41 @@ fun CreateVmBottomSheet(
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f))
                 .systemBarsPadding()
                 .imePadding()
-                .padding(top = 12.dp, start = 4.dp, end = 4.dp),
-            contentAlignment = Alignment.BottomCenter
+                .padding(horizontal = 8.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
         ) {
-            val maxSheetHeight = (maxHeight * 0.92f).coerceAtLeast(320.dp)
+            val maxSheetHeight = (maxHeight - 32.dp).coerceAtMost(maxHeight * 0.85f).coerceAtLeast(300.dp)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 720.dp)
                     .heightIn(max = maxSheetHeight)
                     .testTag("create_vm_dialog_surface"),
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 12.dp, bottomEnd = 12.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 4.dp
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
+                        .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Sticky Header + Explicit Close Button + Live Config Summary Strip
+                    // Sticky Header + Top Launch/Disk Button + Explicit Close Button + Live Config Summary Strip
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Create Virtual Machine",
-                                    style = MaterialTheme.typography.titleLarge,
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = "$engineType • $architecture • ${coresSlider.roundToInt()} vCPU • ${ramSliderMb.roundToInt()}MB • $bootloaderMode • ${if (pickedPrimary != null) "Disk Ready" else "Needs Disk"}",
@@ -433,6 +434,46 @@ fun CreateVmBottomSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                            if (pickedPrimary != null) {
+                                Button(
+                                    onClick = {
+                                        onCreateVm(buildRequest(launchNow = true, primary = pickedPrimary))
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.secondary,
+                                        contentColor = MaterialTheme.colorScheme.onSecondary
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 38.dp)
+                                        .testTag("create_vm_top_launch_button")
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Launch", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = {
+                                        onCreateInlineVirtualDisk(
+                                            inlineDiskName,
+                                            inlineDiskFormat,
+                                            inlineDiskSizeGb.roundToInt(),
+                                            inlineClusterKb,
+                                            inlinePrealloc,
+                                            inlineLazyRefcounts
+                                        )
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 38.dp)
+                                        .testTag("create_vm_top_quick_disk_button")
+                                ) {
+                                    Text("+ ${inlineDiskSizeGb.roundToInt()}G Disk", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
                             }
                             IconButton(
                                 onClick = onDismiss,
@@ -677,24 +718,27 @@ fun CreateVmBottomSheet(
                                 FilledTonalButton(
                                     onClick = { onPickFile(SafPickerTarget.DRIVER_ISO) },
                                     shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 44.dp)
                                         .testTag("pick_device_drivers_iso_button")
                                 ) {
                                     Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        text = "Mount Drivers ISO",
+                                        text = "Drivers ISO",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         softWrap = false
                                     )
                                 }
                                 OutlinedButton(
                                     onClick = onAttachVirtioDriversIso,
                                     shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 44.dp)
@@ -703,9 +747,10 @@ fun CreateVmBottomSheet(
                                     Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = if (autoLinkedVirtioWinIso != null) "VirtIO Drivers Ready" else "Get VirtIO Drivers",
+                                        text = if (autoLinkedVirtioWinIso != null) "VirtIO ISO Ready" else "VirtIO ISO",
                                         style = MaterialTheme.typography.labelMedium,
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         softWrap = false
                                     )
                                 }
@@ -1130,6 +1175,53 @@ fun CreateVmBottomSheet(
                     3 -> {
                         // CATEGORY 4: DISPLAY, GPU & AUDIO
                         CategorySectionCard(
+                            title = "Windows 7 / Vista Aero Glass 3D Accelerator",
+                            icon = Icons.Default.Bolt,
+                            accentSecondary = true
+                        ) {
+                            Text(
+                                text = "Enable WDDM 3D Hardware Acceleration for Windows 7 Aero Glass transparency, Flip 3D, and DirectX 9/10/11 desktop composition (VMware SVGA-II 3D 128MB VRAM or VirtIO-VGA 3D VirGL).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        vGpuEnabled = true
+                                        enable3dAcceleration = true
+                                        virglOpenGlEs = true
+                                        turnipZinkEnabled = true
+                                        vgaCard = "vmware-svga"
+                                        gpuAccelMode = "VIRGL_OPENGL_ES"
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f).testTag("create_vm_enable_aero_3d_svga_button")
+                                ) {
+                                    Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Aero 3D (SVGA-II)", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        vGpuEnabled = true
+                                        enable3dAcceleration = true
+                                        virglOpenGlEs = true
+                                        turnipZinkEnabled = true
+                                        vgaCard = if (architecture == QemuCommandBuilder.ARCH_AARCH64) "virtio-gpu-pci" else "virtio-vga"
+                                        gpuAccelMode = "VIRGL_OPENGL_ES"
+                                        onAttachVirtioDriversIso()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f).testTag("create_vm_enable_aero_3d_virtio_button")
+                                ) {
+                                    Icon(Icons.Default.DisplaySettings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Aero 3D (VirtIO)", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                }
+                            }
+                        }
+
+                        CategorySectionCard(
                             title = "Graphics, 3D Acceleration & Resolution",
                             icon = Icons.Default.DisplaySettings
                         ) {
@@ -1140,7 +1232,7 @@ fun CreateVmBottomSheet(
                             )
 
                             ToggleRow("VirtIO GPU Enabled", vGpuEnabled) { vGpuEnabled = it }
-                            ToggleRow("Enable 3D Acceleration (VirGL / GL4ES / Turnip)", enable3dAcceleration) {
+                            ToggleRow("Enable 3D Acceleration (VirGL / GL4ES / Turnip / Aero WDDM)", enable3dAcceleration) {
                                 enable3dAcceleration = it
                                 virglOpenGlEs = it
                                 if (it && gpuAccelMode == "VIRTIO_2D") gpuAccelMode = "VIRGL_OPENGL_ES"
@@ -1428,9 +1520,7 @@ fun CreateVmBottomSheet(
             }
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
@@ -1440,12 +1530,13 @@ fun CreateVmBottomSheet(
                             onCreateVm(buildRequest(launchNow = false, primary = primary))
                         }
                     },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("save_vm_button")
                 ) {
-                    Text("Save VM", maxLines = 1, softWrap = false)
+                    Text("Save VM", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
                 }
 
                 Button(
@@ -1459,6 +1550,7 @@ fun CreateVmBottomSheet(
                         containerColor = MaterialTheme.colorScheme.secondary,
                         contentColor = MaterialTheme.colorScheme.onSecondary
                     ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1.35f)
                         .heightIn(min = 48.dp)
@@ -1466,7 +1558,7 @@ fun CreateVmBottomSheet(
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save & Launch", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    Text("Save & Launch", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
                 }
             }
                 }

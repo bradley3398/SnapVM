@@ -216,6 +216,13 @@ fun ToolsAndSettingsScreen(
                 modifier = Modifier.testTag("hub_tab_assets")
             )
             FilterChip(
+                selected = selectedSection == 5,
+                onClick = { onSelectSection(5) },
+                label = { Text("Website, GitHub & Source", maxLines = 1, softWrap = false) },
+                leadingIcon = { Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.testTag("hub_tab_website_source")
+            )
+            FilterChip(
                 selected = selectedSection == 4,
                 onClick = { onSelectSection(4) },
                 label = { Text("Licenses & About", maxLines = 1, softWrap = false) },
@@ -243,7 +250,8 @@ fun ToolsAndSettingsScreen(
                 onClearSafCache = onClearSafCache,
                 onClearTempFiles = onClearTempFiles,
                 onExportFullDiagnostic = { onExportFullDiagnostic(context) },
-                onRefreshCheck = onRefreshCheck
+                onRefreshCheck = onRefreshCheck,
+                onOpenWebsiteAndSource = { onSelectSection(5) }
             )
 
             1 -> SettingsSectionContent(
@@ -290,6 +298,8 @@ fun ToolsAndSettingsScreen(
                 initialSection = 0
             )
 
+            5 -> WebsiteAndSourceCodePortalSection()
+
             else -> SetupAndAssetsScreen(
                 preFlightStatus = preFlightStatus,
                 onDemandModules = onDemandModules,
@@ -326,7 +336,8 @@ private fun ToolsSectionContent(
     onClearSafCache: () -> Unit,
     onClearTempFiles: () -> Unit,
     onExportFullDiagnostic: () -> Unit,
-    onRefreshCheck: () -> Unit
+    onRefreshCheck: () -> Unit,
+    onOpenWebsiteAndSource: () -> Unit = {}
 ) {
     LazyColumn(
         modifier = Modifier
@@ -335,6 +346,52 @@ private fun ToolsSectionContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 0-A. Official Website, Public GitHub & Binary Source Code Portal Card
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), RoundedCornerShape(16.dp)),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    "Official Website, Public GitHub & Binary Source Code",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    "View the 12 real device screenshots, interactive GitHub Pages website (docs/index.html), Google Search SEO sitemap, and QEMU 11.1.4 + VirGL NDK source code",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = onOpenWebsiteAndSource,
+                            modifier = Modifier.testTag("tool_open_website_source_button")
+                        ) {
+                            Text("Open Portal", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+
         // 0. Vectras VM (.cvbi) Package Importer
         item {
             Card(
@@ -720,10 +777,24 @@ private fun SettingsSectionContent(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("OS Visual Theme", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("OS Visual Theme", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            text = osTheme.badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -733,6 +804,14 @@ private fun SettingsSectionContent(
                             FilterChip(
                                 selected = osTheme == theme,
                                 onClick = { onSelectOsTheme(theme) },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(androidx.compose.ui.graphics.Color(theme.accentHex))
+                                    )
+                                },
                                 label = { Text(theme.label, maxLines = 1, softWrap = false) },
                                 modifier = Modifier.testTag("settings_theme_${theme.id}")
                             )

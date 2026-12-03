@@ -140,7 +140,7 @@ fun DisksAndSnapshotsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Pick any output directory and generate .qcow2, .raw, .vmdk, or .vhdx virtual disks",
+                            text = "Pick any output directory and generate .qcow2, .raw, .vmdk, .vhdx, .vhd, or .vdi virtual disks",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -174,17 +174,20 @@ fun DisksAndSnapshotsScreen(
                         OutlinedButton(
                             onClick = onPickDiskTargetDirectoryClick,
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.testTag("pick_disk_directory_button")
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1.25f).testTag("pick_disk_directory_button")
                         ) {
                             Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Pick Directory (SAF)", style = MaterialTheme.typography.labelSmall)
+                            Text("Pick Directory (SAF)", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = onResetDiskTargetDirectoryClick,
-                            shape = RoundedCornerShape(8.dp)
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text("Use Internal Dir", style = MaterialTheme.typography.labelSmall)
+                            Text("Internal Dir", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -230,7 +233,7 @@ fun DisksAndSnapshotsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("qcow2", "raw", "vmdk", "vhdx").forEach { fmt ->
+                        listOf("qcow2", "raw", "vmdk", "vhdx", "vhd", "vdi").forEach { fmt ->
                             FilterChip(
                                 selected = diskFormat == fmt,
                                 onClick = { diskFormat = fmt },
@@ -349,25 +352,33 @@ fun DisksAndSnapshotsScreen(
                             contentColor = MaterialTheme.colorScheme.onSecondary
                         ),
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
-                            .weight(1.2f)
+                            .weight(1.25f)
                             .testTag("create_virtual_disk_button")
                     ) {
                         Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Create .${diskFormat} Disk", fontWeight = FontWeight.Bold)
+                        Text(
+                            "Create .${diskFormat} Disk",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
 
                     OutlinedButton(
                         onClick = onInspectSafDiskClick,
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("inspect_saf_disk_button")
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Inspect SAF File", style = MaterialTheme.typography.labelSmall)
+                        Text("Inspect SAF File", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                     }
                 }
 
@@ -380,7 +391,7 @@ fun DisksAndSnapshotsScreen(
                 ) {
                     Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Hot-Swap Active VM CD-ROM ISO via QMP", style = MaterialTheme.typography.labelMedium)
+                    Text("Hot-Swap Active VM CD-ROM ISO via QMP", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
             }
         }

@@ -333,7 +333,6 @@ fun PreBuiltVmCatalogSheet(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
             dismissOnClickOutside = false,
             dismissOnBackPress = true
         )
@@ -344,16 +343,16 @@ fun PreBuiltVmCatalogSheet(
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f))
                 .systemBarsPadding()
                 .imePadding()
-                .padding(top = 12.dp, start = 4.dp, end = 4.dp),
-            contentAlignment = Alignment.BottomCenter
+                .padding(horizontal = 8.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
         ) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 720.dp)
-                    .fillMaxHeight(0.92f)
+                    .fillMaxHeight(0.85f)
                     .testTag("prebuilt_vm_catalog_sheet"),
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 4.dp
             ) {
