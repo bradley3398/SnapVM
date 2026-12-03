@@ -1,5 +1,7 @@
 # SnapVM Studio
 
+**[Website & Live Screenshots](https://bradley3398.github.io/SnapVM-Studio/)** • **[Download Latest APK (GitHub Releases)](https://github.com/bradley3398/SnapVM-Studio/releases/latest)**
+
 **SnapVM Studio** is a native Android multi-engine virtualization studio built with Jetpack Compose and **full Termux X11 QEMU 11.1.4** (`aarch64`, `x86_64`, and `i386`) — with **zero `proot`**, zero root required, and direct native ELF execution from Android's `nativeLibraryDir`.
 
 ## Architecture & Highlights

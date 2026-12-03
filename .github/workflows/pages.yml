@@ -21,12 +21,14 @@ jobs:
       - name: Checkout Public Repository
         uses: actions/checkout@v4
 
-      - name: Verify Website & Screenshot Assets in /docs
+      - name: Verify Website, Logo & Screenshot Assets in /docs
         run: |
           test -f docs/index.html
+          test -f docs/assets/logo.png
+          test -f docs/assets/favicon.png
           test -f docs/sitemap.xml
           test -f docs/robots.txt
-          ls -lh docs/ docs/screenshots/
+          ls -lh docs/ docs/assets/ docs/screenshots/
 
       - name: Publish /docs to gh-pages Branch (Zero-Config GitHub Pages)
         continue-on-error: true

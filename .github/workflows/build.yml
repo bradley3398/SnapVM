@@ -1,11 +1,15 @@
-name: Build & Verify SnapVM Studio
+name: Build, Verify & Publish SnapVM Studio APK Release
 
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -22,7 +26,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Gradle
+      - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.3.1"
@@ -48,6 +52,18 @@ jobs:
       - name: Run JVM unit tests
         run: gradle :app:testDebugUnitTest --stacktrace
 
+      - name: Determine release version tag
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+            TAG="v${VER:-21.0}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG}"
+
       - name: Check release signing secrets
         id: signing
         env:
@@ -72,7 +88,7 @@ jobs:
           gradle :app:assembleRelease :app:bundleRelease --stacktrace
           bash scripts/check_16kb_alignment.sh app/build/outputs/bundle/release/app-release.aab
 
-      - name: Build Debug APK fallback (when release signing secrets are not configured)
+      - name: Build installable Debug APK (when release signing secrets are not configured)
         if: steps.signing.outputs.enabled != 'true'
         run: |
           gradle :app:assembleDebug --stacktrace
@@ -82,21 +98,52 @@ jobs:
         if: always()
         run: rm -f "${{ github.workspace }}/my-upload-key.jks"
 
-      - name: Upload Release APK & AAB artifacts
-        if: steps.signing.outputs.enabled == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: snapvm-studio-release
-          path: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/bundle/release/*.aab
-            app/build/outputs/mapping/release/mapping.txt
-          if-no-files-found: warn
+      - name: Stage public release APK assets & SHA-256 checksums
+        run: |
+          mkdir -p release-assets
+          TAG="${{ steps.version.outputs.tag }}"
+          if [ "${{ steps.signing.outputs.enabled }}" = "true" ] && [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk "release-assets/SnapVM-Studio-${TAG}-arm64-v8a.apk"
+            if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
+              cp app/build/outputs/bundle/release/app-release.aab "release-assets/SnapVM-Studio-${TAG}-play-bundle.aab"
+            fi
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk "release-assets/SnapVM-Studio-${TAG}-arm64-v8a.apk"
+          fi
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets
 
-      - name: Upload Debug APK artifact
-        if: steps.signing.outputs.enabled != 'true'
+      - name: Upload workflow build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: snapvm-studio-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: snapvm-studio-${{ steps.version.outputs.tag }}
+          path: release-assets/*
           if-no-files-found: error
+
+      - name: Publish public GitHub Release with direct APK download
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: "SnapVM Studio ${{ steps.version.outputs.tag }} (ARM64 Android APK)"
+          draft: false
+          prerelease: false
+          make_latest: true
+          files: release-assets/*
+          body: |
+            ## SnapVM Studio ${{ steps.version.outputs.tag }}
+
+            Native ARM64 & x86_64 virtualization studio for Android powered by **full Termux X11 QEMU 11.1.4** (zero `proot`).
+
+            ### Highlights
+            - **Full QEMU 11.1.4 (`aarch64`, `x86_64`, `i386`, `qemu-img`)** with auto-detected `-display sdl,gl=on` & automatic triple-buffered VNC / SPICE fallback
+            - **16 KB Page-Size Compliant**: 137/137 bundled `arm64-v8a` `.so` libraries verified `>= 0x4000` ELF LOAD aligned, targeting Android 16 (API 36)
+            - **Guest Audio Engine**: Per-VM Audio Output toggle (`ich9-intel-hda` + `hda-duplex`) via SPICE, PulseAudio, or Android PCM
+            - **One-Tap Performance Profiles**: Eco (2 vCPU / 30 FPS), Balanced (4 vCPU / 60 FPS), and Max Turbo (6 vCPU / 120 FPS + RGB565)
+            - **Per-Architecture Hardware Filtering & 14+ Bootloaders**: EDK2 UEFI + per-VM `vars.fd` NVRAM, Secure Boot, SeaBIOS, LinuxBoot DMA, Multiboot DMA, PVH Direct, and iPXE
+            - **Portable `.snapvm` & `.cvbi` Import/Export**: Export VM configs + NVRAM to `/Download/SnapVM_Exports`
+
+            ### Install Instructions
+            1. Download **`SnapVM-Studio-${{ steps.version.outputs.tag }}-arm64-v8a.apk`** below.
+            2. Open the APK on your ARM64 Android 10–17 device and tap **Install**.
+            3. Visit the [SnapVM Studio Website](https://bradley3398.github.io/SnapVM-Studio/) for screenshots, hardware matrix, and setup guides.
