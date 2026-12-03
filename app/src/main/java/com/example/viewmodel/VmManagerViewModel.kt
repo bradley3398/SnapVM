@@ -1,0 +1,1606 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AppDatabase
+import com.example.data.VirtualMachineEntity
+import com.example.data.VirtualMachineRepository
+import com.example.data.VmSnapshotEntity
+import com.example.engine.AppStorageBreakdown
+import com.example.engine.ConsoleLogLine
+import com.example.engine.DiskImageInfo
+import com.example.engine.DiskImageParser
+import com.example.engine.HostSystemSpecs
+import com.example.engine.LocalPortProbeResult
+import com.example.engine.ManagedVmAssetState
+import com.example.engine.OnDemandEngineModuleStatus
+import com.example.engine.ProcTelemetryReader
+import com.example.engine.ProcessTelemetrySnapshot
+import com.example.engine.QemuBinaryProbeResult
+import com.example.engine.QemuBundledFileEntry
+import com.example.engine.QemuCommandBuilder
+import com.example.engine.QemuDiskCreator
+import com.example.engine.QemuFirmwareManager
+import com.example.engine.QemuPreFlightStatus
+import com.example.engine.QemuProcessManager
+import com.example.engine.QemuProcessState
+import com.example.engine.CvbiImportProgress
+import com.example.engine.SafStorageHelper
+import com.example.engine.SnapVmRuntimeHost
+import com.example.engine.SystemToolsRunner
+import com.example.engine.VectrasCvbiImporter
+import com.example.engine.VirtualizationEngineRegistry
+import com.example.engine.VirtualizationEngineType
+import com.example.engine.VmAssetDownloadManager
+import com.example.engine.VmAssetId
+import com.example.engine.VncClient
+import com.example.engine.VncConnectionState
+import com.example.ui.theme.OsVisualTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class AppTab {
+    MACHINES,
+    DISKS_SNAPSHOTS,
+    TELEMETRY,
+    DISPLAY_CONSOLE,
+    SETUP_ASSETS_LICENSES
+}
+
+enum class ResolutionScalingMode(val label: String) {
+    FIT_ASPECT("Fit Aspect"),
+    STRETCH_FILL("Stretch"),
+    INTEGER_1X("1:1 Native")
+}
+
+enum class CursorInputMode(val label: String) {
+    DIRECT_TOUCH("Direct Touch"),
+    TRACKPAD_RELATIVE("Trackpad")
+}
+
+data class PickedSafFile(
+    val uriString: String,
+    val displayName: String,
+    val format: String,
+    val sizeBytes: Long,
+    val inspectedInfo: DiskImageInfo? = null
+)
+
+class VmManagerViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefs = application.getSharedPreferences("snapvm_studio_prefs", Context.MODE_PRIVATE)
+    private val repository: VirtualMachineRepository
+    private val safHelper = SnapVmRuntimeHost.getSafHelper(application)
+    private val diskParser = DiskImageParser(application)
+    private val diskCreator = QemuDiskCreator(application, diskParser, safHelper)
+    private val procReader = ProcTelemetryReader(application)
+    private val processManager = SnapVmRuntimeHost.getProcessManager(application)
+    private val assetDownloadManager = VmAssetDownloadManager(application, viewModelScope)
+    private val vncClient = SnapVmRuntimeHost.getVncClient()
+
+    val virtualMachines: StateFlow<List<VirtualMachineEntity>>
+    val snapshots: StateFlow<List<VmSnapshotEntity>>
+
+    val preFlightStatus: StateFlow<QemuPreFlightStatus> = processManager.preFlightStatus
+    val processState: StateFlow<QemuProcessState> = processManager.processState
+    val activeVmId: StateFlow<Int?> = processManager.activeVmId
+    val activeEngineId: StateFlow<String> = processManager.activeEngineId
+    val activePid: StateFlow<Int?> = processManager.activePid
+    val activeCommandLine: StateFlow<String> = processManager.activeCommandLine
+    val lastError: StateFlow<String?> = processManager.lastError
+    val consoleLogs: StateFlow<List<ConsoleLogLine>> = processManager.consoleLogs
+    val serialConsoleText: StateFlow<String> = processManager.serialConsoleText
+
+    val managedAssets: StateFlow<Map<VmAssetId, ManagedVmAssetState>> = assetDownloadManager.assetsState
+    val onDemandModules: StateFlow<List<OnDemandEngineModuleStatus>> = assetDownloadManager.onDemandModules
+
+    val vncConnectionState: StateFlow<VncConnectionState> = vncClient.connectionState
+    val vncFramebuffer: StateFlow<ImageBitmap?> = vncClient.framebuffer
+    val vncCurrentFps: StateFlow<Int> = vncClient.currentFps
+    val vncTargetFps: StateFlow<Int> = vncClient.targetFps
+    val vncTurboVideoMode: StateFlow<Boolean> = vncClient.turboVideoMode
+    val vncActiveButtonMask: StateFlow<Int> = vncClient.activeButtonMask
+    val audioStreaming: StateFlow<Boolean> = processManager.audioStreaming
+    val audioMuted: StateFlow<Boolean> = processManager.audioMuted
+
+    private val _osTheme = MutableStateFlow(
+        OsVisualTheme.fromId(prefs.getString("selected_os_theme", OsVisualTheme.SNAPVM_CYBER.id))
+    )
+    val osTheme: StateFlow<OsVisualTheme> = _osTheme.asStateFlow()
+
+    private val _diskTargetDirectoryUri = MutableStateFlow<String?>(
+        prefs.getString("disk_target_dir_uri", null)
+    )
+    val diskTargetDirectoryUri: StateFlow<String?> = _diskTargetDirectoryUri.asStateFlow()
+
+    private val _diskTargetDirectoryName = MutableStateFlow(
+        prefs.getString("disk_target_dir_name", null) ?: "Internal Storage (filesDir/disks)"
+    )
+    val diskTargetDirectoryName: StateFlow<String> = _diskTargetDirectoryName.asStateFlow()
+
+    private val _selectedTab = MutableStateFlow(AppTab.MACHINES)
+    val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
+
+    private val _hostSpecs = MutableStateFlow(procReader.readHostSpecs())
+    val hostSpecs: StateFlow<HostSystemSpecs> = _hostSpecs.asStateFlow()
+
+    private val _processTelemetry = MutableStateFlow(
+        procReader.sampleProcessTelemetry(pid = null, allocatedCores = 1, previousHistory = null)
+    )
+    val processTelemetry: StateFlow<ProcessTelemetrySnapshot> = _processTelemetry.asStateFlow()
+
+    private val _createdLocalDisks = MutableStateFlow<List<DiskImageInfo>>(emptyList())
+    val createdLocalDisks: StateFlow<List<DiskImageInfo>> = _createdLocalDisks.asStateFlow()
+
+    private val _inspectedSafDisks = MutableStateFlow<List<DiskImageInfo>>(emptyList())
+    val inspectedSafDisks: StateFlow<List<DiskImageInfo>> = _inspectedSafDisks.asStateFlow()
+
+    private val _showNetworkStatus = MutableStateFlow(true)
+    val showNetworkStatus: StateFlow<Boolean> = _showNetworkStatus.asStateFlow()
+
+    private val _isImmersiveFullscreen = MutableStateFlow(false)
+    val isImmersiveFullscreen: StateFlow<Boolean> = _isImmersiveFullscreen.asStateFlow()
+
+    private val _scalingMode = MutableStateFlow(ResolutionScalingMode.FIT_ASPECT)
+    val scalingMode: StateFlow<ResolutionScalingMode> = _scalingMode.asStateFlow()
+
+    private val _cursorMode = MutableStateFlow(CursorInputMode.DIRECT_TOUCH)
+    val cursorMode: StateFlow<CursorInputMode> = _cursorMode.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    // Welcome Screen & Persisted App Settings
+    private val _showWelcomeOnLaunch = MutableStateFlow(prefs.getBoolean("show_welcome_on_launch", true))
+    val showWelcomeOnLaunch: StateFlow<Boolean> = _showWelcomeOnLaunch.asStateFlow()
+
+    private val _welcomeCompleted = MutableStateFlow(!prefs.getBoolean("show_welcome_on_launch", true))
+    val welcomeCompleted: StateFlow<Boolean> = _welcomeCompleted.asStateFlow()
+
+    private val _keepScreenOnWhenVmActive = MutableStateFlow(prefs.getBoolean("keep_screen_on_vm", true))
+    val keepScreenOnWhenVmActive: StateFlow<Boolean> = _keepScreenOnWhenVmActive.asStateFlow()
+
+    private val _sustainedPerformanceMode = MutableStateFlow(prefs.getBoolean("sustained_perf_mode", true))
+    val sustainedPerformanceMode: StateFlow<Boolean> = _sustainedPerformanceMode.asStateFlow()
+
+    private val _autoFullscreenOnLaunch = MutableStateFlow(prefs.getBoolean("auto_fullscreen_launch", true))
+    val autoFullscreenOnLaunch: StateFlow<Boolean> = _autoFullscreenOnLaunch.asStateFlow()
+
+    // Tools, QEMU Files Inventory & Setup Sub-Section Routing
+    private val _toolsHubSection = MutableStateFlow(0) // 0=Tools, 1=Settings, 2=QEMU Files, 3=Assets, 4=Engines & About
+    val toolsHubSection: StateFlow<Int> = _toolsHubSection.asStateFlow()
+
+    private val _qemuFileInventory = MutableStateFlow<List<QemuBundledFileEntry>>(emptyList())
+    val qemuFileInventory: StateFlow<List<QemuBundledFileEntry>> = _qemuFileInventory.asStateFlow()
+
+    private val _storageBreakdown = MutableStateFlow(
+        AppStorageBreakdown(0L, 0L, 0, 0L, 0, 0L, 0L)
+    )
+    val storageBreakdown: StateFlow<AppStorageBreakdown> = _storageBreakdown.asStateFlow()
+
+    private val _binaryProbeResults = MutableStateFlow<List<QemuBinaryProbeResult>>(emptyList())
+    val binaryProbeResults: StateFlow<List<QemuBinaryProbeResult>> = _binaryProbeResults.asStateFlow()
+
+    private val _binaryProbeRunning = MutableStateFlow(false)
+    val binaryProbeRunning: StateFlow<Boolean> = _binaryProbeRunning.asStateFlow()
+
+    private val _localPortProbes = MutableStateFlow<List<LocalPortProbeResult>>(emptyList())
+    val localPortProbes: StateFlow<List<LocalPortProbeResult>> = _localPortProbes.asStateFlow()
+
+    private val _qemuImgInfoOutput = MutableStateFlow<String?>(null)
+    val qemuImgInfoOutput: StateFlow<String?> = _qemuImgInfoOutput.asStateFlow()
+
+    private val _cvbiImportProgress = MutableStateFlow(CvbiImportProgress())
+    val cvbiImportProgress: StateFlow<CvbiImportProgress> = _cvbiImportProgress.asStateFlow()
+
+    init {
+        val dao = AppDatabase.getDatabase(application).virtualMachineDao()
+        repository = VirtualMachineRepository(dao)
+        virtualMachines = repository.allVirtualMachines.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+        snapshots = repository.allSnapshots.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+        // Restore saved VNC FPS and Turbo Video preferences
+        vncClient.setTargetFps(prefs.getInt("default_target_fps", 120))
+        vncClient.setTurboVideoMode(prefs.getBoolean("default_turbo_video", true))
+
+        viewModelScope.launch(Dispatchers.IO) {
+            QemuFirmwareManager.ensureFirmwareExtracted(application)
+            assetDownloadManager.refreshLocalAssetInventory()
+            processManager.runPreFlightCheck()
+            _createdLocalDisks.value = diskCreator.listCreatedDisks()
+            _qemuFileInventory.value = QemuFirmwareManager.listAllExtractedQemuFiles(application)
+            _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(application)
+        }
+
+        startRealProcTelemetryPolling()
+
+        // Bidirectional Clipboard: auto-sync text copied inside the guest VM -> Android host clipboard
+        viewModelScope.launch(Dispatchers.Main) {
+            vncClient.guestClipboardText.collect { guestText ->
+                if (!guestText.isNullOrEmpty()) {
+                    try {
+                        val cm = application.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("SnapVM Guest Clipboard", guestText))
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startRealProcTelemetryPolling() {
+        viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                _hostSpecs.value = procReader.readHostSpecs()
+
+                val pid = processManager.activePid.value
+                val vm = virtualMachines.value.firstOrNull { it.id == processManager.activeVmId.value }
+                val cores = vm?.cpuCores ?: _hostSpecs.value.cpuCoreCount
+
+                _processTelemetry.value = procReader.sampleProcessTelemetry(
+                    pid = pid,
+                    allocatedCores = cores,
+                    previousHistory = _processTelemetry.value
+                )
+                delay(1000L)
+            }
+        }
+    }
+
+    fun setOsTheme(theme: OsVisualTheme) {
+        _osTheme.value = theme
+        prefs.edit().putString("selected_os_theme", theme.id).apply()
+        _statusBanner.value = "Applied OS Visual Theme: ${theme.label} (${theme.badge})"
+    }
+
+    fun resolvePickedDiskTargetDirectory(treeUri: Uri) {
+        safHelper.persistUriPermission(treeUri)
+        val folderName = safHelper.queryDirectoryTreeName(treeUri)
+        val resolvedPosix = safHelper.resolveDirectoryPathForQemu(treeUri.toString())
+        val label = if (!resolvedPosix.isNullOrBlank()) {
+            "$folderName ($resolvedPosix)"
+        } else {
+            "SAF Folder: $folderName"
+        }
+        _diskTargetDirectoryUri.value = treeUri.toString()
+        _diskTargetDirectoryName.value = label
+        prefs.edit()
+            .putString("disk_target_dir_uri", treeUri.toString())
+            .putString("disk_target_dir_name", label)
+            .apply()
+        _statusBanner.value = "Disk target directory set to: $label"
+    }
+
+    fun resetDiskTargetDirectoryToInternal() {
+        _diskTargetDirectoryUri.value = null
+        val defaultLabel = "Internal Storage (filesDir/disks)"
+        _diskTargetDirectoryName.value = defaultLabel
+        prefs.edit()
+            .remove("disk_target_dir_uri")
+            .putString("disk_target_dir_name", defaultLabel)
+            .apply()
+        _statusBanner.value = "Disk target directory reset to $defaultLabel"
+    }
+
+    fun selectTab(tab: AppTab) {
+        _selectedTab.value = tab
+    }
+
+    fun setImmersiveFullscreen(enabled: Boolean) {
+        _isImmersiveFullscreen.value = enabled
+    }
+
+    fun cycleScalingMode() {
+        val values = ResolutionScalingMode.entries
+        val next = values[(values.indexOf(_scalingMode.value) + 1) % values.size]
+        _scalingMode.value = next
+    }
+
+    fun toggleCursorMode() {
+        _cursorMode.value = if (_cursorMode.value == CursorInputMode.DIRECT_TOUCH) {
+            CursorInputMode.TRACKPAD_RELATIVE
+        } else {
+            CursorInputMode.DIRECT_TOUCH
+        }
+    }
+
+    fun refreshPreFlight() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            processManager.runPreFlightCheck()
+            assetDownloadManager.refreshLocalAssetInventory()
+            assetDownloadManager.refreshOnDemandModuleStatuses()
+            _hostSpecs.value = procReader.readHostSpecs()
+            _createdLocalDisks.value = diskCreator.listCreatedDisks()
+            _qemuFileInventory.value = QemuFirmwareManager.listAllExtractedQemuFiles(app)
+            _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(app)
+        }
+    }
+
+    fun enterMainStudio(skipNextLaunch: Boolean = false) {
+        if (skipNextLaunch) {
+            setShowWelcomeOnLaunch(false)
+        }
+        _welcomeCompleted.value = true
+    }
+
+    fun reopenWelcomeScreen() {
+        _welcomeCompleted.value = false
+    }
+
+    fun setShowWelcomeOnLaunch(enabled: Boolean) {
+        _showWelcomeOnLaunch.value = enabled
+        prefs.edit().putBoolean("show_welcome_on_launch", enabled).apply()
+    }
+
+    fun setKeepScreenOnWhenVmActive(enabled: Boolean) {
+        _keepScreenOnWhenVmActive.value = enabled
+        prefs.edit().putBoolean("keep_screen_on_vm", enabled).apply()
+    }
+
+    fun setSustainedPerformanceMode(enabled: Boolean) {
+        _sustainedPerformanceMode.value = enabled
+        prefs.edit().putBoolean("sustained_perf_mode", enabled).apply()
+    }
+
+    fun setAutoFullscreenOnLaunch(enabled: Boolean) {
+        _autoFullscreenOnLaunch.value = enabled
+        prefs.edit().putBoolean("auto_fullscreen_launch", enabled).apply()
+    }
+
+    fun setTargetFpsSetting(fps: Int) {
+        val clamped = fps.coerceIn(30, 120)
+        vncClient.setTargetFps(clamped)
+        prefs.edit().putInt("default_target_fps", clamped).apply()
+        _statusBanner.value = "Display performance target set to $clamped FPS"
+    }
+
+    fun setTurboVideoSetting(enabled: Boolean) {
+        vncClient.setTurboVideoMode(enabled)
+        prefs.edit().putBoolean("default_turbo_video", enabled).apply()
+        _statusBanner.value = if (enabled) "Enabled 16-bit RGB565 Turbo Video" else "Enabled 32-bit TrueColor ARGB"
+    }
+
+    fun setToolsHubSection(sectionIndex: Int) {
+        _toolsHubSection.value = sectionIndex.coerceIn(0, 4)
+    }
+
+    fun openSettingsDirectly() {
+        _toolsHubSection.value = 1
+        _selectedTab.value = AppTab.SETUP_ASSETS_LICENSES
+    }
+
+    fun runQemuBinaryProbes() {
+        if (_binaryProbeRunning.value) return
+        val app = getApplication<Application>()
+        _binaryProbeRunning.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val results = SystemToolsRunner.probeAllQemuBinaries(app)
+            _binaryProbeResults.value = results
+            _binaryProbeRunning.value = false
+            val okCount = results.count { it.exitCode == 0 }
+            _statusBanner.value = "Probed ${results.size} QEMU ARM64 binaries ($okCount executable & verified)"
+        }
+    }
+
+    fun runLocalPortScan() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val results = SystemToolsRunner.scanLocalDisplayPorts(5900..5905)
+            _localPortProbes.value = results
+            val openCount = results.count { it.isListening }
+            _statusBanner.value = "Scanned local VNC ports 5900-5905 ($openCount active)"
+        }
+    }
+
+    fun runQemuImgInfoOnPath(imagePath: String) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolved = safHelper.resolveForQemuProcess(imagePath, readOnly = true)?.pathForQemu ?: imagePath
+            val out = SystemToolsRunner.runQemuImgInfo(app, resolved)
+            _qemuImgInfoOutput.value = out
+            _statusBanner.value = "Ran qemu-img info on ${java.io.File(resolved).name}"
+        }
+    }
+
+    fun reExtractAllQemuFiles() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = QemuFirmwareManager.forceReExtractAllQemuFiles(app)
+            assetDownloadManager.refreshLocalAssetInventory()
+            processManager.runPreFlightCheck()
+            _qemuFileInventory.value = QemuFirmwareManager.listAllExtractedQemuFiles(app)
+            _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(app)
+            _statusBanner.value = "Verified & extracted all $count QEMU BIOS, UEFI, VGA, NIC & keymap files"
+        }
+    }
+
+    fun clearSafStagingCache() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val (count, freed) = safHelper.clearSafCache()
+            _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(app)
+            _statusBanner.value = "Cleared $count staged SAF file(s) (freed ${DiskImageParser.formatSize(freed)})"
+        }
+    }
+
+    fun clearTempAudioAndScreenshots() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val (count, freed) = SystemToolsRunner.clearTempAudioAndScreenshots(app)
+            _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(app)
+            _statusBanner.value = "Cleaned $count temporary audio/screenshot file(s) (freed ${DiskImageParser.formatSize(freed)})"
+        }
+    }
+
+    fun exportFullSystemDiagnostic(context: Context) {
+        val specs = _hostSpecs.value
+        val pf = preFlightStatus.value
+        val storage = _storageBreakdown.value
+        val report = buildString {
+            appendLine("=== SnapVM Studio System & QEMU Diagnostic ===")
+            appendLine("Device: ${specs.deviceManufacturer} ${specs.deviceModel} (${specs.deviceCodename} / ${specs.deviceBoard})")
+            appendLine("SoC: ${specs.socLabel} | Cores: ${specs.cpuCoreCount} | Big Mask: ${specs.bigCoreMaskHex}")
+            appendLine("Android: ${specs.androidRelease} (SDK ${specs.androidSdkInt}) | Patch: ${specs.securityPatch}")
+            appendLine("Kernel: ${specs.kernelVersion}")
+            appendLine("ABIs: ${specs.supportedAbis.joinToString(", ")}")
+            appendLine("RAM: ${specs.availableRamMb} MB free / ${specs.totalRamMb} MB total (Swap: ${specs.swapTotalMb} MB)")
+            appendLine("Display: ${specs.displayResolutionPx} @ ${specs.displayRefreshRateHz} Hz (Modes: ${specs.supportedRefreshRatesHz.joinToString("/")} Hz)")
+            appendLine("GPU: ${specs.vulkanVersionLabel} | OpenGL ES ${specs.openGlEsVersion} | Turnip: ${specs.adrenoTurnipDetected}")
+            appendLine("Battery: ${specs.batteryPercent}% (${specs.batteryTempC}C, ${specs.batteryVoltageMv} mV) | Thermal: ${specs.thermalStatusLabel}")
+            appendLine("QEMU ELF Libs: ${pf.installedNativeSoFiles.size} | Extracted QEMU Files: ${pf.bundledRomCount}")
+            appendLine("KVM: ${pf.kvmAccessible} | AVF: ${pf.avfStatusSummary}")
+            appendLine("Storage Managed: ${DiskImageParser.formatSize(storage.totalManagedBytes)} (Disks: ${DiskImageParser.formatSize(storage.disksBytes)}, SAF Cache: ${DiskImageParser.formatSize(storage.safCacheBytes)})")
+            appendLine()
+            append(processManager.buildExportableCrashReport())
+        }
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("SnapVM Full Diagnostic", report))
+        _statusBanner.value = "Copied full Device & QEMU diagnostic bundle to clipboard"
+    }
+
+    fun updateAssetUrlOrExpectedSha(assetId: VmAssetId, customUrl: String, expectedSha256: String) {
+        assetDownloadManager.updateAssetUrlOrExpectedSha(assetId, customUrl, expectedSha256)
+    }
+
+    fun downloadVmAsset(assetId: VmAssetId) {
+        assetDownloadManager.downloadAsset(assetId) { result ->
+            if (result.isReadyForVm) {
+                val msg = "Verified ${assetId.fileName} (SHA-256: ${result.computedSha256?.take(12)}...) -> Ready for VM creation"
+                processManager.appendLog("SYSTEM", msg)
+                _statusBanner.value = msg
+            } else if (result.errorMessage != null) {
+                processManager.appendLog("STDERR", "${assetId.fileName}: ${result.errorMessage}")
+                _statusBanner.value = "${assetId.fileName}: ${result.errorMessage}"
+            }
+        }
+    }
+
+    fun cancelVmAssetDownload(assetId: VmAssetId) {
+        assetDownloadManager.cancelDownload(assetId)
+        _statusBanner.value = "Cancelled download for ${assetId.fileName}"
+    }
+
+    fun deleteVmAsset(assetId: VmAssetId) {
+        assetDownloadManager.deleteDownloadedAsset(assetId)
+        _statusBanner.value = "Deleted ${assetId.fileName} from filesDir/assets/"
+    }
+
+    fun requestOnDemandEngineModule(moduleName: String) {
+        assetDownloadManager.requestOnDemandEngineModule(moduleName) { msg ->
+            processManager.appendLog("SYSTEM", msg)
+            _statusBanner.value = msg
+        }
+    }
+
+    /**
+     * Returns a PickedSafFile pointing to a verified downloaded firmware or driver asset
+     * in `context.filesDir/assets/` if available, so the VM Creation screen can auto-link it.
+     */
+    fun getVerifiedAssetAsPickedFile(assetId: VmAssetId): PickedSafFile? {
+        val state = managedAssets.value[assetId] ?: return null
+        if (!state.isReadyForVm) return null
+        return PickedSafFile(
+            uriString = state.localFilePath,
+            displayName = assetId.fileName,
+            format = DiskImageParser.inferFormatFromExtension(assetId.fileName),
+            sizeBytes = state.downloadedBytes
+        )
+    }
+
+    fun clearBanner() {
+        _statusBanner.value = null
+    }
+
+    fun toggleNetworkStatus(enabled: Boolean) {
+        _showNetworkStatus.value = enabled
+    }
+
+    fun resolvePickedPrimaryImage(uri: Uri): PickedSafFile {
+        safHelper.persistUriPermission(uri)
+        val (name, size) = safHelper.queryUriDisplayNameAndSize(uri)
+        val info = diskParser.inspectUri(uri, name, size)
+        _inspectedSafDisks.value = (listOf(info) + _inspectedSafDisks.value).distinctBy { it.uriOrPath }
+        return PickedSafFile(
+            uriString = uri.toString(),
+            displayName = name,
+            format = info.detectedFormat,
+            sizeBytes = info.physicalSizeBytes,
+            inspectedInfo = info
+        )
+    }
+
+    fun resolvePickedAuxiliaryFile(uri: Uri): PickedSafFile {
+        safHelper.persistUriPermission(uri)
+        val (name, size) = safHelper.queryUriDisplayNameAndSize(uri)
+        return PickedSafFile(
+            uriString = uri.toString(),
+            displayName = name,
+            format = DiskImageParser.inferFormatFromExtension(name),
+            sizeBytes = size
+        )
+    }
+
+    fun resolvePickedSharedFolder(treeUri: Uri): Pair<String, String> {
+        safHelper.persistUriPermission(treeUri)
+        val folderName = safHelper.queryDirectoryTreeName(treeUri)
+        return treeUri.toString() to folderName
+    }
+
+    fun diskInfoToPickedSafFile(info: DiskImageInfo): PickedSafFile {
+        return PickedSafFile(
+            uriString = info.uriOrPath,
+            displayName = info.displayName,
+            format = info.detectedFormat,
+            sizeBytes = info.physicalSizeBytes,
+            inspectedInfo = info
+        )
+    }
+
+    fun createNewVirtualDisk(
+        name: String,
+        format: String,
+        sizeGb: Int,
+        clusterSizeKb: Int = 64,
+        preallocation: String = "off",
+        lazyRefcounts: Boolean = true,
+        targetDirectoryUri: String? = _diskTargetDirectoryUri.value,
+        onCreated: ((PickedSafFile) -> Unit)? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = diskCreator.createVirtualDisk(
+                rawName = name,
+                format = format,
+                virtualSizeGb = sizeGb,
+                clusterSizeKb = clusterSizeKb,
+                preallocation = preallocation,
+                lazyRefcounts = lazyRefcounts,
+                targetDirectoryTreeUri = targetDirectoryUri
+            )
+            _createdLocalDisks.value = diskCreator.listCreatedDisks()
+            processManager.appendLog("SYSTEM", res.commandOutput)
+            _statusBanner.value = res.commandOutput
+            val picked = PickedSafFile(
+                uriString = res.file.absolutePath,
+                displayName = res.file.name,
+                format = res.info.detectedFormat,
+                sizeBytes = res.info.physicalSizeBytes,
+                inspectedInfo = res.info
+            )
+            if (onCreated != null) {
+                withContext(Dispatchers.Main) {
+                    onCreated(picked)
+                }
+            }
+        }
+    }
+
+    fun deleteLocalVirtualDisk(path: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (diskCreator.deleteLocalDisk(path)) {
+                _createdLocalDisks.value = diskCreator.listCreatedDisks()
+                _statusBanner.value = "Deleted local virtual disk"
+            }
+        }
+    }
+
+    fun resizeLocalDisk(path: String, addGb: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (ok, msg) = diskCreator.resizeVirtualDisk(path, addGb)
+            _createdLocalDisks.value = diskCreator.listCreatedDisks()
+            processManager.appendLog(if (ok) "SYSTEM" else "STDERR", msg)
+            _statusBanner.value = msg
+        }
+    }
+
+    fun convertLocalDisk(path: String, targetFormat: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (ok, msg) = diskCreator.convertVirtualDisk(path, targetFormat)
+            _createdLocalDisks.value = diskCreator.listCreatedDisks()
+            processManager.appendLog(if (ok) "SYSTEM" else "STDERR", msg)
+            _statusBanner.value = msg
+        }
+    }
+
+    fun checkLocalDisk(path: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (ok, msg) = diskCreator.checkVirtualDiskIntegrity(path)
+            processManager.appendLog(if (ok) "SYSTEM" else "STDERR", msg)
+            _statusBanner.value = msg
+        }
+    }
+
+    fun getAutoLinkedBiosForConfig(arch: String, bootloaderMode: String): PickedSafFile? {
+        return when {
+            bootloaderMode == "SEABIOS_LEGACY" -> getVerifiedAssetAsPickedFile(VmAssetId.SEABIOS_FIRMWARE)
+            arch == QemuCommandBuilder.ARCH_AARCH64 -> getVerifiedAssetAsPickedFile(VmAssetId.ARM64_UEFI_FIRMWARE)
+            arch == QemuCommandBuilder.ARCH_X86_64 -> getVerifiedAssetAsPickedFile(VmAssetId.X86_64_UEFI_FIRMWARE)
+            else -> null
+        }
+    }
+
+    fun createVm(
+        name: String,
+        osFamily: String,
+        engineType: String = VirtualizationEngineType.QEMU,
+        architecture: String,
+        cpuCores: Int,
+        ramLimitMb: Int,
+        primaryImage: PickedSafFile,
+        driverIso: PickedSafFile?,
+        uefiBios: PickedSafFile?,
+        useKvm: Boolean,
+        displayBackend: String,
+        displayPort: Int,
+        virglOpenGlEs: Boolean,
+        turnipZinkEnabled: Boolean = true,
+        vGpuEnabled: Boolean,
+        gpuAccelMode: String = if (virglOpenGlEs) "VIRGL_OPENGL_ES" else "VIRTIO_2D",
+        vulkanIcdMode: String = "AUTO",
+        displayResolution: String = "1280x720",
+        audioBackend: String,
+        audioDevice: String,
+        ethernetEnabled: Boolean,
+        portForwardRules: String,
+        sharedFolderUri: String?,
+        sharedFolderName: String?,
+        sharedFolderMode: String,
+        bootloaderMode: String = "UEFI_EDK2",
+        bootOrder: String = "dc",
+        bootMenuEnabled: Boolean = true,
+        biosFirmwareOption: String = "AUTO",
+        kernelFile: PickedSafFile? = null,
+        initrdFile: PickedSafFile? = null,
+        dtbFile: PickedSafFile? = null,
+        kernelCmdline: String = "console=ttyAMA0 root=/dev/vda1 rw",
+        performancePreset: String = "TURBO_MAX",
+        tcgTbSizeMb: Int = 1024,
+        diskCacheMode: String = "unsafe",
+        diskAioMode: String = "threads",
+        ioThreadEnabled: Boolean = true,
+        virtioMultiQueue: Boolean = true,
+        virtioRngEnabled: Boolean = true,
+        virtioBalloonEnabled: Boolean = true,
+        usbXhciEnabled: Boolean = true,
+        guestAgentEnabled: Boolean = true,
+        virtioInputEnabled: Boolean = true,
+        gicVersion: Int = 3,
+        rtcHostClock: Boolean = true,
+        pinPerformanceCores: Boolean = true,
+        fastTrimDiscard: Boolean = true,
+        ramPreallocEnabled: Boolean = false,
+        noHpetOnX86: Boolean = true,
+        hyperVEnlightenments: Boolean = true,
+        cpuExtraFlags: String = "pmu=off",
+        vgaCard: String = "virtio-gpu-pci",
+        enable3dAcceleration: Boolean = true,
+        nicModel: String = "virtio-net-pci",
+        storageController: String = "virtio-blk",
+        usbController: String = "qemu-xhci",
+        hidDeviceMode: String = "VIRTIO_AND_USB",
+        cpuModel: String = "AUTO_FAST",
+        nativeSpeedMode: Boolean = true,
+        tpm2Enabled: Boolean = false,
+        customCliFlags: String,
+        launchImmediately: Boolean
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val entity = VirtualMachineEntity(
+                name = name.trim().ifBlank { "$osFamily ($engineType / $architecture)" },
+                osFamily = osFamily,
+                engineType = engineType,
+                architecture = architecture,
+                cpuCores = cpuCores,
+                ramLimitMb = ramLimitMb,
+                primaryImageUri = primaryImage.uriString,
+                primaryImageName = primaryImage.displayName,
+                primaryImageFormat = primaryImage.format,
+                primaryImageSizeBytes = primaryImage.sizeBytes,
+                driverIsoUri = driverIso?.uriString,
+                driverIsoName = driverIso?.displayName,
+                uefiBiosUri = uefiBios?.uriString,
+                uefiBiosName = uefiBios?.displayName,
+                useKvmIfAvailable = useKvm,
+                displayBackend = displayBackend,
+                displayPort = displayPort,
+                virglOpenGlEs = virglOpenGlEs || enable3dAcceleration || gpuAccelMode == "VIRGL_OPENGL_ES" || gpuAccelMode == "VULKAN_VENUS" || gpuAccelMode == "ZINK_TURNIP",
+                turnipZinkEnabled = turnipZinkEnabled || gpuAccelMode == "ZINK_TURNIP",
+                vGpuEnabled = vGpuEnabled,
+                gpuAccelMode = gpuAccelMode,
+                vulkanIcdMode = vulkanIcdMode,
+                displayResolution = displayResolution,
+                audioBackend = audioBackend,
+                audioDevice = audioDevice,
+                ethernetEnabled = ethernetEnabled,
+                portForwardRules = portForwardRules,
+                sharedFolderUri = sharedFolderUri,
+                sharedFolderName = sharedFolderName,
+                sharedFolderMode = sharedFolderMode,
+                bootloaderMode = bootloaderMode,
+                bootOrder = bootOrder,
+                bootMenuEnabled = bootMenuEnabled,
+                biosFirmwareOption = biosFirmwareOption,
+                kernelUri = kernelFile?.uriString,
+                kernelName = kernelFile?.displayName,
+                initrdUri = initrdFile?.uriString,
+                initrdName = initrdFile?.displayName,
+                dtbUri = dtbFile?.uriString,
+                dtbName = dtbFile?.displayName,
+                kernelCmdline = kernelCmdline,
+                performancePreset = performancePreset,
+                tcgTbSizeMb = tcgTbSizeMb,
+                diskCacheMode = diskCacheMode,
+                diskAioMode = diskAioMode,
+                ioThreadEnabled = ioThreadEnabled,
+                virtioMultiQueue = virtioMultiQueue,
+                virtioRngEnabled = virtioRngEnabled,
+                virtioBalloonEnabled = virtioBalloonEnabled,
+                usbXhciEnabled = usbXhciEnabled,
+                guestAgentEnabled = guestAgentEnabled,
+                virtioInputEnabled = virtioInputEnabled,
+                gicVersion = gicVersion,
+                rtcHostClock = rtcHostClock,
+                pinPerformanceCores = pinPerformanceCores,
+                fastTrimDiscard = fastTrimDiscard,
+                ramPreallocEnabled = ramPreallocEnabled,
+                noHpetOnX86 = noHpetOnX86,
+                hyperVEnlightenments = hyperVEnlightenments,
+                cpuExtraFlags = cpuExtraFlags,
+                vgaCard = vgaCard,
+                enable3dAcceleration = enable3dAcceleration,
+                nicModel = nicModel,
+                storageController = storageController,
+                usbController = usbController,
+                hidDeviceMode = hidDeviceMode,
+                cpuModel = cpuModel,
+                nativeSpeedMode = nativeSpeedMode,
+                tpm2Enabled = tpm2Enabled,
+                customCliFlags = customCliFlags
+            )
+            val insertedId = repository.insertVm(entity).toInt()
+            val savedVm = entity.copy(id = insertedId)
+            _statusBanner.value = "Saved VM '${savedVm.name}' (${savedVm.cpuModel} • ${savedVm.vgaCard})"
+            if (launchImmediately) {
+                launchVm(savedVm)
+            }
+        }
+    }
+
+    fun updateVm(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateVm(vm)
+            _statusBanner.value = "Updated '${vm.name}'"
+        }
+    }
+
+    fun cloneVm(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cloned = vm.copy(
+                id = 0,
+                name = "${vm.name} (Clone)",
+                displayPort = (vm.displayPort + 1).coerceAtMost(65535),
+                createdAt = System.currentTimeMillis()
+            )
+            repository.insertVm(cloned)
+            _statusBanner.value = "Cloned '${vm.name}' -> '${cloned.name}' (port :${cloned.displayPort})"
+        }
+    }
+
+    fun applyNativeSpeedBoost(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val isArm64 = vm.architecture == QemuCommandBuilder.ARCH_AARCH64
+            val isWin = vm.osFamily.equals("Windows", ignoreCase = true)
+            val optimalCores = if (preFlightStatus.value.kvmAccessible) {
+                _hostSpecs.value.cpuCoreCount.coerceIn(2, 6)
+            } else {
+                ProcTelemetryReader.recommendedTcgCores()
+            }
+            val isLinuxArm64 = isArm64 && !isWin
+            val boosted = vm.copy(
+                cpuCores = optimalCores,
+                nativeSpeedMode = true,
+                performancePreset = "TURBO_MAX",
+                tcgTbSizeMb = 512,
+                diskCacheMode = "unsafe",
+                diskAioMode = "threads",
+                ioThreadEnabled = true,
+                virtioMultiQueue = true,
+                virtioRngEnabled = true,
+                virtioBalloonEnabled = false,
+                fastTrimDiscard = true,
+                ramPreallocEnabled = false,
+                pinPerformanceCores = true,
+                noHpetOnX86 = true,
+                hyperVEnlightenments = true,
+                enable3dAcceleration = false,
+                virglOpenGlEs = false,
+                gpuAccelMode = "VIRTIO_2D",
+                usbController = if (isLinuxArm64) "none" else vm.usbController,
+                hidDeviceMode = if (isLinuxArm64) "VIRTIO_ONLY" else vm.hidDeviceMode,
+                cpuModel = when {
+                    isArm64 && isWin && vm.cpuModel == "AUTO_FAST" -> "SNAPDRAGON_X2_ELITE"
+                    isLinuxArm64 && (vm.cpuModel == "AUTO_FAST" || vm.cpuModel == "max" || vm.cpuModel.isBlank()) -> "cortex-a76"
+                    vm.cpuModel.isBlank() -> "AUTO_FAST"
+                    else -> vm.cpuModel
+                },
+                cpuExtraFlags = if (isArm64) "pmu=off" else "+topoext,+invtsc"
+            )
+            repository.updateVm(boosted)
+            val accelLabel = if (preFlightStatus.value.kvmAccessible) "KVM Bare-Metal" else "Cortex-A76 Fast-TCG (512MB TB, pmu=off)"
+            _statusBanner.value = "Native Speed Boost applied to '${vm.name}' (${optimalCores} Big-Core vCPUs • $accelLabel)"
+        }
+    }
+
+    fun deleteVm(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (processManager.activeVmId.value == vm.id) {
+                vncClient.disconnect()
+                processManager.stopActiveVm()
+            }
+            repository.deleteVmById(vm.id)
+            _statusBanner.value = "Deleted '${vm.name}'"
+        }
+    }
+
+    fun launchVm(vm: VirtualMachineEntity) {
+        processManager.launchVm(vm)
+        _selectedTab.value = AppTab.DISPLAY_CONSOLE
+        _isImmersiveFullscreen.value = _autoFullscreenOnLaunch.value
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(300L)
+            val state = processManager.processState.value
+            if (vm.displayBackend != QemuCommandBuilder.DISPLAY_SPICE &&
+                state != QemuProcessState.ERROR &&
+                state != QemuProcessState.STOPPED
+            ) {
+                vncClient.connect("127.0.0.1", vm.displayPort, retryDurationMs = 12000L)
+            }
+        }
+    }
+
+    fun stopActiveVm() {
+        vncClient.disconnect()
+        processManager.stopActiveVm()
+        _isImmersiveFullscreen.value = false
+        _statusBanner.value = "Stopped active virtualization engine process"
+    }
+
+    fun pauseActiveVmViaQmp() {
+        processManager.pauseActiveVmViaQmp { res ->
+            _statusBanner.value = res.message
+        }
+    }
+
+    fun resumeActiveVmViaQmp() {
+        processManager.resumeActiveVmViaQmp { res ->
+            _statusBanner.value = res.message
+        }
+    }
+
+    fun resetActiveVmViaQmp() {
+        processManager.resetActiveVmViaQmp { res ->
+            _statusBanner.value = res.message
+        }
+    }
+
+    fun acpiPowerdownViaQmp() {
+        processManager.acpiPowerdownViaQmp { res ->
+            _statusBanner.value = res.message
+        }
+    }
+
+    fun hotSwapCdromIso(uri: Uri) {
+        val active = virtualMachines.value.firstOrNull { it.id == activeVmId.value }
+            ?: virtualMachines.value.firstOrNull()
+        if (active != null) {
+            mountIsoForVm(active, uri, rebootIfRunning = false)
+        } else {
+            safHelper.persistUriPermission(uri)
+            val (name, _) = safHelper.queryUriDisplayNameAndSize(uri)
+            processManager.hotSwapIsoViaQmp(uri.toString()) { res ->
+                _statusBanner.value = if (res.success) "Mounted ISO '$name' — tap Reset to boot" else res.message
+            }
+        }
+    }
+
+    fun mountIsoForVm(vm: VirtualMachineEntity, uri: Uri, rebootIfRunning: Boolean = false) {
+        safHelper.persistUriPermission(uri)
+        val (name, _) = safHelper.queryUriDisplayNameAndSize(uri)
+        val updated = vm.copy(
+            driverIsoUri = uri.toString(),
+            driverIsoName = name,
+            bootOrder = if (vm.bootOrder.startsWith("d")) vm.bootOrder else "dc"
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateVm(updated)
+            val isRunning = processManager.activeVmId.value == vm.id &&
+                (processManager.processState.value == QemuProcessState.RUNNING ||
+                    processManager.processState.value == QemuProcessState.PAUSED)
+            if (isRunning) {
+                processManager.hotSwapIsoViaQmp(uri.toString()) { res ->
+                    if (res.success) {
+                        if (rebootIfRunning) {
+                            processManager.resetActiveVmViaQmp {
+                                _statusBanner.value = "Mounted '$name' & rebooted VM to boot ISO"
+                            }
+                        } else {
+                            _statusBanner.value = "Mounted ISO '$name' in cdrom0 (tap Reset to boot ISO)"
+                        }
+                    } else {
+                        _statusBanner.value = "Saved ISO '$name' to '${vm.name}' — relaunch VM to boot it"
+                    }
+                }
+            } else {
+                _statusBanner.value = "Mounted Boot ISO '$name' on '${vm.name}' (Boot Order: ISO First)"
+            }
+        }
+    }
+
+    /**
+     * Mounts a Device Drivers ISO disk image (`virtio-win.iso` or any custom drivers `.iso`) into
+     * `cdrom0` (`scsi_cdrom0`) without forcing CD-first boot order, and live hot-mounts it via QMP
+     * if the VM is currently running so the guest OS can open the CD drive and install drivers immediately.
+     */
+    fun mountDriversIsoForVm(vm: VirtualMachineEntity?, uri: Uri) {
+        safHelper.persistUriPermission(uri)
+        val (name, _) = safHelper.queryUriDisplayNameAndSize(uri)
+        val targetVm = vm
+            ?: virtualMachines.value.firstOrNull { it.id == activeVmId.value }
+            ?: virtualMachines.value.firstOrNull()
+        if (targetVm == null) {
+            processManager.hotSwapIsoViaQmp(uri.toString()) { res ->
+                _statusBanner.value = if (res.success) {
+                    "Mounted Device Drivers ISO '$name' in CD-ROM drive"
+                } else {
+                    res.message
+                }
+            }
+            return
+        }
+        val updated = targetVm.copy(
+            driverIsoUri = uri.toString(),
+            driverIsoName = name
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateVm(updated)
+            val isRunning = processManager.activeVmId.value == targetVm.id &&
+                (processManager.processState.value == QemuProcessState.RUNNING ||
+                    processManager.processState.value == QemuProcessState.PAUSED)
+            if (isRunning) {
+                processManager.hotSwapIsoViaQmp(uri.toString()) { res ->
+                    _statusBanner.value = if (res.success) {
+                        "Mounted Device Drivers ISO '$name' in cdrom0 — open CD drive in guest to install drivers"
+                    } else {
+                        "Attached Device Drivers ISO '$name' to '${targetVm.name}' (relaunch VM if drive was detached)"
+                    }
+                }
+            } else {
+                _statusBanner.value = "Mounted Device Drivers ISO '$name' on '${targetVm.name}' (ready in cdrom0)"
+            }
+        }
+    }
+
+    /**
+     * One-tap mounts the official VirtIO WHQL Device Drivers ISO (`virtio-win.iso`) onto the target VM
+     * (or downloads and auto-mounts it if not yet downloaded).
+     */
+    fun mountVirtioDriversIsoForVm(
+        vm: VirtualMachineEntity? = null,
+        onPickedForSheet: ((PickedSafFile) -> Unit)? = null
+    ) {
+        val targetVm = vm
+            ?: virtualMachines.value.firstOrNull { it.id == activeVmId.value }
+            ?: virtualMachines.value.firstOrNull()
+
+        fun applyReadyDriverFile(picked: PickedSafFile) {
+            onPickedForSheet?.invoke(picked)
+            if (targetVm != null) {
+                val updated = targetVm.copy(
+                    driverIsoUri = picked.uriString,
+                    driverIsoName = picked.displayName
+                )
+                viewModelScope.launch(Dispatchers.IO) {
+                    repository.updateVm(updated)
+                    val isRunning = processManager.activeVmId.value == targetVm.id &&
+                        (processManager.processState.value == QemuProcessState.RUNNING ||
+                            processManager.processState.value == QemuProcessState.PAUSED)
+                    if (isRunning) {
+                        processManager.hotSwapIsoViaQmp(picked.uriString) { res ->
+                            _statusBanner.value = if (res.success) {
+                                "Mounted VirtIO Device Drivers ISO ('${picked.displayName}') in CD-ROM drive — install drivers in guest"
+                            } else {
+                                "Attached VirtIO Drivers ISO ('${picked.displayName}') to '${targetVm.name}'"
+                            }
+                        }
+                    } else {
+                        _statusBanner.value = "Mounted VirtIO Device Drivers ISO ('${picked.displayName}') on '${targetVm.name}'"
+                    }
+                }
+            } else {
+                _statusBanner.value = "Attached VirtIO Device Drivers ISO ('${picked.displayName}')"
+            }
+        }
+
+        val readyVirtio = getVerifiedAssetAsPickedFile(VmAssetId.VIRTIO_WIN_DRIVER_ISO)
+        if (readyVirtio != null) {
+            applyReadyDriverFile(readyVirtio)
+            return
+        }
+
+        _statusBanner.value = "Downloading VirtIO Device Drivers ISO (virtio-win.iso) — will auto-mount when ready..."
+        assetDownloadManager.downloadAsset(VmAssetId.VIRTIO_WIN_DRIVER_ISO) { result ->
+            if (result.isReadyForVm) {
+                val downloaded = PickedSafFile(
+                    uriString = result.localFilePath,
+                    displayName = VmAssetId.VIRTIO_WIN_DRIVER_ISO.fileName,
+                    format = "ISO",
+                    sizeBytes = result.downloadedBytes
+                )
+                applyReadyDriverFile(downloaded)
+            } else if (result.errorMessage != null) {
+                _statusBanner.value = "VirtIO Drivers ISO download failed: ${result.errorMessage}"
+            }
+        }
+    }
+
+    fun ejectIsoForVm(vm: VirtualMachineEntity) {
+        val updated = vm.copy(driverIsoUri = null, driverIsoName = null)
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateVm(updated)
+            val isRunning = processManager.activeVmId.value == vm.id &&
+                (processManager.processState.value == QemuProcessState.RUNNING ||
+                    processManager.processState.value == QemuProcessState.PAUSED)
+            if (isRunning) {
+                processManager.runCustomHmpViaQmp("eject -f scsi_cdrom0")
+            }
+            _statusBanner.value = "Ejected ISO from '${vm.name}'"
+        }
+    }
+
+    fun mountDiskForVm(vm: VirtualMachineEntity, uri: Uri) {
+        val picked = resolvePickedPrimaryImage(uri)
+        val isIso = picked.format.equals("ISO", ignoreCase = true)
+        val updated = vm.copy(
+            primaryImageUri = picked.uriString,
+            primaryImageName = picked.displayName,
+            primaryImageFormat = picked.format,
+            primaryImageSizeBytes = picked.sizeBytes,
+            bootOrder = if (isIso) "dc" else vm.bootOrder
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateVm(updated)
+            val isRunning = processManager.activeVmId.value == vm.id &&
+                (processManager.processState.value == QemuProcessState.RUNNING ||
+                    processManager.processState.value == QemuProcessState.PAUSED)
+            _statusBanner.value = if (isRunning) {
+                "Attached ${picked.format} '${picked.displayName}' — tap Relaunch to boot"
+            } else {
+                "Mounted ${picked.format} '${picked.displayName}' on '${vm.name}'"
+            }
+        }
+    }
+
+    fun mountLocalDiskForVm(vm: VirtualMachineEntity, disk: DiskImageInfo) {
+        val updated = vm.copy(
+            primaryImageUri = disk.uriOrPath,
+            primaryImageName = disk.displayName,
+            primaryImageFormat = disk.detectedFormat,
+            primaryImageSizeBytes = disk.virtualSizeBytes.coerceAtLeast(disk.physicalSizeBytes)
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateVm(updated)
+            _statusBanner.value = "Mounted disk '${disk.displayName}' (${disk.detectedFormat}) on '${vm.name}'"
+        }
+    }
+
+    fun relaunchActiveVm() {
+        val active = virtualMachines.value.firstOrNull { it.id == activeVmId.value }
+            ?: virtualMachines.value.firstOrNull()
+            ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            vncClient.disconnect()
+            processManager.stopActiveVm()
+            delay(450L)
+            withContext(Dispatchers.Main) {
+                launchVm(active)
+            }
+        }
+    }
+
+    fun captureVmScreenshotViaQmp() {
+        processManager.captureVmScreenshotViaQmp { res ->
+            _statusBanner.value = res.message
+        }
+    }
+
+    fun runCustomHmpCommand(command: String) {
+        val clean = command.trim()
+        if (clean.isEmpty()) return
+        processManager.runCustomHmpViaQmp(clean) { res ->
+            _statusBanner.value = if (res.success) "HMP '$clean' executed (see Console)" else res.message
+        }
+    }
+
+    fun reclaimGuestRamViaQmpBalloon() {
+        val vm = virtualMachines.value.firstOrNull { it.id == activeVmId.value } ?: return
+        val reducedMb = (vm.ramLimitMb - 256).coerceAtLeast(512)
+        processManager.setBalloonMemoryViaQmp(reducedMb) { res ->
+            _statusBanner.value = res.message
+        }
+    }
+
+    fun systemWakeupViaQmp() {
+        processManager.systemWakeupViaQmp { res ->
+            _statusBanner.value = res.message
+        }
+    }
+
+    fun toggleAudioMute() {
+        val muted = processManager.toggleAudioMute()
+        _statusBanner.value = if (muted) "Guest speaker audio muted" else "Guest speaker audio active (44.1kHz Stereo)"
+    }
+
+    fun cycleVncTargetFps() {
+        val next = vncClient.cycleTargetFps()
+        _statusBanner.value = if (next >= 120) {
+            "Screen Performance: 120 FPS Turbo (Uncapped 120 Hz)"
+        } else {
+            "Screen Performance target set to $next FPS"
+        }
+    }
+
+    fun toggleVncTurboVideoMode() {
+        val turbo = vncClient.toggleTurboVideoMode()
+        _statusBanner.value = if (turbo) {
+            "Display mode: Turbo Video 16-bit RGB565 (Max YouTube/120 FPS speed)"
+        } else {
+            "Display mode: TrueColor 32-bit ARGB + Zlib"
+        }
+    }
+
+    fun pasteAndroidClipboardToVm(context: Context) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+        if (text.isNullOrEmpty()) {
+            _statusBanner.value = "Android clipboard is empty"
+            return
+        }
+        vncClient.sendClientCutText(text)
+        _statusBanner.value = "Sent ${text.length} chars from Android clipboard to VM"
+    }
+
+    fun createSnapshot(vmId: Int, tag: String, description: String) {
+        val cleanTag = tag.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank {
+            "snap_${System.currentTimeMillis() / 1000}"
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val snap = VmSnapshotEntity(
+                vmId = vmId,
+                tag = cleanTag,
+                description = description.ifBlank { "QMP savevm snapshot" }
+            )
+            repository.insertSnapshot(snap)
+            if (processManager.activeVmId.value == vmId &&
+                (processManager.processState.value == QemuProcessState.RUNNING ||
+                    processManager.processState.value == QemuProcessState.PAUSED)
+            ) {
+                processManager.saveSnapshotViaQmp(cleanTag) { res ->
+                    _statusBanner.value = res.message
+                }
+            } else {
+                _statusBanner.value = "Recorded snapshot '$cleanTag' (start VM to execute QMP savevm)"
+            }
+        }
+    }
+
+    fun restoreSnapshot(snapshot: VmSnapshotEntity) {
+        processManager.loadSnapshotViaQmp(snapshot.tag) { res ->
+            _statusBanner.value = res.message
+        }
+    }
+
+    fun deleteSnapshot(snapshot: VmSnapshotEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteSnapshotById(snapshot.id)
+            if (processManager.activeVmId.value == snapshot.vmId) {
+                processManager.deleteSnapshotViaQmp(snapshot.tag)
+            }
+            _statusBanner.value = "Deleted snapshot '${snapshot.tag}'"
+        }
+    }
+
+    fun dismissCvbiImportStatus() {
+        _cvbiImportProgress.value = CvbiImportProgress()
+    }
+
+    fun importVectrasCvbi(uri: Uri) {
+        if (_cvbiImportProgress.value.isImporting) return
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            _cvbiImportProgress.value = CvbiImportProgress(
+                isImporting = true,
+                archiveName = uri.lastPathSegment?.substringAfterLast('/') ?: "archive.cvbi",
+                currentEntry = "Opening .cvbi archive...",
+                statusMessage = "Extracting Vectras VM .cvbi package..."
+            )
+            try {
+                val result = VectrasCvbiImporter.importFromUri(
+                    context = app,
+                    uri = uri
+                ) { entryName, bytesExtracted, filesExtracted ->
+                    _cvbiImportProgress.value = _cvbiImportProgress.value.copy(
+                        isImporting = true,
+                        currentEntry = entryName,
+                        bytesExtracted = bytesExtracted,
+                        filesExtracted = filesExtracted,
+                        statusMessage = "Extracting $entryName (${bytesExtracted / (1024L * 1024L)} MB)..."
+                    )
+                }
+                repository.insertVm(result.vm)
+                _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(app)
+                _cvbiImportProgress.value = CvbiImportProgress(
+                    isImporting = false,
+                    archiveName = result.vm.name,
+                    bytesExtracted = result.totalExtractedBytes,
+                    filesExtracted = result.extractedFileCount,
+                    statusMessage = result.summary
+                )
+                _statusBanner.value = result.summary
+                _selectedTab.value = AppTab.MACHINES
+            } catch (e: Exception) {
+                val errMsg = "CVBI import failed: ${e.message ?: e.javaClass.simpleName}"
+                _cvbiImportProgress.value = CvbiImportProgress(
+                    isImporting = false,
+                    error = errMsg
+                )
+                _statusBanner.value = errMsg
+            }
+        }
+    }
+
+    fun createQuickVmFromDownloadedAsset(assetId: VmAssetId, launchImmediately: Boolean = false) {
+        val state = managedAssets.value[assetId] ?: return
+        val file = java.io.File(state.localFilePath)
+        if (!file.exists() || file.length() <= 0L) {
+            _statusBanner.value = "Download '${assetId.title}' first before creating a VM."
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val isIso = file.extension.equals("iso", ignoreCase = true)
+            val targetArch = assetId.targetArch.ifBlank { QemuCommandBuilder.ARCH_AARCH64 }
+            val isX86 = targetArch == QemuCommandBuilder.ARCH_X86_64 || targetArch == QemuCommandBuilder.ARCH_I386
+            val ramMb = when (assetId) {
+                VmAssetId.TINYCORE_PURE64_GUI_ISO, VmAssetId.ALPINE_VIRT_ARM64_ISO -> 1024
+                VmAssetId.HAIKU_R1B5_X64_GUI_ISO,
+                VmAssetId.DEBIAN_NOCLOUD_ARM64_QCOW2,
+                VmAssetId.FEDORA_LXQT_ARM64_ISO,
+                VmAssetId.FEDORA_XFCE_ARM64_ISO -> 2048
+                VmAssetId.UBUNTU_DESKTOP_ARM64_ISO,
+                VmAssetId.UBUNTU_DESKTOP_X64_ISO,
+                VmAssetId.FEDORA_WORKSTATION_ARM64_ISO,
+                VmAssetId.KALI_LINUX_ARM64_ISO -> 3072
+                else -> 2048
+            }
+            val vmName = assetId.title
+            val osFamily = if (assetId == VmAssetId.HAIKU_R1B5_X64_GUI_ISO) "Other" else "Linux"
+            val useLegacyBios = isX86 && (
+                assetId == VmAssetId.TINYCORE_PURE64_GUI_ISO ||
+                    assetId == VmAssetId.HAIKU_R1B5_X64_GUI_ISO ||
+                    assetId == VmAssetId.DEBIAN_LIVE_LXQT_X64_ISO ||
+                    assetId == VmAssetId.DEBIAN_LIVE_XFCE_X64_ISO ||
+                    assetId == VmAssetId.UBUNTU_DESKTOP_X64_ISO
+                )
+            val vgaCard = when {
+                assetId == VmAssetId.TINYCORE_PURE64_GUI_ISO || assetId == VmAssetId.HAIKU_R1B5_X64_GUI_ISO -> "std"
+                isX86 -> "virtio-vga"
+                !assetId.hasGuiDesktop -> "ramfb"
+                else -> "virtio-gpu-pci"
+            }
+            val storageCtrl = when {
+                assetId == VmAssetId.TINYCORE_PURE64_GUI_ISO -> "ide"
+                isX86 -> "ahci"
+                else -> "virtio-blk"
+            }
+            val nicModel = when (assetId) {
+                VmAssetId.TINYCORE_PURE64_GUI_ISO, VmAssetId.HAIKU_R1B5_X64_GUI_ISO -> "e1000"
+                else -> "virtio-net-pci"
+            }
+            val isLinuxArm64 = !isX86 && !osFamily.equals("Windows", ignoreCase = true)
+            val optimalCores = if (preFlightStatus.value.kvmAccessible) {
+                _hostSpecs.value.cpuCoreCount.coerceIn(2, 6)
+            } else {
+                ProcTelemetryReader.recommendedTcgCores()
+            }
+            val enable3d = false
+
+            val vm = VirtualMachineEntity(
+                name = vmName,
+                osFamily = osFamily,
+                engineType = VirtualizationEngineType.QEMU,
+                architecture = targetArch,
+                cpuCores = optimalCores,
+                ramLimitMb = ramMb,
+                primaryImageUri = file.absolutePath,
+                primaryImageName = file.name,
+                primaryImageFormat = if (isIso) "ISO" else "QCOW2",
+                primaryImageSizeBytes = file.length(),
+                useKvmIfAvailable = true,
+                displayBackend = QemuCommandBuilder.DISPLAY_VNC,
+                displayPort = 5900,
+                vGpuEnabled = true,
+                virglOpenGlEs = enable3d,
+                gpuAccelMode = "VIRTIO_2D",
+                displayResolution = if (assetId == VmAssetId.TINYCORE_PURE64_GUI_ISO) "1024x768" else "1024x576",
+                audioBackend = "android_live",
+                audioDevice = when {
+                    !assetId.hasGuiDesktop -> "none"
+                    isX86 -> "intel-hda"
+                    else -> "virtio-sound-pci"
+                },
+                ethernetEnabled = true,
+                bootloaderMode = if (useLegacyBios) "SEABIOS_LEGACY" else "UEFI_EDK2",
+                bootOrder = if (isIso) "dc" else "cd",
+                bootMenuEnabled = true,
+                performancePreset = "TURBO_MAX",
+                tcgTbSizeMb = 384,
+                diskCacheMode = "unsafe",
+                diskAioMode = "threads",
+                ioThreadEnabled = true,
+                virtioMultiQueue = true,
+                virtioBalloonEnabled = false,
+                vgaCard = vgaCard,
+                enable3dAcceleration = enable3d,
+                nicModel = nicModel,
+                storageController = storageCtrl,
+                usbController = if (isLinuxArm64) "none" else "qemu-xhci",
+                hidDeviceMode = when {
+                    isLinuxArm64 -> "VIRTIO_ONLY"
+                    assetId == VmAssetId.TINYCORE_PURE64_GUI_ISO || assetId == VmAssetId.HAIKU_R1B5_X64_GUI_ISO -> "USB_TABLET_KBD"
+                    else -> "VIRTIO_AND_USB"
+                },
+                cpuModel = if (isLinuxArm64) "cortex-a76" else "AUTO_FAST",
+                cpuExtraFlags = if (isX86) "+topoext,+invtsc" else "pmu=off",
+                nativeSpeedMode = true
+            )
+            val insertedId = repository.insertVm(vm).toInt()
+            val insertedVm = vm.copy(id = insertedId)
+            _statusBanner.value = "Created '$vmName' (${targetArch.uppercase()}) from ${file.name}!"
+            if (launchImmediately) {
+                launchVm(insertedVm)
+            } else {
+                _selectedTab.value = AppTab.MACHINES
+            }
+        }
+    }
+
+    fun buildCliPreview(vm: VirtualMachineEntity): String {
+        val status = preFlightStatus.value
+        val app = getApplication<Application>()
+        val qmpSock = "${app.filesDir.absolutePath}/qmp/qmp_vm_${vm.id}.sock"
+        val qgaSock = "${app.filesDir.absolutePath}/qmp/qga_vm_${vm.id}.sock"
+        val sharedHost = safHelper.resolveDirectoryPathForQemu(vm.sharedFolderUri)
+        val engine = VirtualizationEngineRegistry.getEngine(vm.engineType)
+        val plan = engine.prepareLaunchPlan(
+            context = app,
+            vm = vm,
+            nativeLibraryDir = status.nativeLibraryDir,
+            kvmAccessible = status.kvmAccessible,
+            primaryImagePath = vm.primaryImageName.ifBlank { vm.primaryImageUri },
+            driverIsoPath = vm.driverIsoName,
+            uefiBiosPath = vm.uefiBiosName,
+            qmpSocketPath = qmpSock,
+            sharedFolderHostPath = sharedHost,
+            kernelPath = vm.kernelName,
+            initrdPath = vm.initrdName,
+            dtbPath = vm.dtbName,
+            guestAgentSocketPath = if (vm.guestAgentEnabled) qgaSock else null
+        )
+        return plan.commandArgs.joinToString(" ")
+    }
+
+    fun connectVnc(port: Int = 5900, preserveLastFrame: Boolean = false) {
+        vncClient.connect("127.0.0.1", port, retryDurationMs = 10000L, preserveLastFrame = preserveLastFrame)
+    }
+
+    fun ensureVncConnectedIfVmRunning() {
+        val state = processManager.processState.value
+        val vm = virtualMachines.value.firstOrNull { it.id == processManager.activeVmId.value }
+        if ((state == QemuProcessState.RUNNING || state == QemuProcessState.STARTING) &&
+            vm != null &&
+            vm.displayBackend != QemuCommandBuilder.DISPLAY_SPICE
+        ) {
+            val vncState = vncClient.connectionState.value
+            if (vncState is VncConnectionState.Disconnected || vncState is VncConnectionState.Error) {
+                vncClient.connect("127.0.0.1", vm.displayPort, retryDurationMs = 5000L, preserveLastFrame = true)
+            }
+        }
+    }
+
+    fun notifyBackgroundRunning() {
+        val state = processManager.processState.value
+        if (state == QemuProcessState.RUNNING || state == QemuProcessState.PAUSED || state == QemuProcessState.STARTING) {
+            _statusBanner.value = "VM running in background via Foreground Service — tap notification to return"
+        }
+    }
+
+    fun disconnectVnc() {
+        vncClient.disconnect()
+    }
+
+    fun sendVncPointer(buttonMask: Int, x: Int, y: Int) {
+        vncClient.sendPointerEvent(buttonMask, x, y)
+    }
+
+    fun setVncPointerButtonState(buttonBit: Int, pressed: Boolean) {
+        vncClient.setPointerButtonState(buttonBit, pressed)
+    }
+
+    /**
+     * Maps hardware Volume Up -> Left Mouse Click (bit 1) and Volume Down -> Right Mouse Click (bit 4)
+     * whenever the user is viewing the VM display screen. Supports holding Volume Up while gliding
+     * on the touchscreen to drag windows or select text.
+     */
+    fun handleHardwareVolumeMouseKey(keyCode: Int, isDown: Boolean): Boolean {
+        if (!_welcomeCompleted.value || _selectedTab.value != AppTab.DISPLAY_CONSOLE) {
+            return false
+        }
+        return when (keyCode) {
+            android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
+                vncClient.setPointerButtonState(1, isDown)
+                true
+            }
+            android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                vncClient.setPointerButtonState(4, isDown)
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun sendVncKey(keysym: Int, down: Boolean) {
+        vncClient.sendKeyEvent(keysym, down)
+    }
+
+    fun sendVncKeyWithModifiers(
+        keysym: Int,
+        ctrl: Boolean,
+        alt: Boolean,
+        shift: Boolean,
+        superWin: Boolean
+    ) {
+        ensureVncConnectedIfVmRunning()
+        vncClient.sendKeyClick(
+            keysym = keysym,
+            ctrl = ctrl,
+            alt = alt,
+            shift = shift,
+            superWin = superWin,
+            holdMs = 90L
+        )
+        // Also inject direct QMP hardware keystrokes for Space, Enter, navigation, and firmware keys
+        if (!ctrl && !alt && !shift && !superWin) {
+            val qcode = when (keysym) {
+                0x0020 -> "spc"
+                0xFF0D -> "ret"
+                0xFF09 -> "tab"
+                0xFF08 -> "backspace"
+                0xFF1B -> "esc"
+                0xFFBF -> "f2"
+                0xFFC9 -> "f12"
+                0xFFFF -> "delete"
+                else -> null
+            }
+            if (qcode != null) {
+                processManager.sendKeyViaQmp(listOf(qcode), holdTimeMs = 160)
+            }
+            if (processManager.isWithinEarlyBootWindow() && (keysym == 0x0020 || keysym == 0xFF0D || keysym == 0xFF1B)) {
+                val serialPayload = when (keysym) {
+                    0x0020 -> " "
+                    0xFF0D -> "\r"
+                    0xFF1B -> "\u001B"
+                    else -> ""
+                }
+                if (serialPayload.isNotEmpty()) {
+                    processManager.sendSerialText(serialPayload)
+                }
+            }
+        }
+    }
+
+    fun sendBootAnyKeyPulse() {
+        ensureVncConnectedIfVmRunning()
+        vncClient.sendKeyClick(0x0020, holdMs = 140L) // Space
+        vncClient.sendKeyClick(0xFF0D, holdMs = 140L) // Enter
+        processManager.sendKeyViaQmp(listOf("spc"), holdTimeMs = 180)
+        processManager.sendKeyViaQmp(listOf("ret"), holdTimeMs = 180)
+        processManager.sendSerialText(" \r")
+        processManager.appendLog("SYSTEM", "Dispatched Boot Key pulse (Space + Enter via USB HID, QMP & UEFI Serial)")
+        _statusBanner.value = "Sent Boot Key pulse (Space + Enter via USB HID, QMP & Serial)"
+    }
+
+    fun sendVncText(text: String) {
+        ensureVncConnectedIfVmRunning()
+        vncClient.sendTextString(text)
+    }
+
+    fun sendSerialText(text: String) {
+        processManager.sendSerialText(text)
+    }
+
+    fun sendVncCtrlAltDel() {
+        ensureVncConnectedIfVmRunning()
+        vncClient.sendCtrlAltDel()
+        processManager.sendKeyViaQmp(listOf("ctrl", "alt", "delete"), holdTimeMs = 150)
+    }
+
+    fun clearConsoleLogs() {
+        processManager.clearLogs()
+    }
+
+    fun copyCrashLogsToClipboard(context: Context) {
+        val report = processManager.buildExportableCrashReport()
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("SnapVM QEMU Diagnostic Report", report))
+        _statusBanner.value = "Copied QEMU diagnostic & crash report to clipboard"
+    }
+
+    fun shareCrashLogs(context: Context) {
+        val report = processManager.buildExportableCrashReport()
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "SnapVM Studio QEMU Diagnostic Report")
+            putExtra(Intent.EXTRA_TEXT, report)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "Export QEMU Logs").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        // Keep SnapVmRuntimeHost (QemuProcessManager & VncClient) alive so active VMs keep running in the background.
+    }
+}

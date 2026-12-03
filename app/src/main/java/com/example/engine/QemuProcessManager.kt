@@ -1,0 +1,1104 @@
+package com.example.engine
+
+import android.content.Context
+import android.os.Build
+import android.os.PowerManager
+import android.os.Process as AndroidProcess
+import android.system.Os
+import com.example.data.VirtualMachineEntity
+import com.example.service.QemuForegroundService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class QemuProcessState {
+    STOPPED,
+    STARTING,
+    RUNNING,
+    PAUSED,
+    ERROR
+}
+
+data class ConsoleLogLine(
+    val timestamp: String,
+    val stream: String, // "PREFLIGHT", "CMD", "STDOUT", "STDERR", "QMP", "SYSTEM"
+    val text: String
+)
+
+/**
+ * Multi-Engine Native Process Manager for SnapVM Studio.
+ * Executes open-source virtualization and translation binaries from `nativeLibraryDir`
+ * (`QEMU`, `AVF/crosvm`, `Bochs`, `TinyEMU`, `Box64/FEX-Emu`) via `ProcessBuilder` with
+ * `LD_LIBRARY_PATH`, `TMPDIR`, and `HOME` configured automatically, coordinates with
+ * `QemuForegroundService` (WakeLock), provides live QMP control over a local Unix socket,
+ * and exports diagnostic/crash reports.
+ */
+class QemuProcessManager(
+    private val context: Context,
+    private val safHelper: SafStorageHelper,
+    private val scope: CoroutineScope
+) {
+    private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val qmpClient = QmpClient()
+    private val audioBridge = AndroidAudioStreamBridge(scope)
+
+    val audioStreaming: StateFlow<Boolean> = audioBridge.isStreaming
+    val audioMuted: StateFlow<Boolean> = audioBridge.isMuted
+
+    private val _consoleLogs = MutableStateFlow<List<ConsoleLogLine>>(emptyList())
+    val consoleLogs: StateFlow<List<ConsoleLogLine>> = _consoleLogs.asStateFlow()
+
+    private val _serialConsoleText = MutableStateFlow("")
+    val serialConsoleText: StateFlow<String> = _serialConsoleText.asStateFlow()
+
+    private val _processState = MutableStateFlow(QemuProcessState.STOPPED)
+    val processState: StateFlow<QemuProcessState> = _processState.asStateFlow()
+
+    private val _activeVmId = MutableStateFlow<Int?>(null)
+    val activeVmId: StateFlow<Int?> = _activeVmId.asStateFlow()
+
+    private val _activeVmName = MutableStateFlow<String?>(null)
+    val activeVmName: StateFlow<String?> = _activeVmName.asStateFlow()
+
+    private val _activeEngineId = MutableStateFlow<String>(VirtualizationEngineType.QEMU)
+    val activeEngineId: StateFlow<String> = _activeEngineId.asStateFlow()
+
+    private val _activePid = MutableStateFlow<Int?>(null)
+    val activePid: StateFlow<Int?> = _activePid.asStateFlow()
+
+    private val _activeCommandLine = MutableStateFlow("")
+    val activeCommandLine: StateFlow<String> = _activeCommandLine.asStateFlow()
+
+    private val _activeQmpSocketPath = MutableStateFlow<String?>(null)
+    val activeQmpSocketPath: StateFlow<String?> = _activeQmpSocketPath.asStateFlow()
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val _preFlightStatus = MutableStateFlow(
+        QemuPreFlightStatus(
+            nativeLibraryDir = context.applicationInfo.nativeLibraryDir ?: "",
+            aarch64BinaryPath = "",
+            aarch64BinaryExists = false,
+            aarch64BinaryExecutable = false,
+            x8664BinaryPath = "",
+            x8664BinaryExists = false,
+            x8664BinaryExecutable = false,
+            i386BinaryPath = "",
+            i386BinaryExists = false,
+            i386BinaryExecutable = false,
+            qemuImgBinaryPath = "",
+            qemuImgBinaryExists = false,
+            kvmDeviceExists = false,
+            kvmAccessible = false,
+            recommendedAccel = "-accel tcg,thread=multi,tb-size=256"
+        )
+    )
+    val preFlightStatus: StateFlow<QemuPreFlightStatus> = _preFlightStatus.asStateFlow()
+
+    private var currentProcess: Process? = null
+    private var virglServerProcess: Process? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var monitorJob: Job? = null
+    private val openStorageTargets = mutableListOf<ResolvedStorageTarget>()
+    @Volatile
+    private var processLaunchedAtMs: Long = 0L
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            val status = runPreFlightCheck()
+            logPreFlightSummary(status)
+        }
+        QemuForegroundService.onPauseResumeCallback = {
+            if (_processState.value == QemuProcessState.RUNNING) {
+                pauseActiveVmViaQmp()
+            } else if (_processState.value == QemuProcessState.PAUSED) {
+                resumeActiveVmViaQmp()
+            }
+        }
+        QemuForegroundService.onStopVmCallback = {
+            stopActiveVm()
+        }
+    }
+
+    fun runPreFlightCheck(): QemuPreFlightStatus {
+        val nativeDir = context.applicationInfo.nativeLibraryDir ?: ""
+        val aarch64File = File(nativeDir, "libqemu-system-aarch64.so")
+        val x8664File = File(nativeDir, "libqemu-system-x86_64.so")
+        val i386File = File(nativeDir, "libqemu-system-i386.so")
+        val qemuImgFile = File(nativeDir, "libqemu-img.so")
+
+        val kvmFile = File("/dev/kvm")
+        val kvmExists = kvmFile.exists()
+        val kvmAccess = kvmExists && kvmFile.canRead() && kvmFile.canWrite()
+
+        val installedSoFiles = File(nativeDir)
+            .listFiles { file ->
+                file.isFile &&
+                    file.name.startsWith("lib") &&
+                    file.name.contains(".so") &&
+                    QemuVirtualizationEngine.isValidElfBinary(file)
+            }
+            ?.map { it.name }
+            ?.sorted()
+            ?: emptyList()
+
+        val reports = VirtualizationEngineRegistry.probeUiEngines(context, nativeDir, kvmAccess)
+
+        val qemuReport = reports.firstOrNull { it.engineId == VirtualizationEngineType.QEMU }
+        val avfCap = VirtualizationEngineRegistry.avfCrosvmEngine.inspectHostAvfCapability(
+            context = context,
+            nativeLibraryDir = nativeDir,
+            kvmAccessible = kvmAccess
+        )
+
+        val qemuShareDir = QemuFirmwareManager.ensureFirmwareExtracted(context)
+        val extractedRoms = QemuFirmwareManager.listExtractedRomFiles(context)
+        val virglBin = File(nativeDir, "libvirgl_test_server.so")
+        val virglValid = QemuVirtualizationEngine.isValidElfBinary(virglBin)
+
+        val aarch64Valid = QemuVirtualizationEngine.isValidElfBinary(aarch64File)
+        val x8664Valid = QemuVirtualizationEngine.isValidElfBinary(x8664File)
+        val i386Valid = QemuVirtualizationEngine.isValidElfBinary(i386File)
+        val qemuImgValid = QemuVirtualizationEngine.isValidElfBinary(qemuImgFile)
+
+        val status = QemuPreFlightStatus(
+            nativeLibraryDir = nativeDir,
+            aarch64BinaryPath = aarch64File.absolutePath,
+            aarch64BinaryExists = aarch64Valid,
+            aarch64BinaryExecutable = aarch64Valid && aarch64File.canExecute(),
+            x8664BinaryPath = x8664File.absolutePath,
+            x8664BinaryExists = x8664Valid,
+            x8664BinaryExecutable = x8664Valid && x8664File.canExecute(),
+            i386BinaryPath = i386File.absolutePath,
+            i386BinaryExists = i386Valid,
+            i386BinaryExecutable = i386Valid && i386File.canExecute(),
+            qemuImgBinaryPath = qemuImgFile.absolutePath,
+            qemuImgBinaryExists = qemuImgValid,
+            kvmDeviceExists = kvmExists,
+            kvmAccessible = kvmAccess,
+            recommendedAccel = if (kvmAccess) "-accel kvm -cpu host (Native Speed)" else "-accel tcg,thread=multi (ARM64 pauth-impdef)",
+            avfSupported = avfCap.isSupported,
+            avfStatusSummary = avfCap.toHumanReadableReport(),
+            installedNativeSoFiles = installedSoFiles,
+            missingTermuxSharedLibs = qemuReport?.missingDependencies ?: emptyList(),
+            engineReports = reports,
+            bundledRomCount = extractedRoms.size,
+            qemuShareDir = qemuShareDir.absolutePath,
+            virglServerExists = virglValid
+        )
+        _preFlightStatus.value = status
+        return status
+    }
+
+    private fun logPreFlightSummary(status: QemuPreFlightStatus) {
+        appendLog(
+            "PREFLIGHT",
+            "nativeLibraryDir: ${status.installedNativeSoFiles.size} ARM64 ELF libs | ROM Pack: ${status.bundledRomCount} BIOS/UEFI/VGA/EFI files | VirGL 3D Server: ${if (status.virglServerExists) "READY" else "OFF"}"
+        )
+        appendLog(
+            "PREFLIGHT",
+            "QEMU aarch64: ${if (status.aarch64BinaryExists) "FOUND" else "MISSING"} | x86_64: ${if (status.x8664BinaryExists) "FOUND" else "MISSING"} | i386: ${if (status.i386BinaryExists) "FOUND" else "MISSING"} | qemu-img: ${if (status.qemuImgBinaryExists) "FOUND" else "BUILT-IN"}"
+        )
+        appendLog(
+            "PREFLIGHT",
+            "Hardware Accel: ${status.recommendedAccel} | AVF: ${status.avfStatusSummary}"
+        )
+        if (status.missingTermuxSharedLibs.isNotEmpty()) {
+            appendLog(
+                "PREFLIGHT",
+                "Missing Termux .so libs: ${status.missingTermuxSharedLibs.joinToString(", ")}"
+            )
+        }
+    }
+
+    fun launchVm(vm: VirtualMachineEntity) {
+        scope.launch(Dispatchers.IO) {
+            if (currentProcess != null) {
+                stopActiveProcessInternal()
+            }
+
+            _lastError.value = null
+            _activeVmId.value = vm.id
+            _activeVmName.value = vm.name
+            _activeEngineId.value = vm.engineType
+            _serialConsoleText.value = ""
+            _processState.value = QemuProcessState.STARTING
+
+            val preFlight = runPreFlightCheck()
+
+            val safProgress: (String) -> Unit = { msg -> appendLog("SYSTEM", msg) }
+            val primaryReadOnly = vm.primaryImageFormat.equals("ISO", ignoreCase = true)
+            val primaryTarget = if (vm.primaryImageUri.isNotBlank()) {
+                safHelper.resolveForQemuProcess(vm.primaryImageUri, readOnly = primaryReadOnly, onProgress = safProgress)
+            } else {
+                null
+            }
+
+            if (primaryTarget == null) {
+                val err = "Cannot open primary disk image '${vm.primaryImageName}'. Re-select it via SAF."
+                appendLog("STDERR", err)
+                _lastError.value = err
+                _processState.value = QemuProcessState.ERROR
+                return@launch
+            }
+            openStorageTargets.add(primaryTarget)
+
+            val driverTarget = vm.driverIsoUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
+                safHelper.resolveForQemuProcess(uriStr, readOnly = true, onProgress = safProgress)?.also {
+                    openStorageTargets.add(it)
+                }
+            }
+
+            val biosTarget = vm.uefiBiosUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
+                safHelper.resolveForQemuProcess(uriStr, readOnly = true, onProgress = safProgress)?.also {
+                    openStorageTargets.add(it)
+                }
+            }
+
+            val kernelTarget = vm.kernelUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
+                safHelper.resolveForQemuProcess(uriStr, readOnly = true, onProgress = safProgress)?.also {
+                    openStorageTargets.add(it)
+                }
+            }
+
+            val initrdTarget = vm.initrdUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
+                safHelper.resolveForQemuProcess(uriStr, readOnly = true, onProgress = safProgress)?.also {
+                    openStorageTargets.add(it)
+                }
+            }
+
+            val dtbTarget = vm.dtbUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
+                safHelper.resolveForQemuProcess(uriStr, readOnly = true, onProgress = safProgress)?.also {
+                    openStorageTargets.add(it)
+                }
+            }
+
+            val sharedFolderHostPath = safHelper.resolveDirectoryPathForQemu(vm.sharedFolderUri)
+
+            val qmpDir = File(context.filesDir, "qmp").apply { mkdirs() }
+            val qmpSocketFile = File(qmpDir, "qmp_vm_${vm.id}.sock")
+            if (qmpSocketFile.exists()) qmpSocketFile.delete()
+            var engine = VirtualizationEngineRegistry.getEngine(vm.engineType)
+            val isDiskOrIsoTarget = vm.primaryImageFormat.uppercase() in setOf("QCOW2", "ISO", "IMG", "RAW", "VMDK", "VHDX") ||
+                primaryTarget.pathForQemu.lowercase().let { p ->
+                    p.endsWith(".qcow2") || p.endsWith(".iso") || p.endsWith(".img") || p.endsWith(".raw") || p.endsWith(".vmdk") || p.endsWith(".vhdx")
+                }
+            if (engine.engineId == VirtualizationEngineType.BOX64_FEX && isDiskOrIsoTarget) {
+                appendLog(
+                    "SYSTEM",
+                    "QEMU User-Mode / Box64 only translates standalone Linux ELF binaries (not ${vm.primaryImageFormat} disk/ISO images). Switching automatically to Native QEMU 11.1.4 Full-System Engine..."
+                )
+                engine = VirtualizationEngineRegistry.getEngine(VirtualizationEngineType.QEMU)
+                _activeEngineId.value = engine.engineId
+            }
+
+            val qmpPath = if (engine.engineId == VirtualizationEngineType.QEMU) {
+                qmpSocketFile.absolutePath
+            } else {
+                null
+            }
+            _activeQmpSocketPath.value = qmpPath
+
+            val qgaSocketFile = File(qmpDir, "qga_vm_${vm.id}.sock")
+            if (qgaSocketFile.exists()) qgaSocketFile.delete()
+            val qgaPath = if (engine.engineId == VirtualizationEngineType.QEMU && vm.guestAgentEnabled) {
+                qgaSocketFile.absolutePath
+            } else {
+                null
+            }
+
+            val audioDir = File(context.filesDir, "audio").apply { mkdirs() }
+            val audioWavFile = File(audioDir, "vm_${vm.id}_live.wav")
+            if (audioWavFile.exists()) audioWavFile.delete()
+            val wantsLiveAudio = engine.engineId == VirtualizationEngineType.QEMU &&
+                vm.audioDevice != "none" &&
+                (vm.audioBackend.equals("android_live", ignoreCase = true) || vm.audioBackend.equals("wav", ignoreCase = true))
+            val audioStreamWavPath = if (wantsLiveAudio) audioWavFile.absolutePath else null
+
+            var plan = engine.prepareLaunchPlan(
+                context = context,
+                vm = vm,
+                nativeLibraryDir = preFlight.nativeLibraryDir,
+                kvmAccessible = preFlight.kvmAccessible,
+                primaryImagePath = primaryTarget.pathForQemu,
+                driverIsoPath = driverTarget?.pathForQemu,
+                uefiBiosPath = biosTarget?.pathForQemu,
+                qmpSocketPath = qmpPath,
+                sharedFolderHostPath = sharedFolderHostPath,
+                kernelPath = kernelTarget?.pathForQemu,
+                initrdPath = initrdTarget?.pathForQemu,
+                dtbPath = dtbTarget?.pathForQemu,
+                guestAgentSocketPath = qgaPath,
+                audioStreamWavPath = audioStreamWavPath
+            )
+
+            // If a secondary engine (e.g. SELinux-restricted /apex/com.android.virt/bin/crosvm or unbundled TinyEMU/Bochs)
+            // cannot be executed from app sandbox, fall back seamlessly to the bundled Native QEMU 11.1.4 engine.
+            if (engine.engineId != VirtualizationEngineType.QEMU && !QemuVirtualizationEngine.isValidElfBinary(File(plan.binaryPath))) {
+                appendLog(
+                    "SYSTEM",
+                    "${engine.displayName} binary is unavailable/SELinux-restricted on this device (${plan.binaryPath}). Launching with bundled Native QEMU 11.1.4 instead..."
+                )
+                engine = VirtualizationEngineRegistry.getEngine(VirtualizationEngineType.QEMU)
+                _activeEngineId.value = engine.engineId
+                _activeQmpSocketPath.value = qmpSocketFile.absolutePath
+                plan = engine.prepareLaunchPlan(
+                    context = context,
+                    vm = vm.copy(engineType = VirtualizationEngineType.QEMU),
+                    nativeLibraryDir = preFlight.nativeLibraryDir,
+                    kvmAccessible = preFlight.kvmAccessible,
+                    primaryImagePath = primaryTarget.pathForQemu,
+                    driverIsoPath = driverTarget?.pathForQemu,
+                    uefiBiosPath = biosTarget?.pathForQemu,
+                    qmpSocketPath = qmpSocketFile.absolutePath,
+                    sharedFolderHostPath = sharedFolderHostPath,
+                    kernelPath = kernelTarget?.pathForQemu,
+                    initrdPath = initrdTarget?.pathForQemu,
+                    dtbPath = dtbTarget?.pathForQemu,
+                    guestAgentSocketPath = if (vm.guestAgentEnabled) qgaSocketFile.absolutePath else null,
+                    audioStreamWavPath = if (vm.audioDevice != "none" && (vm.audioBackend.equals("android_live", ignoreCase = true) || vm.audioBackend.equals("wav", ignoreCase = true))) audioWavFile.absolutePath else null
+                )
+            }
+
+            val cmdString = plan.commandArgs.joinToString(" ")
+            _activeCommandLine.value = cmdString
+            appendLog("CMD", "[${engine.engineId}] $cmdString")
+            plan.generatedConfigFile?.let { cfg ->
+                appendLog("SYSTEM", "Generated ${engine.engineId} config: ${cfg.absolutePath}")
+            }
+
+            val binaryFile = File(plan.binaryPath)
+            if (!QemuVirtualizationEngine.isValidElfBinary(binaryFile)) {
+                releaseOpenStorageTargets()
+                val sizeInfo = if (binaryFile.exists()) " (found ${binaryFile.length()}-byte non-ELF placeholder)" else ""
+                val missingLibsHint = if (preFlight.missingTermuxSharedLibs.isNotEmpty()) {
+                    " Missing in nativeLibraryDir: ${preFlight.missingTermuxSharedLibs.take(6).joinToString(", ")}."
+                } else {
+                    ""
+                }
+                val err = "${engine.displayName} ELF binary missing at ${binaryFile.absolutePath}$sizeInfo.$missingLibsHint"
+                appendLog("STDERR", err)
+                _lastError.value = err
+                _processState.value = QemuProcessState.ERROR
+                return@launch
+            }
+
+            if (!binaryFile.canExecute()) {
+                binaryFile.setExecutable(true)
+            }
+
+            try {
+                val pb = ProcessBuilder(plan.commandArgs)
+                pb.directory(context.filesDir)
+
+                // Apply environment vars (including LD_LIBRARY_PATH, Vulkan ICD, Zink/Turnip, EGL)
+                val env = pb.environment()
+                env.putAll(plan.environmentVars)
+                if (!env.containsKey("LD_LIBRARY_PATH")) {
+                    env["LD_LIBRARY_PATH"] = preFlight.nativeLibraryDir
+                }
+                env["TMPDIR"] = context.cacheDir.absolutePath
+                env["HOME"] = context.filesDir.absolutePath
+
+                appendLog(
+                    "SYSTEM",
+                    "Env: LD_LIBRARY_PATH=${env["LD_LIBRARY_PATH"]} GPU=${vm.gpuAccelMode} BOOT=${vm.bootloaderMode}"
+                )
+
+                // Launch VirGL-EGL 3D Acceleration Server sidecar only when QEMU actually configures a 3D GL/Rutabaga GPU device
+                val usesVirglDevice = plan.commandArgs.any {
+                    it.contains("virtio-gpu-gl") || it.contains("virtio-gpu-rutabaga")
+                }
+                if (usesVirglDevice && preFlight.virglServerExists) {
+                    startVirgl3dSidecar(preFlight.nativeLibraryDir, vm.id)
+                }
+
+                val process = pb.start()
+                currentProcess = process
+                processLaunchedAtMs = System.currentTimeMillis()
+
+                if (wantsLiveAudio) {
+                    audioBridge.startStreaming(audioWavFile) { msg ->
+                        appendLog("SYSTEM", msg)
+                    }
+                }
+
+                acquireCpuWakeLock()
+
+                val pid = extractChildPid(process)
+                _activePid.value = pid
+                _processState.value = QemuProcessState.RUNNING
+                QemuForegroundService.startOrUpdate(context, "${vm.name} (${engine.engineId})", pid, isPaused = false)
+                appendLog(
+                    "SYSTEM",
+                    "${engine.displayName} started (PID=${pid ?: "unknown"}, Display=${vm.displayBackend}:${vm.displayPort}, VGA=${vm.vgaCard}, 3D=${vm.enable3dAcceleration}, CPU=${vm.cpuModel})"
+                )
+
+                if (pid != null) {
+                    launch(Dispatchers.IO) {
+                        val (fastCores, maskHex) = ProcTelemetryReader.readPerformanceCpuMask()
+                        // Re-apply big-core CPU affinity & high thread priority as QEMU spawns MTTCG vCPU & IOThread workers
+                        val delaysMs = listOf(150L, 1200L, 3500L)
+                        for ((stageIdx, waitMs) in delaysMs.withIndex()) {
+                            kotlinx.coroutines.delay(waitMs)
+                            if (currentProcess !== process) break
+                            val boostedThreads = boostProcessThreadsPriority(pid)
+                            if (vm.pinPerformanceCores) {
+                                val pinnedOk = pinProcessTreeToMask(pid, maskHex)
+                                if (stageIdx == 0 && pinnedOk) {
+                                    appendLog(
+                                        "SYSTEM",
+                                        "Native Speed Scheduler: Pinned PID $pid ($boostedThreads threads) to Big/Prime cores $fastCores (mask=$maskHex)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val stderrBuffer = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+                // Stream stdout / -serial stdio (ttyAMA0) non-blocking by chunks so partial prompts
+                // like "debian login: " or "root@debian:~# " appear immediately without waiting for '\n'
+                launch(Dispatchers.IO) {
+                    try {
+                        java.io.InputStreamReader(process.inputStream, Charsets.UTF_8).use { reader ->
+                            val buf = CharArray(1024)
+                            val lineBuf = StringBuilder()
+                            val serialAccum = StringBuilder()
+                            var readCount: Int
+                            while (reader.read(buf).also { readCount = it } != -1) {
+                                if (readCount <= 0) continue
+                                val chunk = stripAnsiControlSequences(String(buf, 0, readCount))
+                                if (chunk.isNotEmpty()) {
+                                    for (ch in chunk) {
+                                        when (ch) {
+                                            '\r' -> Unit
+                                            '\n' -> {
+                                                serialAccum.append('\n')
+                                                if (lineBuf.isNotEmpty()) {
+                                                    appendLog("STDOUT", lineBuf.toString())
+                                                    lineBuf.clear()
+                                                }
+                                            }
+                                            '\b' -> {
+                                                if (serialAccum.isNotEmpty() && serialAccum.last() != '\n') {
+                                                    serialAccum.deleteCharAt(serialAccum.length - 1)
+                                                }
+                                                if (lineBuf.isNotEmpty()) {
+                                                    lineBuf.deleteCharAt(lineBuf.length - 1)
+                                                }
+                                            }
+                                            else -> {
+                                                serialAccum.append(ch)
+                                                lineBuf.append(ch)
+                                            }
+                                        }
+                                    }
+                                    if (serialAccum.length > 16_000) {
+                                        serialAccum.delete(0, serialAccum.length - 12_000)
+                                    }
+                                    _serialConsoleText.value = serialAccum.toString()
+
+                                    // Flush partial interactive prompts into Logcat immediately too
+                                    val partial = lineBuf.toString()
+                                    if (partial.endsWith("login: ", ignoreCase = true) ||
+                                        partial.endsWith("Password: ", ignoreCase = true) ||
+                                        partial.endsWith("# ") ||
+                                        partial.endsWith("$ ")
+                                    ) {
+                                        appendLog("STDOUT", partial)
+                                        lineBuf.clear()
+                                    }
+                                }
+                            }
+                            if (lineBuf.isNotEmpty()) {
+                                appendLog("STDOUT", lineBuf.toString())
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+
+                // Stream stderr
+                val stderrJob = launch(Dispatchers.IO) {
+                    try {
+                        BufferedReader(InputStreamReader(process.errorStream)).use { reader ->
+                            var line: String?
+                            while (reader.readLine().also { line = it } != null) {
+                                line?.let { text ->
+                                    stderrBuffer.add(text)
+                                    appendLog("STDERR", text)
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+
+                monitorJob = launch(Dispatchers.IO) {
+                    val exitCode = try {
+                        process.waitFor()
+                    } catch (_: InterruptedException) {
+                        -1
+                    }
+                    // Give stderr reader a brief moment to finish draining buffers
+                    kotlinx.coroutines.withTimeoutOrNull(450L) {
+                        stderrJob.join()
+                    }
+                    appendLog("SYSTEM", "${engine.engineId} process exited with code $exitCode")
+                    if (exitCode != 0 &&
+                        (_processState.value == QemuProcessState.RUNNING || _processState.value == QemuProcessState.PAUSED)
+                    ) {
+                        val stderrTail = stderrBuffer
+                            .filter { it.isNotBlank() }
+                            .takeLast(3)
+                            .joinToString(" | ")
+                        val missingHint = if (preFlight.missingTermuxSharedLibs.isNotEmpty() && stderrTail.contains("library", ignoreCase = true)) {
+                            " (Missing Termux libs: ${preFlight.missingTermuxSharedLibs.take(4).joinToString(", ")})"
+                        } else {
+                            ""
+                        }
+                        _lastError.value = if (stderrTail.isNotBlank()) {
+                            "${engine.engineId} exited ($exitCode): $stderrTail$missingHint"
+                        } else if (preFlight.missingTermuxSharedLibs.isNotEmpty()) {
+                            "${engine.engineId} exited ($exitCode). Missing Termux shared .so libs in nativeLibraryDir: ${preFlight.missingTermuxSharedLibs.take(5).joinToString(", ")}"
+                        } else {
+                            "${engine.engineId} terminated with exit code $exitCode (check stderr console)"
+                        }
+                        _processState.value = QemuProcessState.ERROR
+                    }
+                    cleanupAfterExit()
+                }
+            } catch (e: Exception) {
+                releaseOpenStorageTargets()
+                val err = "ProcessBuilder failed to start ${engine.engineId}: ${e.message ?: e.javaClass.simpleName}"
+                appendLog("STDERR", err)
+                _lastError.value = err
+                _processState.value = QemuProcessState.ERROR
+                _activePid.value = null
+                QemuForegroundService.stopService(context)
+            }
+        }
+    }
+
+    fun pauseActiveVmViaQmp(onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value ?: return
+        scope.launch(Dispatchers.IO) {
+            val res = qmpClient.pauseVm(sockPath)
+            appendLog("QMP", res.message)
+            if (res.success) {
+                _processState.value = QemuProcessState.PAUSED
+                QemuForegroundService.startOrUpdate(
+                    context,
+                    _activeVmName.value ?: "VM",
+                    _activePid.value,
+                    isPaused = true
+                )
+            }
+            onResult?.invoke(res)
+        }
+    }
+
+    fun resumeActiveVmViaQmp(onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value ?: return
+        scope.launch(Dispatchers.IO) {
+            val res = qmpClient.resumeVm(sockPath)
+            appendLog("QMP", res.message)
+            if (res.success) {
+                _processState.value = QemuProcessState.RUNNING
+                QemuForegroundService.startOrUpdate(
+                    context,
+                    _activeVmName.value ?: "VM",
+                    _activePid.value,
+                    isPaused = false
+                )
+            }
+            onResult?.invoke(res)
+        }
+    }
+
+    fun resetActiveVmViaQmp(onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value ?: return
+        scope.launch(Dispatchers.IO) {
+            val res = qmpClient.resetVm(sockPath)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
+    fun acpiPowerdownViaQmp(onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value ?: return
+        scope.launch(Dispatchers.IO) {
+            val res = qmpClient.powerdownVm(sockPath)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
+    fun saveSnapshotViaQmp(tag: String, onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (sockPath.isNullOrBlank()) {
+                val res = QmpResponse(false, "", "Start a QEMU VM before running QMP savevm '$tag'")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            val res = qmpClient.saveSnapshot(sockPath, tag)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
+    fun loadSnapshotViaQmp(tag: String, onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (sockPath.isNullOrBlank()) {
+                val res = QmpResponse(false, "", "Start a QEMU VM before running QMP loadvm '$tag'")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            val res = qmpClient.loadSnapshot(sockPath, tag)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
+    fun deleteSnapshotViaQmp(tag: String, onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (!sockPath.isNullOrBlank()) {
+                val res = qmpClient.deleteSnapshot(sockPath, tag)
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+            }
+        }
+    }
+
+    fun hotSwapIsoViaQmp(newIsoUriOrPath: String, onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (sockPath.isNullOrBlank()) {
+                val res = QmpResponse(false, "", "VM is not running with QMP; ISO hot-swap requires an active QEMU VM")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            val resolved = safHelper.resolveForQemuProcess(newIsoUriOrPath, readOnly = true) { msg ->
+                appendLog("SYSTEM", msg)
+            }
+            if (resolved == null) {
+                val res = QmpResponse(false, "", "Unable to open ISO descriptor for $newIsoUriOrPath")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            openStorageTargets.add(resolved)
+            val res = qmpClient.hotSwapCdromIso(sockPath, resolved.pathForQemu)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
+    fun captureVmScreenshotViaQmp(onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (sockPath.isNullOrBlank()) {
+                val res = QmpResponse(false, "", "Start a QEMU VM before capturing a QMP screenshot")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            val shotsDir = File(context.filesDir, "screenshots").apply { mkdirs() }
+            val outFile = File(shotsDir, "vm_shot_${System.currentTimeMillis()}.ppm")
+            val res = qmpClient.captureScreenshot(sockPath, outFile.absolutePath)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
+    fun runCustomHmpViaQmp(hmpCommand: String, onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (sockPath.isNullOrBlank()) {
+                val res = QmpResponse(false, "", "VM is not running with an active QMP socket")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            val res = qmpClient.runHumanMonitorCommand(sockPath, hmpCommand)
+            val cleaned = res.rawJson.ifBlank { res.message }
+            appendLog("QMP", "> $hmpCommand => $cleaned")
+            onResult?.invoke(res)
+        }
+    }
+
+    fun setBalloonMemoryViaQmp(targetMb: Int, onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (sockPath.isNullOrBlank()) {
+                val res = QmpResponse(false, "", "Start a QEMU VM with VirtIO Balloon enabled to resize RAM live")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            val res = qmpClient.setBalloonMemoryMb(sockPath, targetMb)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
+    fun systemWakeupViaQmp(onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value ?: return
+        scope.launch(Dispatchers.IO) {
+            val res = qmpClient.systemWakeup(sockPath)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
+    fun sendKeyViaQmp(
+        qcodes: List<String>,
+        holdTimeMs: Int = 150,
+        onResult: ((QmpResponse) -> Unit)? = null
+    ) {
+        val sockPath = _activeQmpSocketPath.value
+        if (sockPath.isNullOrBlank()) {
+            onResult?.invoke(QmpResponse(false, "", "QMP socket not active"))
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val res = qmpClient.sendKeys(sockPath, qcodes, holdTimeMs)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
+    /**
+     * Writes raw bytes directly into QEMU `-serial stdio` (EDK2 PL011 UART ConIn), allowing
+     * immediate keypress acknowledgement in UEFI/cdboot prompts even if USB HID is busy.
+     */
+    fun sendSerialText(text: String) {
+        val proc = currentProcess ?: return
+        scope.launch(Dispatchers.IO) {
+            try {
+                val out = proc.outputStream
+                out.write(text.toByteArray(Charsets.US_ASCII))
+                out.flush()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun isWithinEarlyBootWindow(windowMs: Long = 35_000L): Boolean {
+        val launched = processLaunchedAtMs
+        return launched > 0L && (System.currentTimeMillis() - launched) <= windowMs
+    }
+
+    fun toggleAudioMute(): Boolean {
+        val muted = audioBridge.toggleMute()
+        appendLog("SYSTEM", if (muted) "[AUDIO] Guest audio output muted" else "[AUDIO] Guest audio output unmuted (44.1kHz Stereo)")
+        return muted
+    }
+
+    private fun startVirgl3dSidecar(nativeLibraryDir: String, vmId: Int) {
+        stopVirgl3dSidecar()
+        val virglBin = File(nativeLibraryDir, "libvirgl_test_server.so")
+        if (!virglBin.exists()) return
+        if (!virglBin.canExecute()) virglBin.setExecutable(true)
+        try {
+            val virglDir = File(context.filesDir, "virgl").apply { mkdirs() }
+            val sockFile = File(virglDir, "virgl_vm_$vmId.sock")
+            if (sockFile.exists()) sockFile.delete()
+            val pb = ProcessBuilder(
+                virglBin.absolutePath,
+                "--use-egl-surfaceless",
+                "--use-gles",
+                "--socket-path",
+                sockFile.absolutePath
+            )
+            pb.directory(virglDir)
+            val env = pb.environment()
+            env["LD_LIBRARY_PATH"] = nativeLibraryDir
+            env["TMPDIR"] = context.cacheDir.absolutePath
+            env["VTEST_USE_EGL_SURFACE"] = "1"
+            pb.redirectErrorStream(true)
+            virglServerProcess = pb.start()
+            appendLog("SYSTEM", "[VIRGL-3D] Hardware OpenGL ES / GL4ES 3D server active on ${sockFile.name}")
+        } catch (e: Exception) {
+            appendLog("SYSTEM", "[VIRGL-3D] Sidecar deferred (${e.message ?: "EGL headless"})")
+        }
+    }
+
+    private fun stopVirgl3dSidecar() {
+        try {
+            virglServerProcess?.destroy()
+        } catch (_: Exception) {
+        }
+        virglServerProcess = null
+    }
+
+    fun stopActiveVm() {
+        scope.launch(Dispatchers.IO) {
+            stopActiveProcessInternal()
+        }
+    }
+
+    fun clearLogs() {
+        _consoleLogs.value = emptyList()
+        _serialConsoleText.value = ""
+        logPreFlightSummary(_preFlightStatus.value)
+    }
+
+    fun buildExportableCrashReport(): String {
+        val pre = _preFlightStatus.value
+        val sb = StringBuilder()
+        sb.appendLine("=== SnapVM Studio Multi-Engine Diagnostic & Crash Report ===")
+        sb.appendLine("Timestamp: ${Date()}")
+        sb.appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})")
+        sb.appendLine("ABIs: ${Build.SUPPORTED_ABIS?.joinToString(", ")}")
+        sb.appendLine("nativeLibraryDir: ${pre.nativeLibraryDir}")
+        sb.appendLine("LD_LIBRARY_PATH: ${pre.nativeLibraryDir}")
+        sb.appendLine("TMPDIR: ${context.cacheDir.absolutePath}")
+        sb.appendLine("HOME: ${context.filesDir.absolutePath}")
+        sb.appendLine("/dev/kvm accessible: ${pre.kvmAccessible}")
+        sb.appendLine("AVF / crosvm status: ${pre.avfStatusSummary}")
+        sb.appendLine("Installed .so files (${pre.installedNativeSoFiles.size}): ${pre.installedNativeSoFiles.joinToString(", ")}")
+        sb.appendLine("Missing Termux .so libs (${pre.missingTermuxSharedLibs.size}): ${pre.missingTermuxSharedLibs.joinToString(", ")}")
+        sb.appendLine("Active Engine: ${_activeEngineId.value} | State: ${_processState.value} (PID: ${_activePid.value ?: "none"})")
+        sb.appendLine("Active Command Line: ${_activeCommandLine.value}")
+        sb.appendLine("Last Error: ${_lastError.value ?: "none"}")
+        sb.appendLine("--- Console Output (stdout / stderr / QMP) ---")
+        for (line in _consoleLogs.value) {
+            sb.appendLine("[${line.timestamp}] [${line.stream}] ${line.text}")
+        }
+        return sb.toString()
+    }
+
+    private fun stopActiveProcessInternal() {
+        val proc = currentProcess
+        if (proc != null) {
+            appendLog("SYSTEM", "Sending SIGTERM to ${_activeEngineId.value} process (PID=${_activePid.value ?: "?"})...")
+            try {
+                proc.destroy()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val exited = proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+                    if (!exited) {
+                        appendLog("SYSTEM", "Force killing ${_activeEngineId.value} process...")
+                        proc.destroyForcibly()
+                    }
+                }
+            } catch (_: Exception) {
+                try {
+                    proc.destroyForcibly()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        cleanupAfterExit()
+    }
+
+    private fun cleanupAfterExit() {
+        releaseCpuWakeLock()
+        audioBridge.stopStreaming()
+        stopVirgl3dSidecar()
+        currentProcess = null
+        _activePid.value = null
+        _activeVmId.value = null
+        _activeVmName.value = null
+        _activeQmpSocketPath.value?.let { path ->
+            try {
+                File(path).delete()
+            } catch (_: Exception) {
+            }
+        }
+        _activeQmpSocketPath.value = null
+        if (_processState.value != QemuProcessState.ERROR) {
+            _processState.value = QemuProcessState.STOPPED
+        }
+        releaseOpenStorageTargets()
+        QemuForegroundService.stopService(context)
+    }
+
+    private fun acquireCpuWakeLock() {
+        try {
+            if (cpuWakeLock?.isHeld == true) return
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SnapVMStudio:QemuCpuLock")
+            lock.setReferenceCounted(false)
+            lock.acquire(4L * 60L * 60L * 1000L)
+            cpuWakeLock = lock
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseCpuWakeLock() {
+        try {
+            cpuWakeLock?.let { lock ->
+                if (lock.isHeld) lock.release()
+            }
+        } catch (_: Exception) {
+        }
+        cpuWakeLock = null
+    }
+
+    private fun boostProcessThreadsPriority(pid: Int): Int {
+        var count = 0
+        try {
+            val taskDir = File("/proc/$pid/task")
+            val tids = taskDir.listFiles()?.mapNotNull { it.name.toIntOrNull() } ?: listOf(pid)
+            for (tid in tids) {
+                count++
+                try {
+                    AndroidProcess.setThreadPriority(tid, -10)
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return count
+    }
+
+    private fun pinProcessTreeToMask(pid: Int, maskHex: String): Boolean {
+        try {
+            val proc = ProcessBuilder("taskset", "-ap", maskHex, pid.toString())
+                .redirectErrorStream(true)
+                .start()
+            val finished = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+            } else {
+                proc.waitFor() == 0
+            }
+            if (finished && proc.exitValue() == 0) return true
+        } catch (_: Exception) {
+        }
+        var anyPinned = false
+        try {
+            val taskDir = File("/proc/$pid/task")
+            val tids = taskDir.listFiles()?.mapNotNull { it.name.toIntOrNull() } ?: listOf(pid)
+            for (tid in tids) {
+                try {
+                    val p = ProcessBuilder("taskset", "-p", maskHex, tid.toString())
+                        .redirectErrorStream(true)
+                        .start()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        if (p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS) && p.exitValue() == 0) {
+                            anyPinned = true
+                        }
+                    } else if (p.waitFor() == 0) {
+                        anyPinned = true
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return anyPinned
+    }
+
+    private fun releaseOpenStorageTargets() {
+        synchronized(openStorageTargets) {
+            for (target in openStorageTargets) {
+                try {
+                    target.dupedFd?.let { Os.close(it) }
+                } catch (_: Exception) {
+                }
+                try {
+                    target.inheritablePfd?.close()
+                } catch (_: Exception) {
+                }
+            }
+            openStorageTargets.clear()
+        }
+    }
+
+    private fun extractChildPid(process: Process): Int? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val pidMethod = Process::class.java.getMethod("pid")
+                val pidLong = pidMethod.invoke(process) as? Long
+                if (pidLong != null && pidLong > 0L) return pidLong.toInt()
+            } catch (_: Exception) {
+            }
+        }
+        return try {
+            val field = process.javaClass.getDeclaredField("pid")
+            field.isAccessible = true
+            (field.get(process) as? Number)?.toInt()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun appendLog(stream: String, text: String) {
+        val entry = ConsoleLogLine(
+            timestamp = timeFormat.format(Date()),
+            stream = stream,
+            text = text
+        )
+        _consoleLogs.value = (_consoleLogs.value + entry).takeLast(400)
+    }
+
+    fun shutdown() {
+        monitorJob?.cancel()
+        stopActiveProcessInternal()
+    }
+
+    companion object {
+        private val ANSI_CSI_OSC_REGEX = Regex("\\u001B\\[[0-9;?]*[A-Za-z]|\\u001B\\][^\\u0007]*\\u0007|\\u001B[()AB012]")
+
+        fun stripAnsiControlSequences(raw: String): String =
+            raw.replace(ANSI_CSI_OSC_REGEX, "")
+    }
+}
+
+/**
+ * Application-scoped runtime host holding the live QEMU process manager and VNC client
+ * so active VMs continue running uninterrupted in the background even if MainActivity is paused,
+ * moved to back, or recreated.
+ */
+object SnapVmRuntimeHost {
+    private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    @Volatile
+    private var safHelper: SafStorageHelper? = null
+
+    @Volatile
+    private var processManager: QemuProcessManager? = null
+
+    @Volatile
+    private var vncClient: VncClient? = null
+
+    @Synchronized
+    fun getSafHelper(context: Context): SafStorageHelper {
+        return safHelper ?: SafStorageHelper(context.applicationContext).also { safHelper = it }
+    }
+
+    @Synchronized
+    fun getProcessManager(context: Context): QemuProcessManager {
+        return processManager ?: QemuProcessManager(
+            context = context.applicationContext,
+            safHelper = getSafHelper(context),
+            scope = runtimeScope
+        ).also { processManager = it }
+    }
+
+    @Synchronized
+    fun getVncClient(): VncClient {
+        return vncClient ?: VncClient(runtimeScope).also { vncClient = it }
+    }
+}

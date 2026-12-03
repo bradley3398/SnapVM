@@ -1,0 +1,1924 @@
+package com.example.ui.screens
+
+import android.view.KeyEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardHide
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.example.data.VirtualMachineEntity
+import com.example.engine.ConsoleLogLine
+import com.example.engine.KeySymMap
+import com.example.engine.PointerAcceleration
+import com.example.engine.QemuCommandBuilder
+import com.example.engine.QemuProcessState
+import com.example.engine.VncConnectionState
+import com.example.viewmodel.CursorInputMode
+import com.example.viewmodel.ResolutionScalingMode
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.min
+
+@Composable
+fun DisplayAndConsoleScreen(
+    activeVm: VirtualMachineEntity?,
+    processState: QemuProcessState,
+    activePid: Int?,
+    activeCommandLine: String,
+    consoleLogs: List<ConsoleLogLine>,
+    serialConsoleText: String = "",
+    onSendSerialText: (String) -> Unit = {},
+    vncConnectionState: VncConnectionState,
+    vncFramebuffer: ImageBitmap?,
+    vncCurrentFps: Int = 0,
+    vncTargetFps: Int = 120,
+    vncTurboVideoMode: Boolean = true,
+    vncActiveButtonMask: Int = 0,
+    audioStreaming: Boolean = false,
+    audioMuted: Boolean = false,
+    isImmersiveFullscreen: Boolean,
+    scalingMode: ResolutionScalingMode,
+    cursorMode: CursorInputMode,
+    onToggleFullscreen: (Boolean) -> Unit,
+    onCycleScalingMode: () -> Unit,
+    onToggleCursorMode: () -> Unit,
+    onCycleTargetFps: () -> Unit = {},
+    onToggleTurboVideoMode: () -> Unit = {},
+    onToggleAudioMute: () -> Unit = {},
+    onPasteClipboardToVm: () -> Unit = {},
+    onQmpBalloonReclaim: () -> Unit = {},
+    onQmpWakeup: () -> Unit = {},
+    onConnectVnc: (Int) -> Unit,
+    onDisconnectVnc: () -> Unit,
+    onSendVncPointer: (buttonMask: Int, x: Int, y: Int) -> Unit,
+    onSetVncPointerButton: (buttonBit: Int, pressed: Boolean) -> Unit = { _, _ -> },
+    onSendVncKeyWithModifiers: (keysym: Int, ctrl: Boolean, alt: Boolean, shift: Boolean, superWin: Boolean) -> Unit,
+    onSendVncKeyRaw: (keysym: Int, down: Boolean) -> Unit,
+    onSendVncText: (String) -> Unit,
+    onSendCtrlAltDel: () -> Unit,
+    onSendBootAnyKey: () -> Unit = {},
+    onMoveToBackground: () -> Unit = {},
+    onQmpPause: () -> Unit,
+    onQmpResume: () -> Unit,
+    onQmpReset: () -> Unit,
+    onQmpAcpiPowerdown: () -> Unit,
+    onQmpScreenshot: () -> Unit,
+    onRunCustomHmpCommand: (String) -> Unit,
+    onHotSwapIsoClick: () -> Unit,
+    onMountDriversIsoClick: () -> Unit = onHotSwapIsoClick,
+    onMountVirtioDriversClick: () -> Unit = {},
+    onMountDiskClick: () -> Unit = {},
+    onRelaunchVmClick: () -> Unit = {},
+    onClearLogs: () -> Unit,
+    onCopyLogs: () -> Unit,
+    onShareLogs: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val displayBackend = activeVm?.displayBackend ?: QemuCommandBuilder.DISPLAY_VNC
+    val displayPort = activeVm?.displayPort ?: 5900
+
+    var showDisplayView by remember { mutableStateOf(true) }
+    var consoleSubTab by remember { mutableIntStateOf(0) } // 0 = Interactive Serial (ttyAMA0), 1 = Logcat / QMP HMP
+    var serialCommandText by remember { mutableStateOf("") }
+    var showProKeyboardToolbar by remember { mutableStateOf(!isImmersiveFullscreen) }
+    var softKeyboardActive by remember { mutableStateOf(false) }
+    var liveImeFieldValue by remember { mutableStateOf(TextFieldValue(" ", TextRange(1))) }
+    var showFunctionKeysRow by remember { mutableStateOf(false) }
+    var hudExpanded by remember { mutableStateOf(true) }
+    var hudInteractionTick by remember { mutableIntStateOf(0) }
+    val serialHasPrompt = remember(serialConsoleText) {
+        serialConsoleText.contains("login:", ignoreCase = true) ||
+            serialConsoleText.contains("~#") ||
+            serialConsoleText.contains("~$") ||
+            serialConsoleText.contains(":/#")
+    }
+
+    LaunchedEffect(isImmersiveFullscreen) {
+        if (isImmersiveFullscreen) {
+            showProKeyboardToolbar = false
+            hudExpanded = true
+            hudInteractionTick++
+        }
+    }
+
+    // Auto-hide the fullscreen top bar into a compact floating button after 3.5s of inactivity
+    LaunchedEffect(isImmersiveFullscreen, hudExpanded, hudInteractionTick) {
+        if (isImmersiveFullscreen && hudExpanded) {
+            delay(3500L)
+            hudExpanded = false
+        }
+    }
+
+    // Sticky Modifier States
+    var stickyCtrl by remember { mutableStateOf(false) }
+    var stickyAlt by remember { mutableStateOf(false) }
+    var stickyShift by remember { mutableStateOf(false) }
+    var stickySuper by remember { mutableStateOf(false) }
+
+    // Trackpad virtual cursor coordinates + ballistic sub-pixel pointer acceleration
+    var trackpadX by remember { mutableFloatStateOf(400f) }
+    var trackpadY by remember { mutableFloatStateOf(300f) }
+    var lastSyncedFbDims by remember { mutableStateOf(0 to 0) }
+    var trackpadDraggingButton by remember { mutableStateOf(false) }
+    var lastSingleTapMs by remember { mutableLongStateOf(0L) }
+    var pointerSpeedScale by remember { mutableFloatStateOf(1.4f) }
+    val pointerAcceleration = remember { PointerAcceleration(1.4f) }
+    val pointerCoroutineScope = rememberCoroutineScope()
+    val densityPx = LocalDensity.current.density
+
+    LaunchedEffect(pointerSpeedScale) {
+        pointerAcceleration.speedScale = pointerSpeedScale
+    }
+
+    LaunchedEffect(vncFramebuffer?.width, vncFramebuffer?.height) {
+        val fb = vncFramebuffer ?: return@LaunchedEffect
+        val dims = fb.width to fb.height
+        if (dims != lastSyncedFbDims) {
+            val cx = (fb.width / 2f).coerceIn(0f, (fb.width - 1).coerceAtLeast(0).toFloat())
+            val cy = (fb.height / 2f).coerceIn(0f, (fb.height - 1).coerceAtLeast(0).toFloat())
+            trackpadX = cx
+            trackpadY = cy
+            lastSyncedFbDims = dims
+            if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
+                onSendVncPointer(0, cx.toInt(), cy.toInt())
+            }
+        }
+    }
+
+    var textToSend by remember { mutableStateOf("") }
+    var hmpCommandText by remember { mutableStateOf("") }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    val latestFramebuffer by rememberUpdatedState(vncFramebuffer)
+    val latestCanvasSize by rememberUpdatedState(canvasSize)
+    val latestCursorMode by rememberUpdatedState(cursorMode)
+    val latestScalingMode by rememberUpdatedState(scalingMode)
+    val latestSoftKeyboardActive by rememberUpdatedState(softKeyboardActive)
+    val latestDensity by rememberUpdatedState(densityPx)
+    val latestSendPointer by rememberUpdatedState(onSendVncPointer)
+    val logListState = rememberLazyListState()
+    val surfaceFocusRequester = remember { FocusRequester() }
+    val imeFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(softKeyboardActive) {
+        if (softKeyboardActive) {
+            delay(60L)
+            try {
+                imeFocusRequester.requestFocus()
+            } catch (_: Exception) {
+            }
+            keyboardController?.show()
+        }
+    }
+
+    val toggleVmSoftKeyboard: () -> Unit = {
+        if (softKeyboardActive) {
+            softKeyboardActive = false
+            keyboardController?.hide()
+        } else {
+            softKeyboardActive = true
+            showProKeyboardToolbar = true
+        }
+    }
+
+    LaunchedEffect(consoleLogs.size) {
+        if (consoleLogs.isNotEmpty() && !showDisplayView) {
+            logListState.animateScrollToItem(consoleLogs.lastIndex)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(if (isImmersiveFullscreen) Color.Black else Color.Transparent)
+            .padding(
+                horizontal = if (isImmersiveFullscreen) 0.dp else 16.dp,
+                vertical = if (isImmersiveFullscreen) 0.dp else 10.dp
+            ),
+        verticalArrangement = Arrangement.spacedBy(if (isImmersiveFullscreen) 0.dp else 8.dp)
+    ) {
+        // Top Display & QMP Control Bar (Hidden in fullscreen)
+        AnimatedVisibility(visible = !isImmersiveFullscreen) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = showDisplayView,
+                            onClick = { showDisplayView = true },
+                            leadingIcon = {
+                                Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("$displayBackend :$displayPort", maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.testTag("tab_vnc_display")
+                        )
+
+                        FilterChip(
+                            selected = !showDisplayView && consoleSubTab == 0,
+                            onClick = {
+                                consoleSubTab = 0
+                                showDisplayView = false
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(if (serialHasPrompt) "Serial Ready" else "Serial ttyAMA0", maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.testTag("tab_serial_console")
+                        )
+
+                        FilterChip(
+                            selected = !showDisplayView && consoleSubTab == 1,
+                            onClick = {
+                                consoleSubTab = 1
+                                showDisplayView = false
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Logs (${consoleLogs.size})", maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.testTag("tab_qemu_logcat")
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showDisplayView) {
+                            IconButton(
+                                onClick = toggleVmSoftKeyboard,
+                                modifier = Modifier.testTag("toggle_pro_keyboard_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (softKeyboardActive) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
+                                    contentDescription = "Pop Up On-Screen Keyboard",
+                                    tint = if (softKeyboardActive || showProKeyboardToolbar) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                                    .clickable { onToggleFullscreen(true) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .testTag("enter_fullscreen_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Fullscreen,
+                                    contentDescription = "Enter Fullscreen Immersive Mode",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Fullscreen",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        } else {
+                            IconButton(onClick = onCopyLogs, modifier = Modifier.testTag("copy_logs_button")) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy Crash Report", tint = MaterialTheme.colorScheme.primary)
+                            }
+                            IconButton(onClick = onShareLogs, modifier = Modifier.testTag("share_logs_button")) {
+                                Icon(Icons.Default.Share, contentDescription = "Export Crash Report", tint = MaterialTheme.colorScheme.secondary)
+                            }
+                            IconButton(onClick = onClearLogs, modifier = Modifier.testTag("clear_logs_button")) {
+                                Icon(Icons.Default.DeleteSweep, contentDescription = "Clear Logs", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+
+                // Live QMP Monitor & Bootloader Action Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "MEDIA / QMP:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Fullscreen,
+                        label = "Fullscreen",
+                        onClick = { onToggleFullscreen(true) },
+                        testTag = "qmp_fullscreen_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Keyboard,
+                        label = "Boot Any Key",
+                        onClick = onSendBootAnyKey,
+                        testTag = "qmp_boot_any_key_quick_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.OpenInNew,
+                        label = "Run in BG",
+                        onClick = onMoveToBackground,
+                        testTag = "qmp_run_in_background_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Album,
+                        label = if (activeVm?.driverIsoName.isNullOrBlank()) "Mount ISO" else "Swap ISO",
+                        onClick = onHotSwapIsoClick,
+                        testTag = "qmp_hotswap_iso_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Album,
+                        label = "Drivers ISO",
+                        onClick = onMountDriversIsoClick,
+                        testTag = "qmp_mount_drivers_iso_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Speed,
+                        label = "VirtIO Drivers",
+                        onClick = onMountVirtioDriversClick,
+                        testTag = "qmp_mount_virtio_drivers_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Storage,
+                        label = "Mount Disk",
+                        onClick = onMountDiskClick,
+                        testTag = "qmp_mount_disk_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Keyboard,
+                        label = if (softKeyboardActive) "Hide Keyboard" else "Pop-Up Keyboard",
+                        onClick = toggleVmSoftKeyboard,
+                        testTag = "qmp_popup_keyboard_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.RestartAlt,
+                        label = "Reset / Boot",
+                        onClick = onQmpReset,
+                        testTag = "qmp_reset_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.PlayArrow,
+                        label = "Relaunch VM",
+                        onClick = onRelaunchVmClick,
+                        testTag = "qmp_relaunch_vm_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Keyboard,
+                        label = "Boot Menu (Esc/F12)",
+                        onClick = {
+                            onSendVncKeyWithModifiers(0xFF1B, false, false, false, false) // Esc
+                            onSendVncKeyWithModifiers(0xFFC9, false, false, false, false) // F12
+                        },
+                        testTag = "qmp_boot_menu_button"
+                    )
+
+                    if (processState == QemuProcessState.PAUSED) {
+                        QmpActionChip(
+                            icon = Icons.Default.PlayArrow,
+                            label = "Resume",
+                            onClick = onQmpResume,
+                            testTag = "qmp_resume_button"
+                        )
+                    } else {
+                        QmpActionChip(
+                            icon = Icons.Default.Pause,
+                            label = "Pause",
+                            onClick = onQmpPause,
+                            testTag = "qmp_pause_button"
+                        )
+                    }
+
+                    QmpActionChip(
+                        icon = Icons.Default.PowerSettingsNew,
+                        label = "ACPI Off",
+                        onClick = onQmpAcpiPowerdown,
+                        testTag = "qmp_acpi_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.CameraAlt,
+                        label = "Screenshot",
+                        onClick = onQmpScreenshot,
+                        testTag = "qmp_screenshot_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Speed,
+                        label = "${vncCurrentFps}/${vncTargetFps} FPS",
+                        onClick = onCycleTargetFps,
+                        testTag = "qmp_target_fps_button"
+                    )
+
+                    QmpActionChip(
+                        icon = if (audioMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                        label = if (audioMuted) "Audio Off" else if (audioStreaming) "Audio Live" else "Audio On",
+                        onClick = onToggleAudioMute,
+                        testTag = "qmp_audio_mute_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.DesktopWindows,
+                        label = if (vncTurboVideoMode) "16b Turbo" else "32b TrueColor",
+                        onClick = onToggleTurboVideoMode,
+                        testTag = "qmp_turbo_video_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.ContentPaste,
+                        label = "Paste -> VM",
+                        onClick = onPasteClipboardToVm,
+                        testTag = "qmp_paste_clipboard_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Memory,
+                        label = "Balloon -256M",
+                        onClick = onQmpBalloonReclaim,
+                        testTag = "qmp_balloon_reclaim_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.WbSunny,
+                        label = "Wakeup",
+                        onClick = onQmpWakeup,
+                        testTag = "qmp_wakeup_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Keyboard,
+                        label = "Boot Key",
+                        onClick = onSendBootAnyKey,
+                        testTag = "qmp_boot_any_key_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Keyboard,
+                        label = "UEFI F2",
+                        onClick = { onSendVncKeyWithModifiers(0xFFBF, false, false, false, false) },
+                        testTag = "qmp_uefi_f2_button"
+                    )
+
+                    QmpActionChip(
+                        icon = Icons.Default.Keyboard,
+                        label = "BIOS Del",
+                        onClick = { onSendVncKeyWithModifiers(0xFFFF, false, false, false, false) },
+                        testTag = "qmp_bios_del_button"
+                    )
+                }
+            }
+        }
+
+        if (showDisplayView) {
+            // Non-fullscreen Compact Connection, Media & Scaling Strip (single-line, zero vertical text wrap)
+            AnimatedVisibility(visible = !isImmersiveFullscreen) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val statusText = when (vncConnectionState) {
+                            is VncConnectionState.Disconnected -> "$displayBackend 127.0.0.1:$displayPort"
+                            is VncConnectionState.Connecting -> "Connecting :$displayPort..."
+                            is VncConnectionState.Connected -> "${vncConnectionState.width}x${vncConnectionState.height} • ${vncCurrentFps}/${vncTargetFps} FPS"
+                            is VncConnectionState.Error -> vncConnectionState.message
+                        }
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            color = when (vncConnectionState) {
+                                is VncConnectionState.Connected -> MaterialTheme.colorScheme.secondary
+                                is VncConnectionState.Error -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            ProKeyButton(
+                                label = cursorMode.label,
+                                onClick = onToggleCursorMode
+                            )
+                            if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
+                                ProKeyButton(
+                                    label = "${pointerSpeedScale}x",
+                                    onClick = {
+                                        pointerSpeedScale = when (pointerSpeedScale) {
+                                            0.7f -> 1.0f
+                                            1.0f -> 1.4f
+                                            1.4f -> 2.0f
+                                            else -> 0.7f
+                                        }
+                                    }
+                                )
+                            }
+                            ProKeyButton(
+                                label = scalingMode.label,
+                                onClick = onCycleScalingMode
+                            )
+                            if (vncConnectionState is VncConnectionState.Connected || vncConnectionState is VncConnectionState.Connecting) {
+                                IconButton(
+                                    onClick = onDisconnectVnc,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .testTag("vnc_disconnect_button")
+                                ) {
+                                    Icon(Icons.Default.LinkOff, contentDescription = "Disconnect", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = { onConnectVnc(displayPort) },
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .testTag("vnc_connect_button")
+                                ) {
+                                    Icon(Icons.Default.Link, contentDescription = "Connect", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    // Active Mounted Disk & Boot ISO + Volume Key Mouse Click Indicator
+                    activeVm?.let { vm ->
+                        val isoLabel = vm.driverIsoName?.ifBlank { null } ?: "No ISO"
+                        val clickBadge = when {
+                            (vncActiveButtonMask and 1) != 0 && (vncActiveButtonMask and 4) != 0 -> " • [L+R CLICK]"
+                            (vncActiveButtonMask and 1) != 0 -> " • [L-CLICK]"
+                            (vncActiveButtonMask and 4) != 0 -> " • [R-CLICK]"
+                            else -> " • Vol+ L-Click / Vol- R-Click"
+                        }
+                        Text(
+                            text = "Disk: ${vm.primaryImageName.ifBlank { "None" }} • ISO: $isoLabel$clickBadge",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (vncActiveButtonMask != 0) MaterialTheme.colorScheme.secondary else if (vm.driverIsoName.isNullOrBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Primary Edge-to-Edge Display Surface + Floating Fullscreen HUD
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .then(
+                        if (isImmersiveFullscreen) {
+                            Modifier.background(Color.Black)
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xFF05080E))
+                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        }
+                    )
+                    .focusRequester(surfaceFocusRequester)
+                    .focusable()
+                    .onKeyEvent { keyEvent ->
+                        val nativeCode = keyEvent.nativeKeyEvent.keyCode
+                        val isDown = keyEvent.type == KeyEventType.KeyDown
+                        when (nativeCode) {
+                            KeyEvent.KEYCODE_VOLUME_UP -> {
+                                onSetVncPointerButton(1, isDown)
+                                true
+                            }
+                            KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                                onSetVncPointerButton(4, isDown)
+                                true
+                            }
+                            else -> {
+                                val keysym = KeySymMap.fromAndroidKeyEvent(keyEvent.nativeKeyEvent, nativeCode)
+                                if (keysym != null) {
+                                    onSendVncKeyRaw(keysym, isDown)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        }
+                    }
+                    .onSizeChanged { canvasSize = it }
+                    .pointerInput(Unit) {
+                        // Single stable pointerInput(Unit) prevents VNC frame arrivals from
+                        // canceling/restarting active drags mid-glide!
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!latestSoftKeyboardActive) {
+                                surfaceFocusRequester.requestFocus()
+                            } else {
+                                try {
+                                    imeFocusRequester.requestFocus()
+                                } catch (_: Exception) {
+                                }
+                            }
+
+                            val fb = latestFramebuffer ?: return@awaitEachGesture
+                            val fbMaxX = (fb.width - 1).coerceAtLeast(0).toFloat()
+                            val fbMaxY = (fb.height - 1).coerceAtLeast(0).toFloat()
+                            val downTimeMs = down.uptimeMillis
+                            var lastEventTimeMs = downTimeMs
+                            var totalTravelPx = 0f
+                            var isMultiTouch = false
+                            var twoFingerScrollAccum = 0f
+
+                            if (latestCursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                val cSize = latestCanvasSize
+                                if (cSize.width <= 0 || cSize.height <= 0) return@awaitEachGesture
+                                var (lastVx, lastVy) = mapCanvasPointToFramebuffer(
+                                    touchX = down.position.x,
+                                    touchY = down.position.y,
+                                    canvasWidth = cSize.width.toFloat(),
+                                    canvasHeight = cSize.height.toFloat(),
+                                    fbWidth = fb.width,
+                                    fbHeight = fb.height,
+                                    scalingMode = latestScalingMode
+                                )
+                                trackpadX = lastVx.toFloat()
+                                trackpadY = lastVy.toFloat()
+                                latestSendPointer(1, lastVx, lastVy)
+
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val activeChange = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                    if (activeChange != null && activeChange.pressed) {
+                                        val delta = activeChange.positionChange()
+                                        if (delta != Offset.Zero) {
+                                            val curSize = latestCanvasSize
+                                            if (curSize.width > 0 && curSize.height > 0) {
+                                                val (vx, vy) = mapCanvasPointToFramebuffer(
+                                                    touchX = activeChange.position.x,
+                                                    touchY = activeChange.position.y,
+                                                    canvasWidth = curSize.width.toFloat(),
+                                                    canvasHeight = curSize.height.toFloat(),
+                                                    fbWidth = fb.width,
+                                                    fbHeight = fb.height,
+                                                    scalingMode = latestScalingMode
+                                                )
+                                                lastVx = vx
+                                                lastVy = vy
+                                                trackpadX = vx.toFloat()
+                                                trackpadY = vy.toFloat()
+                                                latestSendPointer(1, vx, vy)
+                                            }
+                                            activeChange.consume()
+                                        }
+                                    }
+                                    if (event.changes.none { it.pressed }) {
+                                        // Release at final finger coordinate (never warp to 0, 0!)
+                                        latestSendPointer(0, lastVx, lastVy)
+                                        break
+                                    }
+                                }
+                            } else {
+                                // TRACKPAD_RELATIVE: zero-touchSlop raw finger glide + double-tap-drag + 2-finger scroll/right-click
+                                val holdLeftButton = (downTimeMs - lastSingleTapMs) in 1L..270L
+                                if (holdLeftButton) {
+                                    trackpadDraggingButton = true
+                                    latestSendPointer(1, trackpadX.toInt(), trackpadY.toInt())
+                                }
+
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val pressedChanges = event.changes.filter { it.pressed }
+                                    val nowMs = event.changes.firstOrNull()?.uptimeMillis ?: downTimeMs
+                                    val dtMs = (nowMs - lastEventTimeMs).coerceAtLeast(1L)
+                                    lastEventTimeMs = nowMs
+
+                                    if (pressedChanges.size >= 2) {
+                                        isMultiTouch = true
+                                        var sumDy = 0f
+                                        var sumDx = 0f
+                                        for (ch in pressedChanges) {
+                                            val d = ch.positionChange()
+                                            sumDx += d.x
+                                            sumDy += d.y
+                                            ch.consume()
+                                        }
+                                        val avgDx = sumDx / pressedChanges.size
+                                        val avgDy = sumDy / pressedChanges.size
+                                        totalTravelPx += hypot(avgDx, avgDy)
+                                        twoFingerScrollAccum += avgDy
+                                        val scrollStepPx = 18f * latestDensity
+                                        while (abs(twoFingerScrollAccum) >= scrollStepPx) {
+                                            val wheelMask = if (twoFingerScrollAccum > 0f) 16 else 8
+                                            twoFingerScrollAccum += if (twoFingerScrollAccum > 0f) -scrollStepPx else scrollStepPx
+                                            val px = trackpadX.toInt()
+                                            val py = trackpadY.toInt()
+                                            latestSendPointer(wheelMask, px, py)
+                                            latestSendPointer(0, px, py)
+                                        }
+                                    } else if (pressedChanges.size == 1 && !isMultiTouch) {
+                                        val primary = pressedChanges.first()
+                                        val delta = primary.positionChange()
+                                        if (delta != Offset.Zero) {
+                                            totalTravelPx += hypot(delta.x, delta.y)
+                                            val (stepX, stepY) = pointerAcceleration.updateTrackpadDelta(
+                                                dxPx = delta.x,
+                                                dyPx = delta.y,
+                                                density = latestDensity,
+                                                fbWidth = fb.width,
+                                                fbHeight = fb.height,
+                                                dtMs = dtMs
+                                            )
+                                            if (stepX != 0f || stepY != 0f) {
+                                                trackpadX = (trackpadX + stepX).coerceIn(0f, fbMaxX)
+                                                trackpadY = (trackpadY + stepY).coerceIn(0f, fbMaxY)
+                                                latestSendPointer(
+                                                    if (holdLeftButton) 1 else 0,
+                                                    trackpadX.toInt(),
+                                                    trackpadY.toInt()
+                                                )
+                                            }
+                                            primary.consume()
+                                        }
+                                    }
+
+                                    if (pressedChanges.isEmpty()) {
+                                        pointerAcceleration.clear()
+                                        val px = trackpadX.toInt()
+                                        val py = trackpadY.toInt()
+                                        if (holdLeftButton) {
+                                            trackpadDraggingButton = false
+                                            latestSendPointer(0, px, py)
+                                            lastSingleTapMs = 0L
+                                        } else if (isMultiTouch &&
+                                            totalTravelPx < 24f * latestDensity &&
+                                            (nowMs - downTimeMs) < 320L
+                                        ) {
+                                            pointerCoroutineScope.launch {
+                                                latestSendPointer(4, px, py)
+                                                delay(28L)
+                                                latestSendPointer(0, px, py)
+                                            }
+                                        } else if (!isMultiTouch &&
+                                            totalTravelPx < 10f * latestDensity &&
+                                            (nowMs - downTimeMs) < 260L
+                                        ) {
+                                            lastSingleTapMs = nowMs
+                                            pointerCoroutineScope.launch {
+                                                latestSendPointer(1, px, py)
+                                                delay(28L)
+                                                latestSendPointer(0, px, py)
+                                            }
+                                        }
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .testTag("vnc_framebuffer_canvas"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (displayBackend == QemuCommandBuilder.DISPLAY_SDL2 && vncFramebuffer == null) {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                isFocusable = true
+                                isFocusableInTouchMode = true
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) {}
+                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {}
+                                })
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                val frame = vncFramebuffer
+                if (frame != null) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val cw = size.width
+                        val ch = size.height
+                        val fw = frame.width.toFloat().coerceAtLeast(1f)
+                        val fh = frame.height.toFloat().coerceAtLeast(1f)
+
+                        val (dstOffset, dstSize) = computeDisplayViewport(
+                            canvasWidth = cw,
+                            canvasHeight = ch,
+                            fbWidth = frame.width,
+                            fbHeight = frame.height,
+                            scalingMode = scalingMode
+                        )
+
+                        drawImage(
+                            image = frame,
+                            dstOffset = dstOffset,
+                            dstSize = dstSize
+                        )
+
+                        if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE || vncActiveButtonMask != 0) {
+                            val cx = dstOffset.x + (trackpadX / fw) * dstSize.width
+                            val cy = dstOffset.y + (trackpadY / fh) * dstSize.height
+                            val cursorCenter = Offset(cx, cy)
+                            val isLeftDown = trackpadDraggingButton || (vncActiveButtonMask and 1) != 0
+                            val isRightDown = (vncActiveButtonMask and 4) != 0
+                            val ringColor = when {
+                                isRightDown -> Color(0xFFFFAB00)
+                                isLeftDown -> Color(0xFF00E676)
+                                else -> Color(0xFF00E5FF)
+                            }
+                            drawCircle(
+                                color = Color.Black.copy(alpha = 0.6f),
+                                radius = 7.dp.toPx(),
+                                center = cursorCenter,
+                                style = Stroke(width = 2.5.dp.toPx())
+                            )
+                            drawCircle(
+                                color = ringColor,
+                                radius = 6.dp.toPx(),
+                                center = cursorCenter,
+                                style = Stroke(width = 1.8.dp.toPx())
+                            )
+                            drawCircle(
+                                color = ringColor,
+                                radius = 2.dp.toPx(),
+                                center = cursorCenter
+                            )
+                        }
+                    }
+                } else {
+                    // Rich Live Bootloader & QEMU Diagnostic Overlay (Scrollable, never clips STDERR or actions!)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 16.dp, end = 16.dp, top = 58.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DesktopWindows,
+                            contentDescription = null,
+                            tint = if (processState == QemuProcessState.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text(
+                            text = activeVm?.let { "${it.name} • ${it.bootloaderMode}" } ?: "$displayBackend Display ($displayPort)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val vncDiagText = when (vncConnectionState) {
+                            is VncConnectionState.Connecting -> "Waiting for QEMU framebuffer on 127.0.0.1:$displayPort..."
+                            is VncConnectionState.Connected -> "Connected (${vncConnectionState.width}x${vncConnectionState.height}), awaiting first frame..."
+                            is VncConnectionState.Error -> vncConnectionState.message
+                            is VncConnectionState.Disconnected -> "Process: ${processState.name} • GPU: ${activeVm?.gpuAccelMode ?: "VIRTIO_2D"}"
+                        }
+                        Text(
+                            text = vncDiagText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (vncConnectionState is VncConnectionState.Error || processState == QemuProcessState.ERROR) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            }
+                        )
+
+                        // Scrollable live tail of QEMU stdout/stderr directly in the display viewport
+                        val recentLogs = consoleLogs.takeLast(14)
+                        if (recentLogs.isNotEmpty()) {
+                            val diagScroll = rememberScrollState()
+                            LaunchedEffect(recentLogs.size) {
+                                diagScroll.animateScrollTo(diagScroll.maxValue)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f, fill = false)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xCC0D131F))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                    .verticalScroll(diagScroll)
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "LIVE BOOT / STDERR OUTPUT",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                recentLogs.forEach { log ->
+                                    val displayLine = if (log.stream == "CMD" && log.text.length > 220) {
+                                        log.text.take(220) + " ... [see Full Logcat]"
+                                    } else {
+                                        log.text
+                                    }
+                                    Text(
+                                        text = "[${log.stream}] $displayLine",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (log.stream == "STDERR") MaterialTheme.colorScheme.error else Color(0xFFE2E8F0)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { onConnectVnc(displayPort) },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Reconnect VNC", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onToggleFullscreen(false)
+                                    showDisplayView = false
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Full Logcat", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+
+                // Auto-Hiding Fullscreen Top HUD: smoothly collapses into a compact floating edge button
+                if (isImmersiveFullscreen) {
+                    val statusDotColor = when {
+                        vncFramebuffer != null -> Color(0xFF00E676)
+                        processState == QemuProcessState.ERROR -> Color(0xFFFF5252)
+                        else -> Color(0xFFFFAB00)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 6.dp, start = 10.dp, end = 10.dp)
+                    ) {
+                        AnimatedContent(
+                            targetState = hudExpanded,
+                            transitionSpec = { fadeIn() togetherWith fadeOut() },
+                            label = "fullscreen_hud_auto_hide"
+                        ) { expanded ->
+                            if (!expanded) {
+                                // Compact Auto-Hidden Floating Edge Button
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(Color(0x990B101B))
+                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                                        .clickable {
+                                            hudExpanded = true
+                                            hudInteractionTick++
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .testTag("fullscreen_hud_expand_button"),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor)
+                                    )
+                                    Text(
+                                        text = "${vncCurrentFps} FPS",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "Show Top Controls",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else {
+                                // Expanded Translucent Fullscreen Control Bar
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .background(Color(0xCC0B101B))
+                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), RoundedCornerShape(24.dp))
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(
+                                        onClick = { onToggleFullscreen(false) },
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .testTag("exit_fullscreen_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.FullscreenExit,
+                                            contentDescription = "Exit Fullscreen",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor)
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        ProKeyButton("Mount ISO") { hudInteractionTick++; onHotSwapIsoClick() }
+                                        ProKeyButton("Drivers ISO") { hudInteractionTick++; onMountDriversIsoClick() }
+                                        ProKeyButton("VirtIO Drivers") { hudInteractionTick++; onMountVirtioDriversClick() }
+                                        ProKeyButton("Mount Disk") { hudInteractionTick++; onMountDiskClick() }
+                                        ProKeyButton("Reset") { hudInteractionTick++; onQmpReset() }
+                                        ProKeyButton(if (softKeyboardActive) "Hide Keys" else "Pop-Up Keys") {
+                                            hudInteractionTick++
+                                            toggleVmSoftKeyboard()
+                                        }
+                                        ProKeyButton("${vncCurrentFps}/${vncTargetFps} FPS") { hudInteractionTick++; onCycleTargetFps() }
+                                        ProKeyButton(if (audioMuted) "Muted" else "Sound") { hudInteractionTick++; onToggleAudioMute() }
+                                        ProKeyButton(if (vncTurboVideoMode) "16b Video" else "32b HD") { hudInteractionTick++; onToggleTurboVideoMode() }
+                                        ProKeyButton("Paste") { hudInteractionTick++; onPasteClipboardToVm() }
+                                        ProKeyButton("Boot Key") {
+                                            hudInteractionTick++
+                                            onSendBootAnyKey()
+                                        }
+                                        ProKeyButton("Run BG") {
+                                            hudInteractionTick++
+                                            onMoveToBackground()
+                                        }
+                                        ProKeyButton("Boot Menu") {
+                                            hudInteractionTick++
+                                            onSendVncKeyWithModifiers(0xFF1B, false, false, false, false)
+                                            onSendVncKeyWithModifiers(0xFFC9, false, false, false, false)
+                                        }
+                                        ProKeyButton("F2") {
+                                            hudInteractionTick++
+                                            onSendVncKeyWithModifiers(0xFFBF, false, false, false, false)
+                                        }
+                                        ProKeyButton("Shot") { hudInteractionTick++; onQmpScreenshot() }
+                                        ProKeyButton(cursorMode.label) { hudInteractionTick++; onToggleCursorMode() }
+                                        ProKeyButton(scalingMode.label) { hudInteractionTick++; onCycleScalingMode() }
+                                        ProKeyButton("TTY2") {
+                                            hudInteractionTick++
+                                            onSendVncKeyWithModifiers(0xFFBF, true, true, false, false)
+                                        }
+                                        ProKeyButton("Serial") {
+                                            consoleSubTab = 0
+                                            showDisplayView = false
+                                        }
+                                        ProKeyButton("Logcat") {
+                                            onToggleFullscreen(false)
+                                            consoleSubTab = 1
+                                            showDisplayView = false
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { hudExpanded = false },
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .testTag("fullscreen_hud_collapse_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.KeyboardArrowUp,
+                                            contentDescription = "Hide Top Bar",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (serialHasPrompt) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 12.dp, bottom = 14.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xB809141C))
+                                .border(1.dp, Color(0xFF00E676).copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                                .clickable {
+                                    consoleSubTab = 0
+                                    showDisplayView = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("fullscreen_serial_ready_pill"),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF00E676))
+                            )
+                            Text(
+                                text = "Serial Ready (ttyAMA0)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                // Invisible Live-IME Input Proxy: streams every soft-keyboard keystroke straight to the VM
+                BasicTextField(
+                    value = liveImeFieldValue,
+                    onValueChange = { updated ->
+                        val prevText = liveImeFieldValue.text
+                        val newText = updated.text
+                        when {
+                            newText.length < prevText.length -> {
+                                onSendVncKeyWithModifiers(0xFF08, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                            }
+                            newText.length > prevText.length -> {
+                                val added = if (newText.startsWith(prevText)) {
+                                    newText.substring(prevText.length)
+                                } else {
+                                    newText.trimStart(' ')
+                                }
+                                added.forEach { ch ->
+                                    if (ch == '\n') {
+                                        onSendVncKeyWithModifiers(0xFF0D, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                    } else if (stickyCtrl || stickyAlt || stickySuper) {
+                                        val sym = KeySymMap.unicodeToKeysym(ch.code)
+                                        onSendVncKeyWithModifiers(sym, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                    } else {
+                                        onSendVncText(ch.toString())
+                                    }
+                                }
+                            }
+                        }
+                        liveImeFieldValue = TextFieldValue(" ", TextRange(1))
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Send
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            onSendVncKeyWithModifiers(0xFF0D, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                        }
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .size(1.dp)
+                        .alpha(0f)
+                        .focusRequester(imeFocusRequester)
+                        .testTag("vm_live_soft_keyboard_proxy")
+                )
+
+                val hasIsoAttached = !activeVm?.driverIsoName.isNullOrBlank() ||
+                    !activeVm?.driverIsoUri.isNullOrBlank() ||
+                    activeVm?.primaryImageFormat.equals("ISO", ignoreCase = true)
+
+                // Floating Boot Key + Fullscreen + Pop-Up Keyboard Buttons directly on the VM display
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (hasIsoAttached) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color(0xDD0D131F))
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f),
+                                    RoundedCornerShape(22.dp)
+                                )
+                                .clickable { onSendBootAnyKey() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("vm_overlay_boot_key_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Album,
+                                contentDescription = "Press Any Key to Boot ISO",
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Boot Key",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    if (!isImmersiveFullscreen) {
+                        IconButton(
+                            onClick = { onToggleFullscreen(true) },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xCC0D131F))
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f),
+                                    CircleShape
+                                )
+                                .testTag("vm_overlay_enter_fullscreen_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Fullscreen,
+                                contentDescription = "Return to Fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = toggleVmSoftKeyboard,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (softKeyboardActive) MaterialTheme.colorScheme.primary
+                                else Color(0xCC0D131F)
+                            )
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                                CircleShape
+                            )
+                            .testTag("vm_overlay_popup_keyboard_button")
+                    ) {
+                        Icon(
+                            imageVector = if (softKeyboardActive) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
+                            contentDescription = if (softKeyboardActive) "Hide VM Keyboard" else "Pop Up VM Keyboard",
+                            tint = if (softKeyboardActive) MaterialTheme.colorScheme.onPrimary else Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+
+            // Pro Virtual Keyboard Toolbar (works both inline & as floating bottom dock in fullscreen)
+            AnimatedVisibility(visible = showProKeyboardToolbar) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(if (isImmersiveFullscreen) 0.dp else 14.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = if (isImmersiveFullscreen) 0.94f else 1f))
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f), RoundedCornerShape(if (isImmersiveFullscreen) 0.dp else 14.dp))
+                        .padding(8.dp)
+                        .testTag("pro_virtual_keyboard_toolbar"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ProKeyButton("Boot Key", testTag = "pro_key_boot_any") {
+                            onSendBootAnyKey()
+                        }
+                        ProKeyButton("Space", testTag = "pro_key_space") {
+                            onSendVncKeyWithModifiers(0x0020, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                        }
+                        ProKeyButton("Enter", testTag = "pro_key_enter") {
+                            onSendVncKeyWithModifiers(0xFF0D, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                        }
+                        ProKeyButton("Esc", testTag = "pro_key_esc") {
+                            onSendVncKeyWithModifiers(0xFF1B, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                        }
+                        ProKeyButton("Tab") {
+                            onSendVncKeyWithModifiers(0xFF09, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                        }
+                        StickyModifierChip("Ctrl", stickyCtrl) { stickyCtrl = !stickyCtrl }
+                        StickyModifierChip("Alt", stickyAlt) { stickyAlt = !stickyAlt }
+                        StickyModifierChip("Shift", stickyShift) { stickyShift = !stickyShift }
+                        StickyModifierChip("Win", stickySuper) { stickySuper = !stickySuper }
+                        ProKeyButton("Bksp") {
+                            onSendVncKeyWithModifiers(0xFF08, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                        }
+                        ProKeyButton("←") {
+                            onSendVncKeyWithModifiers(0xFF51, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                        }
+                        ProKeyButton("↑") {
+                            onSendVncKeyWithModifiers(0xFF52, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                        }
+                        ProKeyButton("↓") {
+                            onSendVncKeyWithModifiers(0xFF54, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                        }
+                        ProKeyButton("→") {
+                            onSendVncKeyWithModifiers(0xFF53, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                        }
+                        StickyModifierChip("F1-F12", showFunctionKeysRow) {
+                            showFunctionKeysRow = !showFunctionKeysRow
+                        }
+                        ProKeyButton("Ctrl+Alt+Del") {
+                            onSendCtrlAltDel()
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showFunctionKeysRow) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            for (fn in 1..12) {
+                                val keysym = 0xFFBE + (fn - 1)
+                                ProKeyButton("F$fn") {
+                                    onSendVncKeyWithModifiers(keysym, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
+                            ProKeyButton("L-Click") {
+                                onSendVncPointer(1, trackpadX.toInt(), trackpadY.toInt())
+                                onSendVncPointer(0, trackpadX.toInt(), trackpadY.toInt())
+                            }
+                            ProKeyButton("R-Click") {
+                                onSendVncPointer(4, trackpadX.toInt(), trackpadY.toInt())
+                                onSendVncPointer(0, trackpadX.toInt(), trackpadY.toInt())
+                            }
+                        }
+
+                        val submitTextOrEnter: () -> Unit = {
+                            if (textToSend.isNotEmpty()) {
+                                onSendVncText(textToSend)
+                                textToSend = ""
+                            } else {
+                                onSendVncKeyWithModifiers(0xFF0D, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = textToSend,
+                            onValueChange = { textToSend = it },
+                            singleLine = true,
+                            label = { Text("Type text / command to guest") },
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Send
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onSend = {
+                                    if (textToSend.isNotEmpty()) {
+                                        onSendVncText(textToSend + "\n")
+                                        textToSend = ""
+                                    } else {
+                                        onSendVncKeyWithModifiers(0xFF0D, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                    }
+                                }
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("vnc_keyboard_input")
+                        )
+                        IconButton(
+                            onClick = submitTextOrEnter,
+                            modifier = Modifier.testTag("vnc_keyboard_send_button")
+                        ) {
+                            Icon(Icons.Default.Send, contentDescription = "Send Keys or Enter", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        } else {
+            // Live Serial Console (ttyAMA0) OR QEMU Process stdout / stderr / QMP Console (works in fullscreen too)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF06090F))
+                    .border(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        ProKeyButton(
+                            label = if (consoleSubTab == 0) "[Serial ttyAMA0]" else "Serial ttyAMA0",
+                            testTag = "subtab_serial_tty"
+                        ) { consoleSubTab = 0 }
+                        ProKeyButton(
+                            label = if (consoleSubTab == 1) "[Logcat / HMP]" else "Logcat / HMP",
+                            testTag = "subtab_qemu_logcat"
+                        ) { consoleSubTab = 1 }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (isImmersiveFullscreen) {
+                            OutlinedButton(
+                                onClick = { showDisplayView = true },
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text("Back to Display", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Button(
+                            onClick = onShareLogs,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.primary
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.testTag("export_crash_logs_button")
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Export Log", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                if (consoleSubTab == 0) {
+                    val serialScrollState = rememberScrollState()
+                    LaunchedEffect(serialConsoleText.length) {
+                        serialScrollState.animateScrollTo(serialScrollState.maxValue)
+                    }
+                    Text(
+                        text = "Interactive Guest Serial UART (ttyAMA0) • Cloud/ARM64 Linux login & systemd output streams here in real time",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF020408))
+                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                            .padding(10.dp)
+                            .verticalScroll(serialScrollState)
+                    ) {
+                        Text(
+                            text = serialConsoleText.ifEmpty {
+                                "Waiting for guest serial UART output (ttyAMA0)...\nTip: Linux ARM64 cloud/virt images (Debian NoCloud, Alpine, Ubuntu Server) send systemd boot progress and their login prompt here even if VGA pauses on make-ssl-cert."
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = if (serialConsoleText.isNotEmpty()) Color(0xFF80FFEA) else Color(0xFF94A3B8)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ProKeyButton("Enter") { onSendSerialText("\r") }
+                        ProKeyButton("root") { onSendSerialText("root\r") }
+                        ProKeyButton("Space") { onSendSerialText(" ") }
+                        ProKeyButton("Tab") { onSendSerialText("\t") }
+                        ProKeyButton("Ctrl+C") { onSendSerialText("\u0003") }
+                        ProKeyButton("Ctrl+D") { onSendSerialText("\u0004") }
+                        ProKeyButton("systemctl status") { onSendSerialText("systemctl --failed\r") }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = serialCommandText,
+                            onValueChange = { serialCommandText = it },
+                            singleLine = true,
+                            label = { Text("Send command to Serial ttyAMA0 (e.g. root, ls, ip a)") },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(
+                                onSend = {
+                                    onSendSerialText(serialCommandText + "\r")
+                                    serialCommandText = ""
+                                }
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("serial_console_command_input")
+                        )
+                        IconButton(
+                            onClick = {
+                                onSendSerialText(serialCommandText + "\r")
+                                serialCommandText = ""
+                            },
+                            modifier = Modifier.testTag("serial_console_send_button")
+                        ) {
+                            Icon(Icons.Default.Send, contentDescription = "Send Serial Command", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                } else {
+                    if (activeCommandLine.isNotBlank()) {
+                        Text(
+                            text = "$ $activeCommandLine",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    LazyColumn(
+                        state = logListState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("qemu_logcat_list"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(consoleLogs) { line ->
+                            val lineColor = when (line.stream) {
+                                "STDERR" -> MaterialTheme.colorScheme.error
+                                "CMD" -> MaterialTheme.colorScheme.primary
+                                "QMP" -> Color(0xFFB388FF)
+                                "PREFLIGHT" -> MaterialTheme.colorScheme.secondary
+                                "SYSTEM" -> Color(0xFFFFAB00)
+                                else -> Color(0xFFE2E8F0)
+                            }
+                            Text(
+                                text = "[${line.timestamp}] [${line.stream}] ${line.text}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = lineColor
+                            )
+                        }
+                    }
+
+                    // Live QMP / HMP Monitor Interactive Command Bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("info status", "info block", "info network", "info usb", "info qtree").forEach { quickCmd ->
+                            ProKeyButton(quickCmd) { onRunCustomHmpCommand(quickCmd) }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = hmpCommandText,
+                            onValueChange = { hmpCommandText = it },
+                            singleLine = true,
+                            label = { Text("Live QEMU HMP Monitor Command (e.g. info kvm, info cpus)") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("qmp_hmp_command_input")
+                        )
+                        IconButton(
+                            onClick = {
+                                if (hmpCommandText.isNotBlank()) {
+                                    onRunCustomHmpCommand(hmpCommandText)
+                                    hmpCommandText = ""
+                                }
+                            },
+                            modifier = Modifier.testTag("qmp_hmp_command_send_button")
+                        ) {
+                            Icon(Icons.Default.Send, contentDescription = "Run HMP Command", tint = MaterialTheme.colorScheme.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QmpActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag(testTag)
+    ) {
+        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+private fun StickyModifierChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (active) MaterialTheme.colorScheme.secondaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant
+            )
+            .border(
+                1.dp,
+                if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
+                RoundedCornerShape(8.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        if (active) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.secondary)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+        )
+    }
+}
+
+@Composable
+private fun ProKeyButton(label: String, testTag: String? = null, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .let { base -> if (testTag != null) base.testTag(testTag) else base },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+internal fun computeDisplayViewport(
+    canvasWidth: Float,
+    canvasHeight: Float,
+    fbWidth: Int,
+    fbHeight: Int,
+    scalingMode: ResolutionScalingMode
+): Pair<IntOffset, IntSize> {
+    val fw = fbWidth.toFloat().coerceAtLeast(1f)
+    val fh = fbHeight.toFloat().coerceAtLeast(1f)
+    return when (scalingMode) {
+        ResolutionScalingMode.STRETCH_FILL -> {
+            IntOffset.Zero to IntSize(canvasWidth.toInt().coerceAtLeast(1), canvasHeight.toInt().coerceAtLeast(1))
+        }
+        ResolutionScalingMode.INTEGER_1X -> {
+            val ox = ((canvasWidth - fw) / 2f).toInt().coerceAtLeast(0)
+            val oy = ((canvasHeight - fh) / 2f).toInt().coerceAtLeast(0)
+            IntOffset(ox, oy) to IntSize(fw.toInt(), fh.toInt())
+        }
+        ResolutionScalingMode.FIT_ASPECT -> {
+            val scale = min(canvasWidth / fw, canvasHeight / fh)
+            val dw = (fw * scale).toInt().coerceAtLeast(1)
+            val dh = (fh * scale).toInt().coerceAtLeast(1)
+            val ox = ((canvasWidth - dw) / 2f).toInt()
+            val oy = ((canvasHeight - dh) / 2f).toInt()
+            IntOffset(ox, oy) to IntSize(dw, dh)
+        }
+    }
+}
+
+internal fun mapCanvasPointToFramebuffer(
+    touchX: Float,
+    touchY: Float,
+    canvasWidth: Float,
+    canvasHeight: Float,
+    fbWidth: Int,
+    fbHeight: Int,
+    scalingMode: ResolutionScalingMode
+): Pair<Int, Int> {
+    val (offset, size) = computeDisplayViewport(canvasWidth, canvasHeight, fbWidth, fbHeight, scalingMode)
+    val normX = ((touchX - offset.x) / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val normY = ((touchY - offset.y) / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val maxFbX = (fbWidth - 1).coerceAtLeast(0)
+    val maxFbY = (fbHeight - 1).coerceAtLeast(0)
+    val vx = (normX * maxFbX).toInt().coerceIn(0, maxFbX)
+    val vy = (normY * maxFbY).toInt().coerceIn(0, maxFbY)
+    return vx to vy
+}
+

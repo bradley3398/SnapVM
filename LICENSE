@@ -1,0 +1,50 @@
+# SnapVM Studio — Open Source License (GPLv2)
+
+Copyright (C) 2026 SnapVM Studio Contributors
+
+This application and its virtualization engine adapters are free and open-source software:
+you can redistribute it and/or modify it under the terms of the **GNU General Public License
+as published by the Free Software Foundation; either version 2 of the License** (GPL-2.0-only),
+or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License v2.0 for more details.
+
+Full license text reference:
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+
+---
+
+## Upstream Open-Source Engines & Attributions
+
+1. **QEMU (`qemu-system-aarch64`, `qemu-system-x86_64`, `qemu-system-i386`, `qemu-img`)**
+   - Upstream Repository: https://gitlab.com/qemu-project/qemu (Mirror: https://github.com/qemu/qemu)
+   - Termux ARM64 Packaging: https://github.com/termux/termux-packages/tree/master/packages/qemu-system-x86-64-headless
+   - License: GPL-2.0-only
+
+2. **Android Virtualization Framework (AVF / `crosvm` / pKVM)**
+   - Upstream Repository: https://android.googlesource.com/platform/packages/modules/Virtualization
+   - crosvm Repository: https://chromium.googlesource.com/crosvm/crosvm (Mirror: https://github.com/google/crosvm)
+   - License: Apache-2.0 / BSD-3-Clause
+
+3. **Bochs IA-32 / x86-64 Emulator (`libbochs.so`)**
+   - Upstream Repository: https://github.com/bochs-emu/Bochs
+   - License: LGPL-2.1-or-later
+
+4. **TinyEMU RISC-V & x86 System Emulator (`libtemu.so`)**
+   - Author: Fabrice Bellard
+   - Upstream Source: https://bellard.org/tinyemu/ (GitHub Mirror: https://github.com/ConfirmSolutions/TinyEMU)
+   - License: MIT License
+
+5. **Box64 / FEX-Emu + Mesa Turnip & Zink User-Space Translation (`libbox64.so` / `libfex_emu.so`)**
+   - Box64 Repository: https://github.com/ptitSeb/box64 (MIT License)
+   - FEX-Emu Repository: https://github.com/FEX-Emu/FEX (MIT License)
+   - Mesa 3D / Turnip Adreno Vulkan & Zink GL-on-Vulkan: https://gitlab.freedesktop.org/mesa/mesa (MIT License)
+
+6. **QubeVM (QEMU 11.1.3 Android Frontend Reference, KeySym/Pointer Logic & EDK2 ROMs)**
+   - Upstream Repository: https://github.com/rhn-1k/QubeVM
+   - Copyright (C) Max Kastanas 2012, Copyright (C) Rhn 2026
+   - License: GPL-3.0-only (used under GPL-2.0-or-later compatibility)
+

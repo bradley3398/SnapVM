@@ -1,0 +1,816 @@
+package com.example
+
+import com.example.data.VirtualMachineEntity
+import com.example.engine.BochsVirtualizationEngine
+import com.example.engine.Box64FexTranslationEngine
+import com.example.engine.NativeProcessEnvironment
+import com.example.engine.QemuCommandBuilder
+import com.example.engine.TinyEmuVirtualizationEngine
+import com.example.engine.VirtualizationEngineRegistry
+import com.example.engine.VirtualizationEngineType
+import com.example.engine.VmAssetDownloadManager
+import com.example.engine.VmAssetId
+import com.example.ui.theme.OsVisualTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class ExampleUnitTest {
+    @Test
+    fun `verify aarch64 qemu command builder with gicv3 virgl opengl xhci qga rtc and safe audiodev`() {
+        val vm = VirtualMachineEntity(
+            name = "Debian ARM64",
+            osFamily = "Linux",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 4,
+            ramLimitMb = 2048,
+            primaryImageUri = "content://com.android.externalstorage.documents/document/primary%3Adebian.qcow2",
+            primaryImageName = "debian.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 4_000_000_000L,
+            driverIsoUri = "content://drivers.iso",
+            driverIsoName = "drivers.iso",
+            uefiBiosUri = "content://QEMU_EFI.fd",
+            uefiBiosName = "QEMU_EFI.fd",
+            useKvmIfAvailable = true,
+            displayBackend = "VNC",
+            displayPort = 5900,
+            vGpuEnabled = true,
+            virglOpenGlEs = true,
+            gpuAccelMode = "VIRGL_OPENGL_ES",
+            displayResolution = "1280x720",
+            ethernetEnabled = true,
+            portForwardRules = "tcp::2222-:22,tcp::8080-:80",
+            sharedFolderUri = "content://shared",
+            sharedFolderName = "SharedDocs",
+            sharedFolderMode = "virtio-9p",
+            audioBackend = "AAudio", // Should be safely ignored because QEMU does not compile aaudio
+            audioDevice = "virtio-sound-pci",
+            performancePreset = "TURBO_MAX",
+            tcgTbSizeMb = 1024,
+            diskCacheMode = "unsafe",
+            diskAioMode = "threads",
+            ioThreadEnabled = true,
+            virtioMultiQueue = true,
+            virtioRngEnabled = true,
+            virtioBalloonEnabled = true,
+            usbXhciEnabled = true,
+            guestAgentEnabled = true,
+            virtioInputEnabled = true,
+            gicVersion = 3,
+            rtcHostClock = true,
+            cpuExtraFlags = "pmu=off",
+            customCliFlags = "-no-reboot"
+        )
+
+        val tcgCmd = QemuCommandBuilder.buildCommand(
+            vm = vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/proc/self/fd/42",
+            driverIsoPath = "/proc/self/fd/43",
+            uefiBiosPath = "/proc/self/fd/44",
+            sharedFolderHostPath = "/storage/emulated/0/Download",
+            qmpSocketPath = "/data/data/com.example/files/qmp.sock",
+            guestAgentSocketPath = "/data/data/com.example/files/qga.sock",
+            qemuShareDirPath = "/data/data/com.example/files/qemu-share"
+        )
+
+        assertTrue(tcgCmd[0].endsWith("libqemu-system-aarch64.so"))
+        assertTrue(tcgCmd.contains("-L"))
+        assertTrue(tcgCmd.contains("/data/data/com.example/files/qemu-share"))
+        assertTrue(tcgCmd.contains("-accel"))
+        assertTrue(tcgCmd.any { it.startsWith("tcg,thread=multi,tb-size=") })
+        assertTrue(tcgCmd.contains("-machine"))
+        assertTrue(tcgCmd.contains("virt,gic-version=3,highmem=on,its=on,acpi=on"))
+        assertTrue(tcgCmd.contains("-cpu"))
+        assertTrue(tcgCmd.any { it.contains("cortex-a76") && it.contains("pmu=off") })
+        val maxCpuCmd = QemuCommandBuilder.buildCommand(
+            vm = vm.copy(cpuModel = "max"),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/proc/self/fd/42"
+        )
+        assertTrue(maxCpuCmd.any { it.contains("pauth=off") && it.contains("sve=off") && it.contains("pmu=off") })
+        assertTrue(com.example.engine.ProcTelemetryReader.recommendedTcgCores() in 2..4)
+        assertTrue(tcgCmd.contains("-smp"))
+        assertTrue(tcgCmd.contains("4,sockets=1,cores=4,threads=1"))
+        assertTrue(tcgCmd.contains("-m"))
+        assertTrue(tcgCmd.contains("2048M"))
+        assertTrue(tcgCmd.contains("-bios"))
+        assertTrue(tcgCmd.contains("/proc/self/fd/44"))
+        assertTrue(tcgCmd.contains("iothread,id=iothread0"))
+        assertTrue(tcgCmd.contains("virtio-scsi-pci,id=scsi0,iothread=iothread0,num_queues=4"))
+        assertTrue(tcgCmd.contains("file=/proc/self/fd/42,format=qcow2,if=none,id=drive0,cache=unsafe,aio=threads,discard=unmap,detect-zeroes=unmap"))
+        assertTrue(tcgCmd.contains("virtio-blk-pci,drive=drive0,bootindex=2,iothread=iothread0,num-queues=4"))
+        assertTrue(tcgCmd.contains("virtio-rng-pci,rng=rng0"))
+        assertTrue(tcgCmd.contains("virtio-balloon-pci"))
+        assertTrue(tcgCmd.contains("virtio-gpu-pci,edid=on,max_outputs=1,xres=1280,yres=720"))
+        assertFalse(tcgCmd.contains("egl-headless,gl=es"))
+        assertTrue(tcgCmd.contains("user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::8080-:80"))
+        assertTrue(tcgCmd.contains("virtio-net-pci,netdev=net0"))
+        assertTrue(tcgCmd.contains("local,id=fsdev0,path=/storage/emulated/0/Download,security_model=none"))
+        assertTrue(tcgCmd.contains("virtio-9p-pci,fsdev=fsdev0,mount_tag=hostshare"))
+        assertTrue(tcgCmd.contains("qemu-xhci,id=xhci"))
+        assertTrue(tcgCmd.contains("virtio-keyboard-pci"))
+        assertTrue(tcgCmd.contains("virtio-tablet-pci"))
+        assertTrue(tcgCmd.contains("virtserialport,chardev=qga0,name=org.qemu.guest_agent.0"))
+        assertTrue(tcgCmd.contains("-rtc"))
+        assertTrue(tcgCmd.contains("base=localtime,clock=host"))
+        assertFalse(tcgCmd.contains("aaudio,id=snd0"))
+        assertTrue(tcgCmd.contains("-qmp"))
+        assertTrue(tcgCmd.contains("unix:/data/data/com.example/files/qmp.sock,server,nowait"))
+        assertTrue(tcgCmd.contains("-vnc"))
+        assertTrue(tcgCmd.contains("127.0.0.1:0"))
+        assertTrue(tcgCmd.contains("-no-reboot"))
+    }
+
+    @Test
+    fun `verify snapdragon x2 elite and project renegade woa profiles with nvme e1000e and acpi`() {
+        val snapdragonX2Vm = VirtualMachineEntity(
+            name = "Windows 11 ARM64 X2 Elite",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 6,
+            ramLimitMb = 3072,
+            primaryImageUri = "/data/files/disks/win11.qcow2",
+            primaryImageName = "win11.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 64_000_000_000L,
+            cpuModel = "SNAPDRAGON_X2_ELITE",
+            vgaCard = "virtio-gpu-pci",
+            enable3dAcceleration = true,
+            nicModel = "e1000e",
+            storageController = "nvme",
+            usbController = "qemu-xhci",
+            hidDeviceMode = "VIRTIO_AND_USB",
+            audioDevice = "intel-hda",
+            nativeSpeedMode = true
+        )
+        val cmd = QemuCommandBuilder.buildCommand(
+            vm = snapdragonX2Vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/data/files/disks/win11.qcow2",
+            driverIsoPath = "/data/files/isos/Windows11_Client_arm64.iso",
+            uefiBiosPath = "/data/files/qemu-share/edk2-aarch64-code.fd",
+            qemuShareDirPath = "/data/files/qemu-share"
+        )
+        assertTrue(cmd.contains("virt,gic-version=3,highmem=on,its=on,acpi=on"))
+        assertTrue(cmd.any { it.contains("Qualcomm") && it.contains("Snapdragon X2 Elite") })
+        assertTrue(cmd.contains("nvme,serial=SNAPVMNVME01,id=nvme0"))
+        assertTrue(cmd.contains("nvme-ns,drive=drive0,bus=nvme0,bootindex=2"))
+        assertTrue(cmd.contains("usb-storage,drive=cdrom0,bus=xhci.0,removable=on,bootindex=1"))
+        assertTrue(cmd.contains("usb-tablet,bus=xhci.0"))
+        assertTrue(cmd.contains("usb-kbd,bus=xhci.0"))
+        assertFalse(cmd.contains("virtio-keyboard-pci"))
+        assertFalse(cmd.contains("virtio-tablet-pci"))
+        assertTrue(cmd.contains("ramfb"))
+        assertTrue(cmd.contains("e1000e,netdev=net0,romfile="))
+        assertTrue(cmd.contains("intel-hda"))
+        assertTrue(cmd.contains("-L"))
+
+        val renegadeVm = snapdragonX2Vm.copy(
+            name = "Renegade WoA SDM845",
+            cpuModel = "RENEGADE_SDM845",
+            vgaCard = "ramfb"
+        )
+        val renegadeCmd = QemuCommandBuilder.buildCommand(
+            vm = renegadeVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/data/files/disks/win11.qcow2",
+            uefiBiosPath = "/data/files/qemu-share/edk2-aarch64-code.fd",
+            qemuShareDirPath = "/data/files/qemu-share"
+        )
+        assertTrue(renegadeCmd.any { it.contains("Project Renegade") })
+        assertTrue(renegadeCmd.contains("ramfb"))
+    }
+
+    @Test
+    fun `verify bios bootloader direct kernel vulkan venus and x86_64 audio sdl2 spice builders`() {
+        assertTrue(QemuCommandBuilder.VM_PRESETS.size >= 8)
+        assertEquals(OsVisualTheme.SNAPVM_CYBER, OsVisualTheme.fromId("SNAPVM_CYBER"))
+        assertEquals(OsVisualTheme.UBUNTU_YARU, OsVisualTheme.fromId("UBUNTU_YARU"))
+        assertTrue(VmAssetId.SEABIOS_FIRMWARE.defaultUrl.startsWith("https://"))
+        assertTrue(VmAssetId.VIRTIO_WIN_DRIVER_ISO.defaultUrl.startsWith("https://"))
+
+        val x86SeaBiosVm = VirtualMachineEntity(
+            name = "Alpine x86_64 SeaBIOS + Venus",
+            osFamily = "Linux",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 2,
+            ramLimitMb = 1024,
+            primaryImageUri = "/sdcard/alpine.iso",
+            primaryImageName = "alpine.iso",
+            primaryImageFormat = "ISO",
+            primaryImageSizeBytes = 200_000_000L,
+            useKvmIfAvailable = true,
+            displayBackend = "SDL2",
+            displayPort = 5900,
+            vGpuEnabled = true,
+            virglOpenGlEs = true,
+            gpuAccelMode = "VULKAN_VENUS",
+            displayResolution = "1920x1080",
+            bootloaderMode = "SEABIOS_LEGACY",
+            bootOrder = "dc",
+            bootMenuEnabled = true,
+            kernelCmdline = "console=ttyS0 quiet",
+            ethernetEnabled = false,
+            audioBackend = "sdl",
+            audioDevice = "intel-hda",
+            cpuExtraFlags = ""
+        )
+
+        val kvmCmd = QemuCommandBuilder.buildCommand(
+            vm = x86SeaBiosVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = true,
+            primaryImagePath = "/sdcard/alpine.iso",
+            uefiBiosPath = "/data/files/assets/bios-256k.bin",
+            kernelPath = "/sdcard/vmlinuz",
+            initrdPath = "/sdcard/initramfs.gz",
+            dtbPath = "/sdcard/board.dtb"
+        )
+
+        assertTrue(kvmCmd[0].endsWith("libqemu-system-x86_64.so"))
+        assertTrue(kvmCmd.contains("kvm,kernel-irqchip=on"))
+        assertTrue(kvmCmd.contains("q35,hpet=off"))
+        assertTrue(kvmCmd.contains("-bios"))
+        assertTrue(kvmCmd.contains("/data/files/assets/bios-256k.bin"))
+        assertTrue(kvmCmd.contains("-boot"))
+        assertTrue(kvmCmd.contains("order=dc,menu=on,splash-time=3000"))
+        assertTrue(kvmCmd.contains("-kernel"))
+        assertTrue(kvmCmd.contains("/sdcard/vmlinuz"))
+        assertTrue(kvmCmd.contains("-initrd"))
+        assertTrue(kvmCmd.contains("/sdcard/initramfs.gz"))
+        assertTrue(kvmCmd.contains("-dtb"))
+        assertTrue(kvmCmd.contains("/sdcard/board.dtb"))
+        assertTrue(kvmCmd.contains("-append"))
+        assertTrue(kvmCmd.contains("console=ttyS0 quiet"))
+        assertTrue(kvmCmd.contains("virtio-gpu-pci,edid=on,max_outputs=1,xres=1920,yres=1080"))
+        assertTrue(kvmCmd.contains("none,id=snd0"))
+        assertTrue(kvmCmd.contains("intel-hda"))
+        assertFalse(kvmCmd.contains("virtio-net-pci,netdev=net0"))
+        assertEquals("libqemu-system-x86_64.so", QemuCommandBuilder.binaryFileNameForArch("x86_64"))
+        assertEquals("libqemu-system-i386.so", QemuCommandBuilder.binaryFileNameForArch("i386"))
+
+        val winX64Vm = VirtualMachineEntity(
+            name = "Windows 10 x64 Speed",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            primaryImageUri = "/sdcard/win10.qcow2",
+            primaryImageName = "win10.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32_000_000_000L,
+            ramPreallocEnabled = true,
+            noHpetOnX86 = true,
+            hyperVEnlightenments = true,
+            cpuExtraFlags = "+topoext"
+        )
+        val winCmd = QemuCommandBuilder.buildCommand(
+            vm = winX64Vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/win10.qcow2"
+        )
+        assertTrue(winCmd.contains("-mem-prealloc"))
+        assertTrue(winCmd.contains("q35,hpet=off"))
+        assertFalse(winCmd.contains("-no-hpet"))
+        assertTrue(winCmd.any { it.contains("max,l3-cache=on,migratable=off,+topoext,hv-relaxed,hv-spinlocks=0x1fff,hv-vapic,hv-time") })
+        val (fastCores, maskHex) = com.example.engine.ProcTelemetryReader.readPerformanceCpuMask()
+        assertTrue(fastCores.isNotEmpty())
+        assertTrue(maskHex.startsWith("0x"))
+
+        val i386Vm = x86SeaBiosVm.copy(
+            architecture = QemuCommandBuilder.ARCH_I386,
+            displayBackend = "SPICE",
+            displayPort = 5930,
+            gpuAccelMode = "VIRTIO_2D",
+            virglOpenGlEs = false
+        )
+        val i386Cmd = QemuCommandBuilder.buildCommand(
+            vm = i386Vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/alpine.iso"
+        )
+        assertTrue(i386Cmd[0].endsWith("libqemu-system-i386.so"))
+        assertTrue(i386Cmd.contains("pc,hpet=off"))
+        assertTrue(i386Cmd.contains("-spice"))
+        assertTrue(i386Cmd.contains("port=5930,addr=127.0.0.1,disable-ticketing=on"))
+    }
+
+    @Test
+    fun `verify multi-engine registry process environment bochs tinyemu box64 and sha256 verifier`() {
+        assertEquals(5, VirtualizationEngineRegistry.allEngines.size)
+        assertEquals(
+            VirtualizationEngineType.AVF_CROSVM,
+            VirtualizationEngineRegistry.getEngine("AVF_CROSVM").engineId
+        )
+
+        val tmpDir = File(System.getProperty("java.io.tmpdir"), "snapvm_test_cache")
+        val homeDir = File(System.getProperty("java.io.tmpdir"), "snapvm_test_home")
+        tmpDir.mkdirs()
+        homeDir.mkdirs()
+        val baseEnv = NativeProcessEnvironment.buildBaseEnvironment(
+            nativeLibraryDir = "/data/app/com.example/lib/arm64",
+            cacheDir = tmpDir,
+            filesDir = homeDir
+        )
+        assertEquals("/data/app/com.example/lib/arm64", baseEnv["LD_LIBRARY_PATH"])
+        assertFalse((baseEnv["LD_LIBRARY_PATH"] ?: "").contains("/vendor/lib64"))
+        assertEquals(tmpDir.absolutePath, baseEnv["TMPDIR"])
+        assertEquals(homeDir.absolutePath, baseEnv["HOME"])
+
+        val sampleVm = VirtualMachineEntity(
+            name = "FreeDOS Bochs",
+            osFamily = "Other",
+            engineType = VirtualizationEngineType.BOCHS,
+            architecture = "i386",
+            cpuCores = 2,
+            ramLimitMb = 256,
+            primaryImageUri = "/sdcard/freedos.img",
+            primaryImageName = "freedos.img",
+            primaryImageFormat = "IMG",
+            primaryImageSizeBytes = 64_000_000L
+        )
+        val bochsCfg = BochsVirtualizationEngine().generateBochsrcContent(
+            vm = sampleVm,
+            primaryImagePath = "/sdcard/freedos.img",
+            driverIsoPath = "/sdcard/virtio-win.iso",
+            uefiBiosPath = null
+        )
+        assertTrue(bochsCfg.contains("megs: 256"))
+        assertTrue(bochsCfg.contains("ata0-master: type=disk, path=\"/sdcard/freedos.img\""))
+
+        val temuCfg = TinyEmuVirtualizationEngine().generateTinyEmuConfig(
+            vm = sampleVm.copy(engineType = VirtualizationEngineType.TINYEMU, architecture = "riscv64"),
+            primaryImagePath = "/sdcard/riscv_rootfs.img",
+            uefiBiosPath = "/sdcard/bbl.bin",
+            sharedFolderHostPath = "/sdcard/Download"
+        )
+        assertTrue(temuCfg.contains("machine: \"riscv64\""))
+        assertTrue(temuCfg.contains("drive0: { file: \"/sdcard/riscv_rootfs.img\" }"))
+
+        val box64Env = Box64FexTranslationEngine().buildTurnipZinkBox64Env(
+            nativeLibraryDir = "/data/app/com.example/lib/arm64",
+            cacheDir = tmpDir,
+            filesDir = homeDir,
+            enableTurnipZink = true
+        )
+        assertEquals("1", box64Env["BOX64_DYNAREC"])
+        assertEquals("zink", box64Env["MESA_LOADER_DRIVER_OVERRIDE"])
+        assertEquals("zink", box64Env["GALLIUM_DRIVER"])
+
+        val shaTestFile = File(tmpDir, "test_firmware.fd")
+        shaTestFile.writeText("SnapVM-UEFI-Firmware-Test-Payload")
+        val digest = VmAssetDownloadManager.computeFileSha256(shaTestFile)
+        assertEquals(64, digest.length)
+        shaTestFile.delete()
+    }
+
+    @Test
+    fun `verify 12 bios modes youtube live audio and x86 i386 to arm64 translation`() {
+        assertTrue(QemuCommandBuilder.BOOTLOADER_MODES.size >= 12)
+        assertTrue(QemuCommandBuilder.VM_PRESETS.any { it.id == "YOUTUBE_MEDIA_TURBO" })
+        assertTrue(QemuCommandBuilder.VM_PRESETS.any { it.id == "X86_TO_ARM64_TRANSLATOR" })
+
+        val ytVm = VirtualMachineEntity(
+            name = "YouTube 120 FPS Turbo",
+            osFamily = "Linux",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 6,
+            ramLimitMb = 3072,
+            primaryImageUri = "/sdcard/debian.qcow2",
+            primaryImageName = "debian.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 16_000_000_000L,
+            displayResolution = "960x540",
+            audioBackend = "android_live",
+            audioDevice = "intel-hda",
+            bootloaderMode = "UEFI_EDK2_SECURE",
+            nativeSpeedMode = true
+        )
+        val ytCmd = QemuCommandBuilder.buildCommand(
+            vm = ytVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/debian.qcow2",
+            audioStreamWavPath = "/data/cache/snapvm_audio_1.wav"
+        )
+        assertTrue(ytCmd.contains("virtio-gpu-pci,edid=on,max_outputs=1,xres=960,yres=540"))
+        assertTrue(ytCmd.contains("wav,id=snd0,path=/data/cache/snapvm_audio_1.wav,out.fixed-settings=on,out.frequency=44100,out.channels=2,out.format=s16"))
+        assertTrue(ytCmd.contains("intel-hda"))
+
+        val i386DynarecVm = VirtualMachineEntity(
+            name = "i386 to ARM64",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_I386,
+            cpuCores = 4,
+            ramLimitMb = 2048,
+            primaryImageUri = "/sdcard/win32.qcow2",
+            primaryImageName = "win32.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 8_000_000_000L,
+            cpuModel = "X86_ARM64_DYNAREC",
+            bootloaderMode = "UEFI_I386_32BIT",
+            nativeSpeedMode = true
+        )
+        val i386Cmd = QemuCommandBuilder.buildCommand(
+            vm = i386DynarecVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/win32.qcow2"
+        )
+        assertTrue(i386Cmd.any { it.contains("max,l3-cache=on,migratable=off") })
+        assertTrue(i386Cmd.contains("PIIX4_PM.disable_s3=1"))
+    }
+
+    @Test
+    fun `verify vectras cvbi archive importer and open source arm bios assets`() {
+        assertTrue(VmAssetId.ARM64_UEFI_VARS.defaultUrl.startsWith("https://"))
+        assertTrue(VmAssetId.ARM32_UEFI_FIRMWARE.defaultUrl.startsWith("https://"))
+        assertTrue(VmAssetId.ALPINE_VIRT_ARM64_ISO.defaultUrl.startsWith("https://"))
+        assertTrue(VmAssetId.DEBIAN_NOCLOUD_ARM64_QCOW2.defaultUrl.startsWith("https://"))
+        assertTrue(VmAssetId.TINYCORE_PURE64_GUI_ISO.hasGuiDesktop)
+        assertTrue(VmAssetId.FEDORA_LXQT_ARM64_ISO.hasGuiDesktop)
+        assertTrue(VmAssetId.UBUNTU_DESKTOP_ARM64_ISO.hasGuiDesktop)
+        assertTrue(VmAssetId.DEBIAN_LIVE_XFCE_X64_ISO.hasGuiDesktop)
+        assertTrue(VmAssetId.downloadableVmEntries.size >= 12)
+        assertTrue(VmAssetId.downloadableVmEntries.all { it.defaultUrl.startsWith("https://") })
+
+        val tinyCoreVm = VirtualMachineEntity(
+            name = "TinyCorePure64 GUI",
+            osFamily = "Linux",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 2,
+            ramLimitMb = 1024,
+            primaryImageUri = "/data/files/assets/TinyCorePure64-current.iso",
+            primaryImageName = "TinyCorePure64-current.iso",
+            primaryImageFormat = "ISO",
+            primaryImageSizeBytes = 41_943_040L,
+            bootloaderMode = "SEABIOS_LEGACY",
+            vgaCard = "std",
+            storageController = "ide",
+            hidDeviceMode = "USB_TABLET_KBD"
+        )
+        val tinyCoreCmd = QemuCommandBuilder.buildCommand(
+            vm = tinyCoreVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/data/files/assets/TinyCorePure64-current.iso",
+            uefiBiosPath = "/data/files/qemu-share/bios-256k.bin"
+        )
+        assertTrue(tinyCoreCmd.contains("ide-cd,drive=cd0,bootindex=1"))
+        assertTrue(tinyCoreCmd.contains("-vga"))
+        assertTrue(tinyCoreCmd.contains("std"))
+
+        // Build a real synthetic Vectras VM .cvbi ZIP archive in memory (with a Zip-Slip entry to ensure it is safely ignored)
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("../evil_escape.txt"))
+            zos.write("blocked".toByteArray())
+            zos.closeEntry()
+
+            zos.putNextEntry(java.util.zip.ZipEntry("rom-data.json"))
+            val romJson = """
+                {
+                  "title": "Windows 11 ARM64 Vectras",
+                  "arch": "ARM64",
+                  "drive": "win11_disk.qcow2",
+                  "cdrom": "win11_setup.iso",
+                  "qemu": "-m 3072 -smp 6 -vga virtio",
+                  "author": "Vectras Community"
+                }
+            """.trimIndent()
+            zos.write(romJson.toByteArray())
+            zos.closeEntry()
+
+            zos.putNextEntry(java.util.zip.ZipEntry("win11_disk.qcow2"))
+            zos.write(byteArrayOf('Q'.code.toByte(), 'F'.code.toByte(), 'I'.code.toByte(), 0xFB.toByte(), 0, 0, 0, 3))
+            zos.closeEntry()
+
+            zos.putNextEntry(java.util.zip.ZipEntry("win11_setup.iso"))
+            zos.write(ByteArray(2048))
+            zos.closeEntry()
+        }
+
+        val outDir = File(System.getProperty("java.io.tmpdir"), "snapvm_cvbi_test_${System.currentTimeMillis()}")
+        try {
+            val result = com.example.engine.VectrasCvbiImporter.importFromStream(
+                inputStream = java.io.ByteArrayInputStream(baos.toByteArray()),
+                archiveDisplayName = "Win11_ARM64.cvbi",
+                targetDir = outDir
+            )
+            assertTrue(result.hasRomDataJson)
+            assertEquals("Windows 11 ARM64 Vectras", result.vm.name)
+            assertEquals(QemuCommandBuilder.ARCH_AARCH64, result.vm.architecture)
+            assertEquals("Windows", result.vm.osFamily)
+            assertEquals(3072, result.vm.ramLimitMb)
+            assertEquals(6, result.vm.cpuCores)
+            assertEquals("QCOW2", result.vm.primaryImageFormat)
+            assertEquals("win11_disk.qcow2", result.vm.primaryImageName)
+            assertEquals("win11_setup.iso", result.vm.driverIsoName)
+            assertEquals("ramfb", result.vm.vgaCard)
+            assertEquals("nvme", result.vm.storageController)
+            assertFalse(File(outDir.parentFile, "evil_escape.txt").exists())
+        } finally {
+            outDir.deleteRecursively()
+        }
+
+        val qmpSpace = com.example.engine.QmpClient.buildSendKeyJson(listOf("spc"), 160)
+        assertEquals(
+            """{"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"spc"}],"hold-time":160}}""",
+            qmpSpace
+        )
+        val qmpCad = com.example.engine.QmpClient.buildSendKeyJson(listOf("ctrl", "alt", "delete"), 150)
+        assertTrue(qmpCad.contains(""""data":"ctrl""""))
+        assertTrue(qmpCad.contains(""""data":"delete""""))
+        assertTrue(qmpCad.contains(""""hold-time":150"""))
+    }
+
+    @Test
+    fun `verify qubevm keysym unicode map pointer acceleration pflash x86 and hardware options`() {
+        // 1. KeySymMap Unicode & X11 keysym mapping
+        assertEquals('A'.code, com.example.engine.KeySymMap.unicodeToKeysym('A'.code))
+        assertEquals(0x06E1, com.example.engine.KeySymMap.unicodeToKeysym(0x0410)) // Cyrillic A
+        assertEquals(0x05C7, com.example.engine.KeySymMap.unicodeToKeysym(0x0627)) // Arabic Alef
+        assertEquals(0x04B1, com.example.engine.KeySymMap.unicodeToKeysym(0x30A2)) // Katakana A (XK_kana_a)
+        assertEquals(0x04B2, com.example.engine.KeySymMap.unicodeToKeysym(0x30A4)) // Katakana I (XK_kana_i)
+        assertEquals(0x0101F600, com.example.engine.KeySymMap.unicodeToKeysym(0x1F600)) // Direct Unicode keysym fallback
+
+        // 2. Sub-pixel PointerAcceleration remainder carry-over
+        val accel = com.example.engine.PointerAcceleration(0.7f)
+        assertEquals(0f, accel.updateDx(1f), 0.001f) // accum = 0.7 -> 0 px, remainder = 0.7
+        assertEquals(1f, accel.updateDx(1f), 0.001f) // accum = 1.4 -> 1 px, remainder = 0.4
+        assertEquals(0f, accel.updateDy(-1f), 0.001f) // accum = -0.7 -> 0 px
+        assertEquals(-1f, accel.updateDy(-1f), 0.001f) // accum = -1.4 -> -1 px
+        accel.clear()
+
+        // 3. QubeVM ROM assets
+        assertTrue(VmAssetId.QUBE_ARM_EFI_FIRMWARE.defaultUrl.startsWith("https://"))
+        assertTrue(VmAssetId.QUBE_ARM_VARS_FIRMWARE.defaultUrl.startsWith("https://"))
+        assertTrue(VmAssetId.QUBE_X86_EFI_FIRMWARE.defaultUrl.startsWith("https://"))
+        assertEquals("a,,b.qcow2", QemuCommandBuilder.escapeQemuOpt("a,b.qcow2"))
+
+        // 4. x86_64 pflash NVRAM + -overcommit mem-lock=off + -vga none for device-backed GPU + ich9-intel-hda
+        val tmpDir = File(System.getProperty("java.io.tmpdir"), "snapvm_qube_test_${System.currentTimeMillis()}")
+        tmpDir.mkdirs()
+        try {
+            val x86Code = File(tmpDir, "QUBE_x86_EFI.fd").apply {
+                java.io.RandomAccessFile(this, "rw").use { it.setLength(3_653_632L) }
+            }
+            val x86Vars = File(tmpDir, "vm_99_x86_64_vars.fd").apply {
+                java.io.RandomAccessFile(this, "rw").use { it.setLength(540_672L) }
+            }
+            val x86UefiVm = VirtualMachineEntity(
+                name = "QubeVM x86_64 UEFI",
+                osFamily = "Linux",
+                engineType = VirtualizationEngineType.QEMU,
+                architecture = QemuCommandBuilder.ARCH_X86_64,
+                cpuCores = 4,
+                ramLimitMb = 2048,
+                primaryImageUri = "/sdcard/my,disk.qcow2",
+                primaryImageName = "my,disk.qcow2",
+                primaryImageFormat = "QCOW2",
+                primaryImageSizeBytes = 10_000_000_000L,
+                bootloaderMode = "UEFI_QUBE_EDK2",
+                cpuModel = "Skylake-Client",
+                vgaCard = "virtio-gpu-pci",
+                enable3dAcceleration = false,
+                audioDevice = "ich9-intel-hda"
+            )
+            val x86Cmd = QemuCommandBuilder.buildCommand(
+                vm = x86UefiVm,
+                nativeLibraryDir = "/data/app/lib/arm64",
+                kvmAccessible = false,
+                primaryImagePath = "/sdcard/my,disk.qcow2",
+                uefiBiosPath = x86Code.absolutePath,
+                uefiVarsPath = x86Vars.absolutePath
+            )
+            assertTrue(x86Cmd.contains("-overcommit"))
+            assertTrue(x86Cmd.contains("mem-lock=off"))
+            assertTrue(x86Cmd.contains("if=pflash,format=raw,unit=0,readonly=on,file=${x86Code.absolutePath}"))
+            assertTrue(x86Cmd.contains("if=pflash,format=raw,unit=1,file=${x86Vars.absolutePath}"))
+            assertTrue(x86Cmd.any { it.contains("file=/sdcard/my,,disk.qcow2,format=qcow2") })
+            assertTrue(x86Cmd.contains("-vga"))
+            assertTrue(x86Cmd.contains("none"))
+            assertTrue(x86Cmd.contains("ich9-intel-hda"))
+            assertTrue(x86Cmd.any { it.startsWith("Skylake-Client") })
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        // 5. ARM64 cortex-a78ae + VIRTIO_MMIO_ARM64
+        val armMmioVm = VirtualMachineEntity(
+            name = "ARM64 MMIO",
+            osFamily = "Linux",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 4,
+            ramLimitMb = 2048,
+            primaryImageUri = "/sdcard/debian.qcow2",
+            primaryImageName = "debian.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 8_000_000_000L,
+            cpuModel = "cortex-a78ae",
+            hidDeviceMode = "VIRTIO_MMIO_ARM64"
+        )
+        val armCmd = QemuCommandBuilder.buildCommand(
+            vm = armMmioVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/debian.qcow2"
+        )
+        assertTrue(armCmd.any { it.startsWith("cortex-a78ae") })
+        assertTrue(armCmd.contains("virtio-keyboard-device"))
+        assertTrue(armCmd.contains("virtio-tablet-device"))
+
+        // 6. Serial console ANSI escape stripper for ttyAMA0 prompt streams
+        val rawAnsi = "\u001B[0;32m[  OK  ]\u001B[0m Reached target Multi-User System.\r\ndebian login: "
+        assertEquals(
+            "[  OK  ] Reached target Multi-User System.\r\ndebian login: ",
+            com.example.engine.QemuProcessManager.stripAnsiControlSequences(rawAnsi)
+        )
+    }
+
+    @Test
+    fun `ballistic pointer acceleration viewport mapping and windows 7 usb tablet work cleanly`() {
+        // 1. Ballistic gain gives steady precision on micro-nudges and smooth acceleration on fast swipes
+        val slowGain = com.example.engine.PointerAcceleration.ballisticGain(0.10f)
+        val mediumGain = com.example.engine.PointerAcceleration.ballisticGain(0.80f)
+        val fastGain = com.example.engine.PointerAcceleration.ballisticGain(2.60f)
+        assertEquals(0.62f, slowGain, 0.001f)
+        assertTrue(mediumGain > slowGain && mediumGain < fastGain)
+        assertTrue(fastGain > 2.0f)
+
+        val accel = com.example.engine.PointerAcceleration(1.4f)
+        val (sx1, sy1) = accel.updateTrackpadDelta(
+            dxPx = 0.4f,
+            dyPx = 0.0f,
+            density = 3.0f,
+            fbWidth = 1280,
+            fbHeight = 720,
+            dtMs = 16L
+        )
+        val (sx2, sy2) = accel.updateTrackpadDelta(
+            dxPx = 30f,
+            dyPx = -15f,
+            density = 3.0f,
+            fbWidth = 1280,
+            fbHeight = 720,
+            dtMs = 8L
+        )
+        assertTrue(sx1 >= 0f && sy1 == 0f)
+        assertTrue(sx2 > 15f && sy2 < -5f)
+
+        // 2. FIT_ASPECT viewport mapping accounts for letterbox black bars accurately
+        val (vxCenter, vyCenter) = com.example.ui.screens.mapCanvasPointToFramebuffer(
+            touchX = 1200f,
+            touchY = 540f,
+            canvasWidth = 2400f,
+            canvasHeight = 1080f,
+            fbWidth = 800,
+            fbHeight = 600,
+            scalingMode = com.example.viewmodel.ResolutionScalingMode.FIT_ASPECT
+        )
+        assertTrue(vxCenter in 398..401)
+        assertTrue(vyCenter in 298..301)
+
+        // Touching inside left black letterbox bar clamps cleanly to edge (x = 0)
+        val (vxLeftBar, vyMid) = com.example.ui.screens.mapCanvasPointToFramebuffer(
+            touchX = 100f,
+            touchY = 540f,
+            canvasWidth = 2400f,
+            canvasHeight = 1080f,
+            fbWidth = 800,
+            fbHeight = 600,
+            scalingMode = com.example.viewmodel.ResolutionScalingMode.FIT_ASPECT
+        )
+        assertEquals(0, vxLeftBar)
+        assertTrue(vyMid in 298..301)
+
+        // 3. Legacy Windows 7 x86_64 VM routes xHCI -> piix3-usb-uhci so usb-tablet binds natively
+        val win7Vm = VirtualMachineEntity(
+            name = "Windows 7 Ultimate x64",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 2048,
+            primaryImageUri = "/sdcard/win7.qcow2",
+            primaryImageName = "win7.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32_000_000_000L,
+            usbController = "qemu-xhci",
+            hidDeviceMode = "USB_TABLET_KBD"
+        )
+        val win7Cmd = QemuCommandBuilder.buildCommand(
+            vm = win7Vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/win7.qcow2"
+        )
+        assertTrue(win7Cmd.contains("piix3-usb-uhci,id=uhci"))
+        assertTrue(win7Cmd.contains("usb-tablet,bus=uhci.0"))
+        assertFalse(win7Cmd.contains("qemu-xhci,id=xhci"))
+    }
+
+    @Test
+    fun `older os disk controllers support sata ahci nvme classic scsi and legacy ide`() {
+        val baseVm = VirtualMachineEntity(
+            name = "Legacy Windows VM",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 2,
+            ramLimitMb = 1024,
+            primaryImageUri = "/sdcard/legacy.qcow2",
+            primaryImageName = "legacy.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 16_000_000_000L
+        )
+
+        // 1. SATA / AHCI attaches both HDD (ahci0.0) and installer ISO CD-ROM (ahci0.1) to ICH9 AHCI
+        val ahciCmd = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(storageController = "ahci"),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/legacy.qcow2",
+            driverIsoPath = "/sdcard/win7.iso"
+        )
+        assertTrue(ahciCmd.contains("ich9-ahci,id=ahci0"))
+        assertTrue(ahciCmd.contains("ide-hd,drive=drive0,bus=ahci0.0,bootindex=2"))
+        assertTrue(ahciCmd.contains("ide-cd,drive=cdrom0,bus=ahci0.1,id=scsi_cdrom0,bootindex=1"))
+
+        // 2. Classic LSI 53C895A SCSI for Windows 2000/XP/7/BSD
+        val lsiCmd = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(storageController = "lsi-scsi"),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/legacy.qcow2",
+            driverIsoPath = "/sdcard/xp.iso"
+        )
+        assertTrue(lsiCmd.contains("lsi53c895a,id=lsi0"))
+        assertTrue(lsiCmd.contains("scsi-hd,drive=drive0,bus=lsi0.0,bootindex=2"))
+        assertTrue(lsiCmd.contains("scsi-cd,drive=cdrom0,bus=lsi0.0,id=scsi_cdrom0,bootindex=1"))
+
+        // 3. MegaSAS and AMD PCscsi controllers
+        val megaCmd = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(storageController = "megasas"),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/legacy.qcow2"
+        )
+        assertTrue(megaCmd.contains("megasas,id=mega0"))
+        assertTrue(megaCmd.contains("scsi-hd,drive=drive0,bus=mega0.0,bootindex=2"))
+
+        val amdCmd = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(storageController = "am53c974"),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/legacy.qcow2"
+        )
+        assertTrue(amdCmd.contains("am53c974,id=amdscsi0"))
+        assertTrue(amdCmd.contains("scsi-hd,drive=drive0,bus=amdscsi0.0,bootindex=2"))
+
+        // 4. Legacy IDE on x86_64 automatically selects i440FX (`pc`) instead of q35 so ide.0 bus exists
+        val ideCmd = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(storageController = "ide"),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/legacy.qcow2",
+            driverIsoPath = "/sdcard/win98.iso"
+        )
+        assertTrue(ideCmd.any { it == "pc" || it.startsWith("pc,") })
+        assertFalse(ideCmd.any { it == "q35" || it.startsWith("q35,") })
+        assertTrue(ideCmd.contains("ide-hd,drive=drive0,bootindex=2"))
+        assertTrue(ideCmd.contains("ide-cd,drive=cdrom0,id=scsi_cdrom0,bootindex=1"))
+
+        // 5. NVMe & WIN7_CLASSIC_X64 preset check
+        val nvmeCmd = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(storageController = "nvme"),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/legacy.qcow2"
+        )
+        assertTrue(nvmeCmd.contains("nvme,serial=SNAPVMNVME01,id=nvme0"))
+        assertTrue(nvmeCmd.contains("nvme-ns,drive=drive0,bus=nvme0,bootindex=2"))
+
+        val win7Preset = QemuCommandBuilder.VM_PRESETS.first { it.id == "WIN7_CLASSIC_X64" }
+        assertEquals("ahci", win7Preset.storageController)
+        assertEquals("piix3-usb-uhci", win7Preset.usbController)
+    }
+}

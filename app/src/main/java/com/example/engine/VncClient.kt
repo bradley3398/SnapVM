@@ -1,0 +1,858 @@
+package com.example.engine
+
+import android.graphics.Bitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.Inflater
+
+sealed interface VncConnectionState {
+    data object Disconnected : VncConnectionState
+    data class Connecting(val host: String, val port: Int) : VncConnectionState
+    data class Connected(
+        val width: Int,
+        val height: Int,
+        val desktopName: String
+    ) : VncConnectionState
+    data class Error(val message: String) : VncConnectionState
+}
+
+/**
+ * High-Performance Pure-Kotlin RFB 3.8 / 3.3 VNC client tuned for 60 FPS YouTube & Desktop playback:
+ * - Zero-allocation double-buffered reusable Bitmaps (eliminates per-frame GC stalls)
+ * - Turbo Video 16-bit RGB565 mode using native C++ `Bitmap.copyPixelsFromBuffer` (50% less bandwidth, zero pixel-loop overhead)
+ * - TrueColor 32-bit ARGB_8888 mode with Zlib (encoding 6) + CopyRect (encoding 1) + Raw (encoding 0)
+ * - DesktopSize (-223) dynamic resize + LastRect (-224)
+ * - Live FPS telemetry counter + Bidirectional Clipboard sync (`ClientCutText` / `ServerCutText`)
+ */
+class VncClient(private val scope: CoroutineScope) {
+
+    private val _connectionState = MutableStateFlow<VncConnectionState>(VncConnectionState.Disconnected)
+    val connectionState: StateFlow<VncConnectionState> = _connectionState.asStateFlow()
+
+    private val _framebuffer = MutableStateFlow<ImageBitmap?>(null)
+    val framebuffer: StateFlow<ImageBitmap?> = _framebuffer.asStateFlow()
+
+    private val _currentFps = MutableStateFlow(0)
+    val currentFps: StateFlow<Int> = _currentFps.asStateFlow()
+
+    private val _targetFps = MutableStateFlow(60)
+    val targetFps: StateFlow<Int> = _targetFps.asStateFlow()
+
+    private val _turboVideoMode = MutableStateFlow(true)
+    val turboVideoMode: StateFlow<Boolean> = _turboVideoMode.asStateFlow()
+
+    private val _guestClipboardText = MutableStateFlow<String?>(null)
+    val guestClipboardText: StateFlow<String?> = _guestClipboardText.asStateFlow()
+
+    private var socket: Socket? = null
+    private var outStream: DataOutputStream? = null
+    private var readerJob: Job? = null
+    private var writerJob: Job? = null
+    @Volatile
+    private var writeChannel: Channel<suspend (DataOutputStream) -> Unit>? = null
+
+    private var lastHost: String = "127.0.0.1"
+    private var lastPort: Int = 5900
+
+    @Volatile
+    private var fbWidth: Int = 0
+
+    @Volatile
+    private var fbHeight: Int = 0
+
+    private data class PointerPacket(val buttonMask: Int, val x: Int, val y: Int)
+    private val latestMovePointer = AtomicReference<PointerPacket?>(null)
+    private val moveFlushScheduled = AtomicBoolean(false)
+    @Volatile
+    private var lastSentButtonMask: Int = 0
+    @Volatile
+    private var lastPointerX: Int = 320
+    @Volatile
+    private var lastPointerY: Int = 240
+    @Volatile
+    private var heldHardwareButtonMask: Int = 0
+
+    private val _activeButtonMask = MutableStateFlow(0)
+    val activeButtonMask: StateFlow<Int> = _activeButtonMask.asStateFlow()
+
+    fun setTurboVideoMode(enabled: Boolean) {
+        if (_turboVideoMode.value == enabled) return
+        _turboVideoMode.value = enabled
+        val isLive = _connectionState.value is VncConnectionState.Connected
+        if (isLive) {
+            connect(lastHost, lastPort, retryDurationMs = 5000L)
+        }
+    }
+
+    fun setTargetFps(fps: Int) {
+        _targetFps.value = fps.coerceIn(30, 120)
+    }
+
+    fun cycleTargetFps(): Int {
+        val next = when (_targetFps.value) {
+            30 -> 60
+            60 -> 90
+            90 -> 120
+            else -> 30
+        }
+        _targetFps.value = next
+        return next
+    }
+
+    fun toggleTurboVideoMode(): Boolean {
+        val next = !_turboVideoMode.value
+        setTurboVideoMode(next)
+        return next
+    }
+
+    fun connect(
+        host: String = "127.0.0.1",
+        port: Int = 5900,
+        retryDurationMs: Long = 10000L,
+        preserveLastFrame: Boolean = false
+    ) {
+        disconnect(clearFramebuffer = !preserveLastFrame)
+        lastHost = host
+        lastPort = port
+        _connectionState.value = VncConnectionState.Connecting(host, port)
+
+        val useRgb565 = _turboVideoMode.value
+        val sessionWriteChannel = Channel<suspend (DataOutputStream) -> Unit>(Channel.UNLIMITED)
+        writeChannel = sessionWriteChannel
+
+        readerJob = scope.launch(Dispatchers.IO) {
+            val inflater = Inflater()
+            try {
+                val startTimeMs = System.currentTimeMillis()
+                var sock: Socket? = null
+                var lastConnectError: Exception? = null
+
+                while (isActive && sock == null) {
+                    try {
+                        val candidate = Socket()
+                        candidate.tcpNoDelay = true
+                        candidate.receiveBufferSize = 512 * 1024
+                        candidate.soTimeout = 10000
+                        candidate.connect(InetSocketAddress(host, port), 1500)
+                        sock = candidate
+                    } catch (e: Exception) {
+                        lastConnectError = e
+                        val elapsed = System.currentTimeMillis() - startTimeMs
+                        if (elapsed >= retryDurationMs) {
+                            throw e
+                        }
+                        delay(350L)
+                    }
+                }
+
+                val connectedSocket = sock ?: throw (lastConnectError ?: IllegalStateException("VNC socket cancelled"))
+                socket = connectedSocket
+
+                val input = DataInputStream(BufferedInputStream(connectedSocket.getInputStream(), 262144))
+                val output = DataOutputStream(BufferedOutputStream(connectedSocket.getOutputStream(), 16384))
+                outStream = output
+
+                // 1. RFB ProtocolVersion handshake (12 bytes)
+                val versionBuf = ByteArray(12)
+                input.readFully(versionBuf)
+                val serverVersion = String(versionBuf, StandardCharsets.US_ASCII)
+                if (!serverVersion.startsWith("RFB ")) {
+                    throw IllegalStateException("Invalid RFB server banner: $serverVersion")
+                }
+                val is38 = serverVersion.contains("003.008")
+                output.write(
+                    (if (is38) "RFB 003.008\n" else "RFB 003.003\n").toByteArray(StandardCharsets.US_ASCII)
+                )
+                output.flush()
+
+                // 2. Security handshake (None = type 1)
+                if (is38) {
+                    val numSecTypes = input.readUnsignedByte()
+                    if (numSecTypes == 0) {
+                        val reasonLen = input.readInt().coerceIn(0, 1024)
+                        val reasonBytes = ByteArray(reasonLen)
+                        input.readFully(reasonBytes)
+                        throw IllegalStateException(String(reasonBytes, StandardCharsets.UTF_8))
+                    }
+                    val types = ByteArray(numSecTypes)
+                    input.readFully(types)
+                    if (!types.contains(1.toByte())) {
+                        throw IllegalStateException("VNC server requires unsupported authentication")
+                    }
+                    output.writeByte(1) // Security Type: None
+                    output.flush()
+
+                    val secResult = input.readInt()
+                    if (secResult != 0) {
+                        throw IllegalStateException("RFB security handshake rejected (code $secResult)")
+                    }
+                } else {
+                    val secType = input.readInt()
+                    if (secType != 1) {
+                        throw IllegalStateException("RFB 3.3 unsupported security type: $secType")
+                    }
+                }
+
+                // 3. ClientInit (shared-flag = 1)
+                output.writeByte(1)
+                output.flush()
+
+                // 4. ServerInit
+                var width = input.readUnsignedShort().coerceIn(64, 4096)
+                var height = input.readUnsignedShort().coerceIn(64, 4096)
+                fbWidth = width
+                fbHeight = height
+                lastPointerX = (width / 2).coerceIn(0, (width - 1).coerceAtLeast(0))
+                lastPointerY = (height / 2).coerceIn(0, (height - 1).coerceAtLeast(0))
+                heldHardwareButtonMask = 0
+                lastSentButtonMask = 0
+                _activeButtonMask.value = 0
+
+                val serverPixelFmt = ByteArray(16)
+                input.readFully(serverPixelFmt)
+
+                val nameLen = input.readInt().coerceIn(0, 512)
+                val nameBytes = ByteArray(nameLen)
+                input.readFully(nameBytes)
+                val desktopName = String(nameBytes, StandardCharsets.UTF_8).ifBlank { "QEMU VNC" }
+
+                // 5. SetPixelFormat:
+                // Turbo Video = 16-bit RGB565 little-endian (native Android Bitmap.Config.RGB_565 layout!)
+                // TrueColor = 32-bit BGRA little-endian (full 24-bit color)
+                output.writeByte(0) // Message Type 0: SetPixelFormat
+                output.write(ByteArray(3))
+                if (useRgb565) {
+                    output.writeByte(16) // bits-per-pixel
+                    output.writeByte(16) // depth
+                    output.writeByte(0) // little-endian
+                    output.writeByte(1) // true-colour
+                    output.writeShort(31) // red-max (5 bits)
+                    output.writeShort(63) // green-max (6 bits)
+                    output.writeShort(31) // blue-max (5 bits)
+                    output.writeByte(11) // red-shift
+                    output.writeByte(5) // green-shift
+                    output.writeByte(0) // blue-shift
+                } else {
+                    output.writeByte(32) // bits-per-pixel
+                    output.writeByte(24) // depth
+                    output.writeByte(0) // little-endian
+                    output.writeByte(1) // true-colour
+                    output.writeShort(255) // red-max
+                    output.writeShort(255) // green-max
+                    output.writeShort(255) // blue-max
+                    output.writeByte(16) // red-shift
+                    output.writeByte(8) // green-shift
+                    output.writeByte(0) // blue-shift
+                }
+                output.write(ByteArray(3))
+                output.flush()
+
+                // 6. SetEncodings:
+                // In Turbo Video mode over local loopback (127.0.0.1), uncompressed 16-bit Raw + CopyRect
+                // avoids zlib CPU overhead on both QEMU and Android so YouTube hits maximum FPS!
+                // In TrueColor 32-bit mode, include Zlib (6) for compressed desktop transfers.
+                output.writeByte(2) // Message Type 2: SetEncodings
+                output.writeByte(0) // padding
+                if (useRgb565) {
+                    output.writeShort(4)
+                    output.writeInt(1) // CopyRect
+                    output.writeInt(0) // Raw (zero-CPU-overhead native RGB565 blit!)
+                    output.writeInt(-223) // DesktopSize
+                    output.writeInt(-224) // LastRect
+                } else {
+                    output.writeShort(5)
+                    output.writeInt(1) // CopyRect
+                    output.writeInt(6) // Zlib
+                    output.writeInt(0) // Raw
+                    output.writeInt(-223) // DesktopSize
+                    output.writeInt(-224) // LastRect
+                }
+                output.flush()
+
+                _connectionState.value = VncConnectionState.Connected(width, height, desktopName)
+
+                val bmpConfig = if (useRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+                var bmpA = Bitmap.createBitmap(width, height, bmpConfig)
+                var bmpB = Bitmap.createBitmap(width, height, bmpConfig)
+                var imgA = bmpA.asImageBitmap()
+                var imgB = bmpB.asImageBitmap()
+                var useBufA = true
+
+                // Persistent backing stores (zero per-frame heap allocation!)
+                var rgb565Bytes = if (useRgb565) ByteArray(width * height * 2) else ByteArray(0)
+                var rgb565Buffer = ByteBuffer.wrap(rgb565Bytes)
+                var argb32Pixels = if (!useRgb565) IntArray(width * height) else IntArray(0)
+                var scratchRow = ByteArray(width * 4)
+                var zlibCompressed = ByteArray(65536)
+                var zlibUncompressed = ByteArray(65536)
+
+                // Initial full framebuffer request
+                sendFramebufferUpdateRequest(output, incremental = false, width = width, height = height)
+                connectedSocket.soTimeout = 30000
+
+                // Single ordered writer coroutine so KeyEvent down/up, PointerEvent, and UpdateRequests never race
+                writerJob?.cancel()
+                writerJob = launch(Dispatchers.IO) {
+                    try {
+                        for (task in sessionWriteChannel) {
+                            if (!isActive || connectedSocket.isClosed) break
+                            task(output)
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+
+                var framesInWindow = 0
+                var windowStartMs = System.currentTimeMillis()
+                var lastFramePublishNs = System.nanoTime()
+
+                while (isActive && !connectedSocket.isClosed) {
+                    val msgType = try {
+                        input.readUnsignedByte()
+                    } catch (_: SocketTimeoutException) {
+                        // Static screen (e.g. UEFI "Press any key" prompt or idle desktop): stay connected and probe incrementally
+                        sessionWriteChannel.trySend { out ->
+                            sendFramebufferUpdateRequest(out, incremental = true, width = width, height = height)
+                        }
+                        continue
+                    }
+                    when (msgType) {
+                        0 -> { // FramebufferUpdate
+                            input.readUnsignedByte() // padding
+                            val numRects = input.readUnsignedShort()
+                            var resizedThisUpdate = false
+                            var hadVisualRect = false
+
+                            for (r in 0 until numRects) {
+                                val rx = input.readUnsignedShort()
+                                val ry = input.readUnsignedShort()
+                                val rw = input.readUnsignedShort()
+                                val rh = input.readUnsignedShort()
+                                val encoding = input.readInt()
+
+                                when (encoding) {
+                                    0 -> { // Raw
+                                        hadVisualRect = true
+                                        if (useRgb565) {
+                                            val rowByteLen = rw * 2
+                                            if (rx == 0 && rw == width && ry >= 0 && ry + rh <= height) {
+                                                // Fastest path: contiguous bulk read directly into framebuffer array!
+                                                input.readFully(rgb565Bytes, ry * width * 2, rh * rowByteLen)
+                                            } else {
+                                                if (scratchRow.size < rowByteLen) scratchRow = ByteArray(rowByteLen)
+                                                val stride = width * 2
+                                                for (row in 0 until rh) {
+                                                    input.readFully(scratchRow, 0, rowByteLen)
+                                                    val destY = ry + row
+                                                    if (destY in 0 until height) {
+                                                        val copyCols = minOf(rw, width - rx).coerceAtLeast(0)
+                                                        if (copyCols > 0) {
+                                                            System.arraycopy(
+                                                                scratchRow,
+                                                                0,
+                                                                rgb565Bytes,
+                                                                destY * stride + rx * 2,
+                                                                copyCols * 2
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            val rowByteLen = rw * 4
+                                            if (scratchRow.size < rowByteLen) scratchRow = ByteArray(rowByteLen)
+                                            for (row in 0 until rh) {
+                                                input.readFully(scratchRow, 0, rowByteLen)
+                                                val destY = ry + row
+                                                if (destY in 0 until height) {
+                                                    val rowOff = destY * width
+                                                    val maxCol = minOf(rw, width - rx).coerceAtLeast(0)
+                                                    for (col in 0 until maxCol) {
+                                                        val bOff = col * 4
+                                                        val b = scratchRow[bOff].toInt() and 0xFF
+                                                        val g = scratchRow[bOff + 1].toInt() and 0xFF
+                                                        val rd = scratchRow[bOff + 2].toInt() and 0xFF
+                                                        argb32Pixels[rowOff + rx + col] =
+                                                            (0xFF shl 24) or (rd shl 16) or (g shl 8) or b
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    6 -> { // Zlib (RFC 6143 persistent zlib stream)
+                                        hadVisualRect = true
+                                        val compLen = input.readInt().coerceIn(0, 32 * 1024 * 1024)
+                                        if (zlibCompressed.size < compLen) {
+                                            zlibCompressed = ByteArray(compLen)
+                                        }
+                                        input.readFully(zlibCompressed, 0, compLen)
+
+                                        val bpp = if (useRgb565) 2 else 4
+                                        val expectedBytes = rw * rh * bpp
+                                        if (zlibUncompressed.size < expectedBytes) {
+                                            zlibUncompressed = ByteArray(expectedBytes)
+                                        }
+                                        inflater.setInput(zlibCompressed, 0, compLen)
+                                        var inflatedTotal = 0
+                                        while (inflatedTotal < expectedBytes && !inflater.needsInput()) {
+                                            val n = inflater.inflate(
+                                                zlibUncompressed,
+                                                inflatedTotal,
+                                                expectedBytes - inflatedTotal
+                                            )
+                                            if (n <= 0) break
+                                            inflatedTotal += n
+                                        }
+
+                                        if (useRgb565) {
+                                            val stride = width * 2
+                                            val rowByteLen = rw * 2
+                                            for (row in 0 until rh) {
+                                                val destY = ry + row
+                                                if (destY in 0 until height) {
+                                                    val copyCols = minOf(rw, width - rx).coerceAtLeast(0)
+                                                    if (copyCols > 0) {
+                                                        System.arraycopy(
+                                                            zlibUncompressed,
+                                                            row * rowByteLen,
+                                                            rgb565Bytes,
+                                                            destY * stride + rx * 2,
+                                                            copyCols * 2
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            val rowByteLen = rw * 4
+                                            for (row in 0 until rh) {
+                                                val destY = ry + row
+                                                if (destY in 0 until height) {
+                                                    val rowOff = destY * width
+                                                    val srcRowOff = row * rowByteLen
+                                                    val maxCol = minOf(rw, width - rx).coerceAtLeast(0)
+                                                    for (col in 0 until maxCol) {
+                                                        val bOff = srcRowOff + col * 4
+                                                        val b = zlibUncompressed[bOff].toInt() and 0xFF
+                                                        val g = zlibUncompressed[bOff + 1].toInt() and 0xFF
+                                                        val rd = zlibUncompressed[bOff + 2].toInt() and 0xFF
+                                                        argb32Pixels[rowOff + rx + col] =
+                                                            (0xFF shl 24) or (rd shl 16) or (g shl 8) or b
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    1 -> { // CopyRect
+                                        hadVisualRect = true
+                                        val srcX = input.readUnsignedShort()
+                                        val srcY = input.readUnsignedShort()
+                                        if (rw > 0 && rh > 0) {
+                                            if (useRgb565) {
+                                                val stride = width * 2
+                                                val tmp = ByteArray(rw * rh * 2)
+                                                for (row in 0 until rh) {
+                                                    val sy = srcY + row
+                                                    if (sy in 0 until height) {
+                                                        val cols = minOf(rw, width - srcX).coerceAtLeast(0)
+                                                        if (cols > 0) {
+                                                            System.arraycopy(
+                                                                rgb565Bytes,
+                                                                sy * stride + srcX * 2,
+                                                                tmp,
+                                                                row * rw * 2,
+                                                                cols * 2
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                for (row in 0 until rh) {
+                                                    val dy = ry + row
+                                                    if (dy in 0 until height) {
+                                                        val cols = minOf(rw, width - rx).coerceAtLeast(0)
+                                                        if (cols > 0) {
+                                                            System.arraycopy(
+                                                                tmp,
+                                                                row * rw * 2,
+                                                                rgb565Bytes,
+                                                                dy * stride + rx * 2,
+                                                                cols * 2
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                val tempCopy = IntArray(rw * rh)
+                                                for (row in 0 until rh) {
+                                                    val sy = srcY + row
+                                                    if (sy in 0 until height) {
+                                                        val cols = minOf(rw, width - srcX).coerceAtLeast(0)
+                                                        if (cols > 0) {
+                                                            System.arraycopy(
+                                                                argb32Pixels,
+                                                                sy * width + srcX,
+                                                                tempCopy,
+                                                                row * rw,
+                                                                cols
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                for (row in 0 until rh) {
+                                                    val dy = ry + row
+                                                    if (dy in 0 until height) {
+                                                        val cols = minOf(rw, width - rx).coerceAtLeast(0)
+                                                        if (cols > 0) {
+                                                            System.arraycopy(
+                                                                tempCopy,
+                                                                row * rw,
+                                                                argb32Pixels,
+                                                                dy * width + rx,
+                                                                cols
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    -223 -> { // DesktopSize pseudo-encoding
+                                        val newW = rw.coerceIn(64, 4096)
+                                        val newH = rh.coerceIn(64, 4096)
+                                        width = newW
+                                        height = newH
+                                        fbWidth = newW
+                                        fbHeight = newH
+                                        bmpA = Bitmap.createBitmap(newW, newH, bmpConfig)
+                                        bmpB = Bitmap.createBitmap(newW, newH, bmpConfig)
+                                        imgA = bmpA.asImageBitmap()
+                                        imgB = bmpB.asImageBitmap()
+                                        rgb565Bytes = if (useRgb565) ByteArray(newW * newH * 2) else ByteArray(0)
+                                        rgb565Buffer = ByteBuffer.wrap(rgb565Bytes)
+                                        argb32Pixels = if (!useRgb565) IntArray(newW * newH) else IntArray(0)
+                                        scratchRow = ByteArray(newW * 4)
+                                        _connectionState.value = VncConnectionState.Connected(newW, newH, desktopName)
+                                        resizedThisUpdate = true
+                                    }
+
+                                    -224 -> { // LastRect
+                                        break
+                                    }
+
+                                    else -> {
+                                        throw IllegalStateException("Unsupported VNC encoding: $encoding")
+                                    }
+                                }
+                            }
+
+                            if (hadVisualRect || resizedThisUpdate) {
+                                val targetBmp = if (useBufA) bmpA else bmpB
+                                val targetImg = if (useBufA) imgA else imgB
+                                if (useRgb565) {
+                                    rgb565Buffer.rewind()
+                                    targetBmp.copyPixelsFromBuffer(rgb565Buffer)
+                                } else {
+                                    targetBmp.setPixels(argb32Pixels, 0, width, 0, 0, width, height)
+                                }
+                                _framebuffer.value = targetImg
+                                useBufA = !useBufA
+
+                                framesInWindow++
+                                val now = System.currentTimeMillis()
+                                val deltaMs = now - windowStartMs
+                                if (deltaMs >= 1000L) {
+                                    _currentFps.value = ((framesInWindow * 1000L) / deltaMs).toInt()
+                                    framesInWindow = 0
+                                    windowStartMs = now
+                                }
+
+                                // Frame pacing: 120 FPS runs uncapped (0ms wait) for ultra-smooth 120 Hz display output;
+                                // 30/60/90 FPS apply precise nanosecond pacing to match the chosen target rate.
+                                val desiredFps = _targetFps.value
+                                val nowNs = System.nanoTime()
+                                if (desiredFps < 120) {
+                                    val minIntervalNs = 1_000_000_000L / desiredFps.coerceAtLeast(15)
+                                    val elapsedNs = nowNs - lastFramePublishNs
+                                    if (elapsedNs < minIntervalNs) {
+                                        val sleepMs = (minIntervalNs - elapsedNs) / 1_000_000L
+                                        if (sleepMs > 0L) delay(sleepMs)
+                                    }
+                                }
+                                lastFramePublishNs = System.nanoTime()
+                            }
+
+                            // Immediately pipeline next incremental frame request through the ordered writer
+                            val reqFull = resizedThisUpdate
+                            val reqW = width
+                            val reqH = height
+                            sessionWriteChannel.trySend { out ->
+                                sendFramebufferUpdateRequest(
+                                    out,
+                                    incremental = !reqFull,
+                                    width = reqW,
+                                    height = reqH
+                                )
+                            }
+                        }
+
+                        1 -> { // SetColourMapEntries
+                            input.readUnsignedByte()
+                            input.readUnsignedShort()
+                            val nColors = input.readUnsignedShort()
+                            input.skipBytes(nColors * 6)
+                        }
+
+                        2 -> { /* Bell */ }
+
+                        3 -> { // ServerCutText (Guest -> Android Clipboard sync!)
+                            input.readFully(ByteArray(3))
+                            val len = input.readInt().coerceIn(0, 65536)
+                            if (len > 0) {
+                                val clipBytes = ByteArray(len)
+                                input.readFully(clipBytes)
+                                _guestClipboardText.value = String(clipBytes, StandardCharsets.ISO_8859_1)
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                val msg = e.message ?: e.javaClass.simpleName
+                _connectionState.value = VncConnectionState.Error("VNC $host:$port -> $msg")
+            } finally {
+                sessionWriteChannel.close()
+                writerJob?.cancel()
+                inflater.end()
+                _currentFps.value = 0
+            }
+        }
+    }
+
+    /**
+     * Sends text from the Android host clipboard directly into the QEMU guest OS via RFB ClientCutText (msg type 6).
+     */
+    fun sendClientCutText(text: String) {
+        val ch = writeChannel ?: return
+        val bytes = text.toByteArray(StandardCharsets.ISO_8859_1)
+        ch.trySend { out ->
+            out.writeByte(6) // ClientCutText
+            out.write(ByteArray(3)) // padding
+            out.writeInt(bytes.size)
+            out.write(bytes)
+            out.flush()
+        }
+    }
+
+    fun sendPointerEvent(buttonMask: Int, x: Int, y: Int) {
+        val ch = writeChannel ?: return
+        val maxX = if (fbWidth > 0) fbWidth - 1 else 4095
+        val maxY = if (fbHeight > 0) fbHeight - 1 else 4095
+        val clampedX = x.coerceIn(0, maxX.coerceAtLeast(0))
+        val clampedY = y.coerceIn(0, maxY.coerceAtLeast(0))
+        lastPointerX = clampedX
+        lastPointerY = clampedY
+
+        // Combine touch button mask with any currently held physical volume-key mouse buttons (1=Left, 4=Right)
+        val effectiveMask = buttonMask or heldHardwareButtonMask
+        val isButtonTransition = effectiveMask != lastSentButtonMask
+        val isScrollEvent = (effectiveMask and 0b11000) != 0
+
+        if (isButtonTransition || isScrollEvent) {
+            // Button press/release & wheel events must NEVER be coalesced or dropped
+            lastSentButtonMask = effectiveMask
+            _activeButtonMask.value = effectiveMask and 0b111
+            latestMovePointer.set(null)
+            ch.trySend { out ->
+                writePointerPacket(out, effectiveMask, clampedX, clampedY)
+                out.flush()
+            }
+        } else {
+            // Latest-wins coalescing for pure cursor gliding: prevents 120Hz touch moves from
+            // queuing stale TCP packets behind slow guest frames or starving FramebufferUpdateRequests
+            latestMovePointer.set(PointerPacket(effectiveMask, clampedX, clampedY))
+            if (moveFlushScheduled.compareAndSet(false, true)) {
+                ch.trySend { out ->
+                    moveFlushScheduled.set(false)
+                    val packet = latestMovePointer.getAndSet(null)
+                    if (packet != null) {
+                        writePointerPacket(out, packet.buttonMask, packet.x, packet.y)
+                        out.flush()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Presses or releases a mouse button bit ([buttonBit]: 1 = Left Click, 2 = Middle Click, 4 = Right Click)
+     * at the current cursor position ([lastPointerX], [lastPointerY]), allowing physical Volume Up / Volume Down
+     * keys to perform instant clicks or hold-and-drag gestures while gliding on the trackpad.
+     */
+    fun setPointerButtonState(buttonBit: Int, pressed: Boolean) {
+        val prevHeld = heldHardwareButtonMask
+        val nextHeld = if (pressed) {
+            prevHeld or buttonBit
+        } else {
+            prevHeld and buttonBit.inv()
+        }
+        heldHardwareButtonMask = nextHeld
+        _activeButtonMask.value = nextHeld and 0b111
+        if (nextHeld == prevHeld && pressed) {
+            // Ignore key auto-repeat while physical volume button is already held down
+            return
+        }
+        sendPointerEvent(nextHeld, lastPointerX, lastPointerY)
+    }
+
+    private fun writePointerPacket(out: DataOutputStream, buttonMask: Int, x: Int, y: Int) {
+        out.writeByte(5) // PointerEvent
+        out.writeByte(buttonMask)
+        out.writeShort(x)
+        out.writeShort(y)
+    }
+
+    fun sendKeyEvent(keysym: Int, down: Boolean) {
+        val ch = writeChannel ?: return
+        ch.trySend { out ->
+            writeKeyPacket(out, keysym, down)
+            out.flush()
+        }
+    }
+
+    /**
+     * Presses and holds a key (with optional sticky modifiers) for [holdMs] before releasing,
+     * ensuring QEMU USB/VirtIO HID polling and EDK2/UEFI ReadKeyStroke reliably register the press.
+     */
+    fun sendKeyClick(
+        keysym: Int,
+        ctrl: Boolean = false,
+        alt: Boolean = false,
+        shift: Boolean = false,
+        superWin: Boolean = false,
+        holdMs: Long = 90L
+    ) {
+        val ch = writeChannel ?: return
+        ch.trySend { out ->
+            if (ctrl) writeKeyPacket(out, 0xFFE3, true)
+            if (alt) writeKeyPacket(out, 0xFFE9, true)
+            if (shift) writeKeyPacket(out, 0xFFE1, true)
+            if (superWin) writeKeyPacket(out, 0xFFEB, true)
+            writeKeyPacket(out, keysym, true)
+            out.flush()
+
+            if (holdMs > 0L) delay(holdMs)
+
+            writeKeyPacket(out, keysym, false)
+            if (superWin) writeKeyPacket(out, 0xFFEB, false)
+            if (shift) writeKeyPacket(out, 0xFFE1, false)
+            if (alt) writeKeyPacket(out, 0xFFE9, false)
+            if (ctrl) writeKeyPacket(out, 0xFFE3, false)
+            out.flush()
+        }
+    }
+
+    fun sendTextString(text: String) {
+        val ch = writeChannel ?: return
+        ch.trySend { out ->
+            for (rawChar in text) {
+                if (rawChar == '\r') continue
+                val sym = when (rawChar) {
+                    '\n' -> 0xFF0D
+                    '\t' -> 0xFF09
+                    else -> KeySymMap.unicodeToKeysym(rawChar.code)
+                }
+                writeKeyPacket(out, sym, true)
+                out.flush()
+                delay(30L)
+                writeKeyPacket(out, sym, false)
+                out.flush()
+                delay(12L)
+            }
+        }
+    }
+
+    fun sendCtrlAltDel() {
+        val ch = writeChannel ?: return
+        ch.trySend { out ->
+            val ctrl = 0xFFE3
+            val alt = 0xFFE9
+            val del = 0xFFFF
+            writeKeyPacket(out, ctrl, true)
+            writeKeyPacket(out, alt, true)
+            writeKeyPacket(out, del, true)
+            out.flush()
+            delay(100L)
+            writeKeyPacket(out, del, false)
+            writeKeyPacket(out, alt, false)
+            writeKeyPacket(out, ctrl, false)
+            out.flush()
+        }
+    }
+
+    fun disconnect(clearFramebuffer: Boolean = true) {
+        latestMovePointer.set(null)
+        moveFlushScheduled.set(false)
+        lastSentButtonMask = 0
+        writeChannel?.close()
+        writeChannel = null
+        writerJob?.cancel()
+        writerJob = null
+        readerJob?.cancel()
+        readerJob = null
+        try {
+            socket?.close()
+        } catch (_: Exception) {
+        }
+        socket = null
+        outStream = null
+        if (clearFramebuffer) {
+            _framebuffer.value = null
+        }
+        _currentFps.value = 0
+        _connectionState.value = VncConnectionState.Disconnected
+    }
+
+    private fun writeKeyPacket(out: DataOutputStream, keysym: Int, down: Boolean) {
+        out.writeByte(4) // KeyEvent
+        out.writeByte(if (down) 1 else 0)
+        out.writeShort(0) // padding
+        out.writeInt(keysym)
+    }
+
+    private fun sendFramebufferUpdateRequest(
+        out: DataOutputStream,
+        incremental: Boolean,
+        width: Int,
+        height: Int
+    ) {
+        out.writeByte(3) // FramebufferUpdateRequest
+        out.writeByte(if (incremental) 1 else 0)
+        out.writeShort(0)
+        out.writeShort(0)
+        out.writeShort(width)
+        out.writeShort(height)
+        out.flush()
+    }
+}
