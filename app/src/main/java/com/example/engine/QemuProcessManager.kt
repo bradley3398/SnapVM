@@ -1231,6 +1231,11 @@ class QemuProcessManager(
         return muted
     }
 
+    fun setAudioMuted(muted: Boolean) {
+        audioBridge.setMuted(muted)
+        appendLog("SYSTEM", if (muted) "[AUDIO] Guest audio output muted" else "[AUDIO] Guest audio output unmuted (44.1kHz Stereo)")
+    }
+
     private fun startVirgl3dSidecar(nativeLibraryDir: String, vmId: Int) {
         stopVirgl3dSidecar()
         val virglBin = File(nativeLibraryDir, "libvirgl_test_server.so")

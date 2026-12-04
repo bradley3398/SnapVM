@@ -189,6 +189,18 @@ fun SnapVmStudioApp(
     val vmDriverStates by vmViewModel.vmDriverStates.collectAsStateWithLifecycle()
     val vmPackagedDriverIsos by vmViewModel.vmPackagedDriverIsos.collectAsStateWithLifecycle()
     val vmIsPackagingDriverIso by vmViewModel.vmIsPackagingDriverIso.collectAsStateWithLifecycle()
+    val globalSpeedOverrideEnabled by vmViewModel.globalSpeedOverrideEnabled.collectAsStateWithLifecycle()
+    val globalSpeedProfile by vmViewModel.globalSpeedProfile.collectAsStateWithLifecycle()
+    val globalTcgTbSizeMb by vmViewModel.globalTcgTbSizeMb.collectAsStateWithLifecycle()
+    val globalDiskCacheMode by vmViewModel.globalDiskCacheMode.collectAsStateWithLifecycle()
+    val globalDiskAioMode by vmViewModel.globalDiskAioMode.collectAsStateWithLifecycle()
+    val globalIoThreadEnabled by vmViewModel.globalIoThreadEnabled.collectAsStateWithLifecycle()
+    val globalPinPerformanceCores by vmViewModel.globalPinPerformanceCores.collectAsStateWithLifecycle()
+    val globalFastTrimDiscard by vmViewModel.globalFastTrimDiscard.collectAsStateWithLifecycle()
+    val globalRamPreallocEnabled by vmViewModel.globalRamPreallocEnabled.collectAsStateWithLifecycle()
+    val startVmsMuted by vmViewModel.startVmsMuted.collectAsStateWithLifecycle()
+    val hostBenchmarkResult by vmViewModel.hostBenchmarkResult.collectAsStateWithLifecycle()
+    val hostBenchmarkRunning by vmViewModel.hostBenchmarkRunning.collectAsStateWithLifecycle()
 
     var openCreateVmFromSetup by remember { mutableStateOf(false) }
     var driversSheetVmId by remember { mutableStateOf<Int?>(null) }
@@ -943,7 +955,38 @@ fun SnapVmStudioApp(
                                 onCreateVmClick = {
                                     vmViewModel.selectTab(AppTab.MACHINES)
                                     openCreateVmFromSetup = true
-                                }
+                                },
+                                savedVms = virtualMachines,
+                                hostBenchmarkResult = hostBenchmarkResult,
+                                hostBenchmarkRunning = hostBenchmarkRunning,
+                                onRunHostBenchmark = { vmViewModel.runHostCpuBenchmark() },
+                                onAutoFixVm = { vm -> vmViewModel.autoOptimizeVm(vm) },
+                                onAutoFixAllVms = { vmViewModel.autoFixAllVms() },
+                                onBoostAllVms = { vmViewModel.boostAllVmsToMaxSpeed() },
+                                onCheckLocalDisk = { path -> vmViewModel.checkLocalDisk(path) },
+                                onCompactLocalDisk = { path -> vmViewModel.compactLocalQcow2Disk(path) },
+                                useNativeSurfaceRenderer = useNativeSurfaceRenderer,
+                                onToggleNativeSurfaceRenderer = { vmViewModel.toggleNativeSurfaceRenderer() },
+                                globalSpeedOverrideEnabled = globalSpeedOverrideEnabled,
+                                globalSpeedProfile = globalSpeedProfile,
+                                globalTcgTbSizeMb = globalTcgTbSizeMb,
+                                globalDiskCacheMode = globalDiskCacheMode,
+                                globalDiskAioMode = globalDiskAioMode,
+                                globalIoThreadEnabled = globalIoThreadEnabled,
+                                globalPinPerformanceCores = globalPinPerformanceCores,
+                                globalFastTrimDiscard = globalFastTrimDiscard,
+                                globalRamPreallocEnabled = globalRamPreallocEnabled,
+                                startVmsMuted = startVmsMuted,
+                                onSetGlobalSpeedOverrideEnabled = { vmViewModel.setGlobalSpeedOverrideEnabled(it) },
+                                onSetGlobalSpeedProfile = { vmViewModel.setGlobalSpeedProfile(it) },
+                                onSetGlobalTcgTbSizeMb = { vmViewModel.setGlobalTcgTbSizeMb(it) },
+                                onSetGlobalDiskCacheMode = { vmViewModel.setGlobalDiskCacheMode(it) },
+                                onSetGlobalDiskAioMode = { vmViewModel.setGlobalDiskAioMode(it) },
+                                onSetGlobalIoThreadEnabled = { vmViewModel.setGlobalIoThreadEnabled(it) },
+                                onSetGlobalPinPerformanceCores = { vmViewModel.setGlobalPinPerformanceCores(it) },
+                                onSetGlobalFastTrimDiscard = { vmViewModel.setGlobalFastTrimDiscard(it) },
+                                onSetGlobalRamPreallocEnabled = { vmViewModel.setGlobalRamPreallocEnabled(it) },
+                                onSetStartVmsMuted = { vmViewModel.setStartVmsMuted(it) }
                             )
                         }
                     }
@@ -1192,8 +1235,15 @@ private fun SnapVmBottomNavigation(
     val tokens = LocalSnapVmThemeTokens.current
     val navBg = when (tokens.theme) {
         OsVisualTheme.WINDOWS_7_AERO -> Color(0xCC112035)
-        else -> MaterialTheme.colorScheme.surface
+        else -> tokens.surfaceColor
     }
+    val itemColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = if (tokens.hasWin95Bevel) tokens.chipSelectedLabelColor else tokens.primaryAccent,
+        selectedTextColor = tokens.primaryAccent,
+        indicatorColor = tokens.chipSelectedContainerColor,
+        unselectedIconColor = tokens.textSecondary,
+        unselectedTextColor = tokens.textSecondary
+    )
     Column(modifier = Modifier.fillMaxWidth()) {
         HorizontalDivider(
             thickness = if (tokens.hasWin95Bevel) 2.dp else 1.dp,
@@ -1216,13 +1266,7 @@ private fun SnapVmBottomNavigation(
                         overflow = TextOverflow.Ellipsis
                     )
                 },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
+                colors = itemColors,
                 modifier = Modifier.testTag("nav_tab_machines")
             )
 
@@ -1239,13 +1283,7 @@ private fun SnapVmBottomNavigation(
                         overflow = TextOverflow.Ellipsis
                     )
                 },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
+                colors = itemColors,
                 modifier = Modifier.testTag("nav_tab_disks_snapshots")
             )
 
@@ -1262,13 +1300,7 @@ private fun SnapVmBottomNavigation(
                         overflow = TextOverflow.Ellipsis
                     )
                 },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
+                colors = itemColors,
                 modifier = Modifier.testTag("nav_tab_telemetry")
             )
 
@@ -1285,13 +1317,7 @@ private fun SnapVmBottomNavigation(
                         overflow = TextOverflow.Ellipsis
                     )
                 },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
+                colors = itemColors,
                 modifier = Modifier.testTag("nav_tab_display_console")
             )
 
@@ -1308,13 +1334,7 @@ private fun SnapVmBottomNavigation(
                         overflow = TextOverflow.Ellipsis
                     )
                 },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
+                colors = itemColors,
                 modifier = Modifier.testTag("nav_tab_setup_assets")
             )
         }
@@ -1327,8 +1347,15 @@ private fun SnapVmNavigationRail(
     onSelectTab: (AppTab) -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
+    val railColors = androidx.compose.material3.NavigationRailItemDefaults.colors(
+        selectedIconColor = if (tokens.hasWin95Bevel) tokens.chipSelectedLabelColor else tokens.primaryAccent,
+        selectedTextColor = tokens.primaryAccent,
+        indicatorColor = tokens.chipSelectedContainerColor,
+        unselectedIconColor = tokens.textSecondary,
+        unselectedTextColor = tokens.textSecondary
+    )
     NavigationRail(
-        containerColor = if (tokens.theme == OsVisualTheme.WINDOWS_7_AERO) Color(0xCC112035) else MaterialTheme.colorScheme.surface,
+        containerColor = if (tokens.theme == OsVisualTheme.WINDOWS_7_AERO) Color(0xCC112035) else tokens.surfaceColor,
         modifier = Modifier.fillMaxHeight()
     ) {
         NavigationRailItem(
@@ -1336,6 +1363,7 @@ private fun SnapVmNavigationRail(
             onClick = { onSelectTab(AppTab.MACHINES) },
             icon = { Icon(Icons.Default.Computer, contentDescription = "Machines") },
             label = { Text("Machines", maxLines = 1, softWrap = false) },
+            colors = railColors,
             modifier = Modifier.testTag("rail_tab_machines")
         )
         NavigationRailItem(
@@ -1343,6 +1371,7 @@ private fun SnapVmNavigationRail(
             onClick = { onSelectTab(AppTab.DISKS_SNAPSHOTS) },
             icon = { Icon(Icons.Default.Storage, contentDescription = "Disks & Snapshots") },
             label = { Text("Disks", maxLines = 1, softWrap = false) },
+            colors = railColors,
             modifier = Modifier.testTag("rail_tab_disks_snapshots")
         )
         NavigationRailItem(
@@ -1350,6 +1379,7 @@ private fun SnapVmNavigationRail(
             onClick = { onSelectTab(AppTab.TELEMETRY) },
             icon = { Icon(Icons.Default.Speed, contentDescription = "Telemetry") },
             label = { Text("Stats", maxLines = 1, softWrap = false) },
+            colors = railColors,
             modifier = Modifier.testTag("rail_tab_telemetry")
         )
         NavigationRailItem(
@@ -1357,6 +1387,7 @@ private fun SnapVmNavigationRail(
             onClick = { onSelectTab(AppTab.DISPLAY_CONSOLE) },
             icon = { Icon(Icons.Default.DesktopWindows, contentDescription = "Display & Console") },
             label = { Text("Display", maxLines = 1, softWrap = false) },
+            colors = railColors,
             modifier = Modifier.testTag("rail_tab_display_console")
         )
         NavigationRailItem(
@@ -1364,6 +1395,7 @@ private fun SnapVmNavigationRail(
             onClick = { onSelectTab(AppTab.SETUP_ASSETS_LICENSES) },
             icon = { Icon(Icons.Default.Build, contentDescription = "Tools, Settings & QEMU Files") },
             label = { Text("Tools", maxLines = 1, softWrap = false) },
+            colors = railColors,
             modifier = Modifier.testTag("rail_tab_setup_assets")
         )
     }

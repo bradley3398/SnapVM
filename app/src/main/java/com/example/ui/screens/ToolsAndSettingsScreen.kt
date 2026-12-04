@@ -34,6 +34,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
@@ -54,10 +56,12 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,10 +92,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.data.VirtualMachineEntity
 import com.example.engine.AppStorageBreakdown
 import com.example.engine.CvbiImportProgress
 import com.example.engine.DiskImageInfo
 import com.example.engine.DiskImageParser
+import com.example.engine.HealthFindingSeverity
+import com.example.engine.HostBenchmarkResult
 import com.example.engine.HostSystemSpecs
 import com.example.engine.LocalPortProbeResult
 import com.example.engine.ManagedVmAssetState
@@ -100,6 +107,7 @@ import com.example.engine.QemuBinaryProbeResult
 import com.example.engine.QemuBundledFileEntry
 import com.example.engine.QemuPreFlightStatus
 import com.example.engine.VmAssetId
+import com.example.engine.VmBootHealthAdvisor
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
@@ -112,8 +120,14 @@ import com.example.ui.theme.SnapVmWindowHeaderStrip
 import com.example.ui.theme.buttonShape
 import com.example.ui.theme.nestedPanelShape
 import com.example.ui.theme.snapVmCardChrome
+import com.example.ui.theme.snapVmFilterChipBorder
+import com.example.ui.theme.snapVmFilterChipColors
 import com.example.ui.theme.snapVmPrimaryButtonColors
+import com.example.ui.theme.snapVmSunkenPanel
+import com.example.ui.theme.snapVmSwitchColors
+import com.example.ui.theme.snapVmTonalButtonColors
 import com.example.ui.theme.themeTokensFor
+import java.util.Locale
 
 @Composable
 fun ToolsAndSettingsScreen(
@@ -164,9 +178,41 @@ fun ToolsAndSettingsScreen(
     cvbiImportProgress: CvbiImportProgress = CvbiImportProgress(),
     onImportCvbiClick: () -> Unit = {},
     onCreateVmFromAsset: (VmAssetId, Boolean) -> Unit = { _, _ -> },
-    onCreateVmClick: () -> Unit = {}
+    onCreateVmClick: () -> Unit = {},
+    savedVms: List<VirtualMachineEntity> = emptyList(),
+    hostBenchmarkResult: HostBenchmarkResult? = null,
+    hostBenchmarkRunning: Boolean = false,
+    onRunHostBenchmark: () -> Unit = {},
+    onAutoFixVm: (VirtualMachineEntity) -> Unit = {},
+    onAutoFixAllVms: () -> Unit = {},
+    onBoostAllVms: () -> Unit = {},
+    onCheckLocalDisk: (String) -> Unit = {},
+    onCompactLocalDisk: (String) -> Unit = {},
+    useNativeSurfaceRenderer: Boolean = true,
+    onToggleNativeSurfaceRenderer: () -> Unit = {},
+    globalSpeedOverrideEnabled: Boolean = false,
+    globalSpeedProfile: String = "TURBO_MAX",
+    globalTcgTbSizeMb: Int = 512,
+    globalDiskCacheMode: String = "unsafe",
+    globalDiskAioMode: String = "threads",
+    globalIoThreadEnabled: Boolean = true,
+    globalPinPerformanceCores: Boolean = true,
+    globalFastTrimDiscard: Boolean = true,
+    globalRamPreallocEnabled: Boolean = false,
+    startVmsMuted: Boolean = false,
+    onSetGlobalSpeedOverrideEnabled: (Boolean) -> Unit = {},
+    onSetGlobalSpeedProfile: (String) -> Unit = {},
+    onSetGlobalTcgTbSizeMb: (Int) -> Unit = {},
+    onSetGlobalDiskCacheMode: (String) -> Unit = {},
+    onSetGlobalDiskAioMode: (String) -> Unit = {},
+    onSetGlobalIoThreadEnabled: (Boolean) -> Unit = {},
+    onSetGlobalPinPerformanceCores: (Boolean) -> Unit = {},
+    onSetGlobalFastTrimDiscard: (Boolean) -> Unit = {},
+    onSetGlobalRamPreallocEnabled: (Boolean) -> Unit = {},
+    onSetStartVmsMuted: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val tokens = LocalSnapVmThemeTokens.current
 
     Column(
         modifier = Modifier
@@ -177,7 +223,7 @@ fun ToolsAndSettingsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
+                .background(tokens.surfaceColor)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -193,11 +239,13 @@ fun ToolsAndSettingsScreen(
                         modifier = Modifier.size(16.dp)
                     )
                 },
+                shape = tokens.buttonShape(),
                 colors = AssistChipDefaults.assistChipColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    leadingIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    containerColor = tokens.chipSelectedContainerColor,
+                    labelColor = tokens.chipSelectedLabelColor,
+                    leadingIconContentColor = tokens.chipSelectedLabelColor
                 ),
+                border = snapVmFilterChipBorder(tokens, selected = true),
                 modifier = Modifier.testTag("hub_create_vm_button")
             )
             FilterChip(
@@ -205,6 +253,9 @@ fun ToolsAndSettingsScreen(
                 onClick = { onSelectSection(0) },
                 label = { Text("Tools", maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                shape = tokens.buttonShape(),
+                colors = snapVmFilterChipColors(tokens),
+                border = snapVmFilterChipBorder(tokens, selected = selectedSection == 0),
                 modifier = Modifier.testTag("hub_tab_tools")
             )
             FilterChip(
@@ -212,6 +263,9 @@ fun ToolsAndSettingsScreen(
                 onClick = { onSelectSection(1) },
                 label = { Text("Settings", maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                shape = tokens.buttonShape(),
+                colors = snapVmFilterChipColors(tokens),
+                border = snapVmFilterChipBorder(tokens, selected = selectedSection == 1),
                 modifier = Modifier.testTag("hub_tab_settings")
             )
             FilterChip(
@@ -219,6 +273,9 @@ fun ToolsAndSettingsScreen(
                 onClick = { onSelectSection(2) },
                 label = { Text("QEMU Files (${qemuFileInventory.size})", maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                shape = tokens.buttonShape(),
+                colors = snapVmFilterChipColors(tokens),
+                border = snapVmFilterChipBorder(tokens, selected = selectedSection == 2),
                 modifier = Modifier.testTag("hub_tab_qemu_files")
             )
             FilterChip(
@@ -226,6 +283,9 @@ fun ToolsAndSettingsScreen(
                 onClick = { onSelectSection(3) },
                 label = { Text("Download VMs & Firmware", maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                shape = tokens.buttonShape(),
+                colors = snapVmFilterChipColors(tokens),
+                border = snapVmFilterChipBorder(tokens, selected = selectedSection == 3),
                 modifier = Modifier.testTag("hub_tab_assets")
             )
             FilterChip(
@@ -233,6 +293,9 @@ fun ToolsAndSettingsScreen(
                 onClick = { onSelectSection(5) },
                 label = { Text("Website, GitHub & Source", maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                shape = tokens.buttonShape(),
+                colors = snapVmFilterChipColors(tokens),
+                border = snapVmFilterChipBorder(tokens, selected = selectedSection == 5),
                 modifier = Modifier.testTag("hub_tab_website_source")
             )
             FilterChip(
@@ -240,15 +303,21 @@ fun ToolsAndSettingsScreen(
                 onClick = { onSelectSection(4) },
                 label = { Text("Licenses & About", maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                shape = tokens.buttonShape(),
+                colors = snapVmFilterChipColors(tokens),
+                border = snapVmFilterChipBorder(tokens, selected = selectedSection == 4),
                 modifier = Modifier.testTag("hub_tab_about")
             )
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+        HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.5f))
 
         when (selectedSection) {
             0 -> ToolsSectionContent(
                 context = context,
+                hostSpecs = hostSpecs,
+                preFlightStatus = preFlightStatus,
+                savedVms = savedVms,
                 createdLocalDisks = createdLocalDisks,
                 storageBreakdown = storageBreakdown,
                 binaryProbeResults = binaryProbeResults,
@@ -256,10 +325,18 @@ fun ToolsAndSettingsScreen(
                 localPortProbes = localPortProbes,
                 qemuImgInfoOutput = qemuImgInfoOutput,
                 cvbiImportProgress = cvbiImportProgress,
+                hostBenchmarkResult = hostBenchmarkResult,
+                hostBenchmarkRunning = hostBenchmarkRunning,
+                onRunHostBenchmark = onRunHostBenchmark,
+                onAutoFixVm = onAutoFixVm,
+                onAutoFixAllVms = onAutoFixAllVms,
+                onBoostAllVms = onBoostAllVms,
                 onImportCvbiClick = onImportCvbiClick,
                 onRunBinaryProbes = onRunBinaryProbes,
                 onRunLocalPortScan = onRunLocalPortScan,
                 onRunQemuImgInfo = onRunQemuImgInfo,
+                onCheckLocalDisk = onCheckLocalDisk,
+                onCompactLocalDisk = onCompactLocalDisk,
                 onClearSafCache = onClearSafCache,
                 onClearTempFiles = onClearTempFiles,
                 onExportFullDiagnostic = { onExportFullDiagnostic(context) },
@@ -277,7 +354,18 @@ fun ToolsAndSettingsScreen(
                 autoFullscreenOnLaunch = autoFullscreenOnLaunch,
                 vncTargetFps = vncTargetFps,
                 vncTurboVideoMode = vncTurboVideoMode,
+                useNativeSurfaceRenderer = useNativeSurfaceRenderer,
+                startVmsMuted = startVmsMuted,
                 diskTargetDirectoryName = diskTargetDirectoryName,
+                globalSpeedOverrideEnabled = globalSpeedOverrideEnabled,
+                globalSpeedProfile = globalSpeedProfile,
+                globalTcgTbSizeMb = globalTcgTbSizeMb,
+                globalDiskCacheMode = globalDiskCacheMode,
+                globalDiskAioMode = globalDiskAioMode,
+                globalIoThreadEnabled = globalIoThreadEnabled,
+                globalPinPerformanceCores = globalPinPerformanceCores,
+                globalFastTrimDiscard = globalFastTrimDiscard,
+                globalRamPreallocEnabled = globalRamPreallocEnabled,
                 onSelectOsTheme = onSelectOsTheme,
                 onSetShowWelcomeOnLaunch = onSetShowWelcomeOnLaunch,
                 onReopenWelcomeScreen = onReopenWelcomeScreen,
@@ -286,6 +374,18 @@ fun ToolsAndSettingsScreen(
                 onSetAutoFullscreenOnLaunch = onSetAutoFullscreenOnLaunch,
                 onSetTargetFps = onSetTargetFps,
                 onSetTurboVideo = onSetTurboVideo,
+                onToggleNativeSurfaceRenderer = onToggleNativeSurfaceRenderer,
+                onSetStartVmsMuted = onSetStartVmsMuted,
+                onSetGlobalSpeedOverrideEnabled = onSetGlobalSpeedOverrideEnabled,
+                onSetGlobalSpeedProfile = onSetGlobalSpeedProfile,
+                onSetGlobalTcgTbSizeMb = onSetGlobalTcgTbSizeMb,
+                onSetGlobalDiskCacheMode = onSetGlobalDiskCacheMode,
+                onSetGlobalDiskAioMode = onSetGlobalDiskAioMode,
+                onSetGlobalIoThreadEnabled = onSetGlobalIoThreadEnabled,
+                onSetGlobalPinPerformanceCores = onSetGlobalPinPerformanceCores,
+                onSetGlobalFastTrimDiscard = onSetGlobalFastTrimDiscard,
+                onSetGlobalRamPreallocEnabled = onSetGlobalRamPreallocEnabled,
+                onBoostAllVms = onBoostAllVms,
                 onPickDiskTargetDirectoryClick = onPickDiskTargetDirectoryClick,
                 onResetDiskTargetDirectoryClick = onResetDiskTargetDirectoryClick
             )
@@ -335,6 +435,9 @@ fun ToolsAndSettingsScreen(
 @Composable
 private fun ToolsSectionContent(
     context: Context,
+    hostSpecs: HostSystemSpecs,
+    preFlightStatus: QemuPreFlightStatus,
+    savedVms: List<VirtualMachineEntity>,
     createdLocalDisks: List<DiskImageInfo>,
     storageBreakdown: AppStorageBreakdown,
     binaryProbeResults: List<QemuBinaryProbeResult>,
@@ -342,247 +445,483 @@ private fun ToolsSectionContent(
     localPortProbes: List<LocalPortProbeResult>,
     qemuImgInfoOutput: String?,
     cvbiImportProgress: CvbiImportProgress,
+    hostBenchmarkResult: HostBenchmarkResult?,
+    hostBenchmarkRunning: Boolean,
+    onRunHostBenchmark: () -> Unit,
+    onAutoFixVm: (VirtualMachineEntity) -> Unit,
+    onAutoFixAllVms: () -> Unit,
+    onBoostAllVms: () -> Unit,
     onImportCvbiClick: () -> Unit,
     onRunBinaryProbes: () -> Unit,
     onRunLocalPortScan: () -> Unit,
     onRunQemuImgInfo: (String) -> Unit,
+    onCheckLocalDisk: (String) -> Unit,
+    onCompactLocalDisk: (String) -> Unit,
     onClearSafCache: () -> Unit,
     onClearTempFiles: () -> Unit,
     onExportFullDiagnostic: () -> Unit,
     onRefreshCheck: () -> Unit,
     onOpenWebsiteAndSource: () -> Unit = {}
 ) {
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("tools_section_list"),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // 0-A. Official Website, Public GitHub & Binary Source Code Portal Card
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), RoundedCornerShape(16.dp)),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    "Official Website, Public GitHub & Binary Source Code",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    "View the 12 real device screenshots, interactive GitHub Pages website (docs/index.html), Google Search SEO sitemap, and QEMU 11.1.4 + VirGL NDK source code",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = onOpenWebsiteAndSource,
-                            modifier = Modifier.testTag("tool_open_website_source_button")
-                        ) {
-                            Text("Open Portal", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
+    val tokens = LocalSnapVmThemeTokens.current
+    val toolCategories = remember {
+        listOf("All Tools", "Bench & Speed", "VM Health & Fleet", "Disk & Binary", "Net & Storage")
+    }
+    var selectedCategory by rememberSaveable { mutableStateOf("All Tools") }
+    fun showCat(cat: String) = selectedCategory == "All Tools" || selectedCategory == cat
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(tokens.backgroundColor)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            toolCategories.forEach { cat ->
+                val isSel = selectedCategory == cat
+                FilterChip(
+                    selected = isSel,
+                    onClick = { selectedCategory = cat },
+                    label = { Text(cat, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                    shape = tokens.buttonShape(),
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected = isSel),
+                    modifier = Modifier.testTag("tool_cat_${cat.lowercase().replace(" ", "_").replace("&", "and")}")
+                )
             }
         }
 
-        // 0. Vectras VM (.cvbi) Package Importer
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("tools_section_list"),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 1. Host CPU & Memory Speed Benchmark (Bench & Speed)
+            if (showCat("Bench & Speed")) {
+                item {
+                    ThemedToolCard(
+                        headerTitle = "Host CPU & Memory Benchmark",
+                        headerSubtitle = "${hostSpecs.cpuCoreCount} cores • ${hostSpecs.totalRamMb} MB",
+                        tokens = tokens,
+                        highlighted = true
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text("Vectras VM Importer (.cvbi)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text(
-                                    "Unpacks Vectras .cvbi archives (rom-data.json + .qcow2/.img/.iso) into a ready-to-boot VM",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = onImportCvbiClick,
-                            enabled = !cvbiImportProgress.isImporting,
-                            modifier = Modifier.testTag("tool_import_cvbi_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (cvbiImportProgress.isImporting) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text("Import", maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-                    if (!cvbiImportProgress.statusMessage.isNullOrBlank() || !cvbiImportProgress.error.isNullOrBlank()) {
-                        Text(
-                            text = cvbiImportProgress.error ?: cvbiImportProgress.statusMessage ?: "",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (cvbiImportProgress.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                }
-            }
-        }
-
-        // 1. Live QEMU Binary Prober
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text("QEMU Native Binary Prober", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text("Executes --version against bundled ARM64 ELF binaries", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Button(
-                            onClick = onRunBinaryProbes,
-                            enabled = !binaryProbeRunning,
-                            modifier = Modifier.testTag("tool_run_binary_probe_button")
-                        ) {
-                            if (binaryProbeRunning) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text("Probe", maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-
-                    if (binaryProbeResults.isEmpty()) {
-                        Text(
-                            text = "Tap Probe to execute libqemu-system-aarch64.so, x86_64, i386, user-mode translators, and qemu-img live on this device.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        binaryProbeResults.forEach { res ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (res.exitCode == 0) Icons.Default.CheckCircle else Icons.Default.Warning,
-                                    contentDescription = null,
-                                    tint = if (res.exitCode == 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Speed, contentDescription = null, tint = tokens.primaryAccent)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(res.binaryName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                                    Text(res.versionLine, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Column {
+                                    Text("Host CPU & Memory Speed Benchmark", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Runs multi-threaded ALU + 96 MB RAM copy pass to size TCG/vCPU budgets",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = onRunHostBenchmark,
+                                enabled = !hostBenchmarkRunning,
+                                colors = snapVmPrimaryButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_run_benchmark_button")
+                            ) {
+                                if (hostBenchmarkRunning) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = tokens.primaryActionContent)
+                                } else {
+                                    Text("Run Test", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
+
+                        if (hostBenchmarkResult != null) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .snapVmSunkenPanel(tokens)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                StorageMetricRow(
+                                    "Multi-Core ALU (${hostBenchmarkResult.threadsUsed} threads)",
+                                    String.format(Locale.US, "%.1f MOPS (%d ms)", hostBenchmarkResult.cpuScoreMops, hostBenchmarkResult.durationMs)
+                                )
+                                StorageMetricRow(
+                                    "Memory Copy Throughput",
+                                    String.format(Locale.US, "%.0f MB/s", hostBenchmarkResult.memoryBandwidthMbPerSec)
+                                )
+                                StorageMetricRow(
+                                    "Recommended VM Budget",
+                                    "${hostBenchmarkResult.recommendedProfile} • ${hostBenchmarkResult.recommendedTcgCores} vCPU • ${hostBenchmarkResult.recommendedTbSizeMb}M TB • ${hostBenchmarkResult.recommendedRamMb}M RAM"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 1B. QEMU Capabilities & Acceleration Inspector
+                item {
+                    val caps = preFlightStatus.capabilities
+                    ThemedToolCard(
+                        headerTitle = "QEMU Acceleration & Capabilities",
+                        headerSubtitle = if (preFlightStatus.kvmAccessible) "KVM Active" else "TCG + VirGL",
+                        tokens = tokens
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Memory, contentDescription = null, tint = tokens.primaryAccent)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text("QEMU Acceleration & Engine Capabilities", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("Live device kernel virtualization, VirGL/SWTPM & driver probe", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            IconButton(onClick = onRefreshCheck) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh capabilities")
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .snapVmSunkenPanel(tokens)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            StorageMetricRow("/dev/kvm Hypervisor", if (preFlightStatus.kvmAccessible) "ACCESSIBLE" else "Unavailable (TCG JIT)")
+                            StorageMetricRow("Android AVF / crosvm", preFlightStatus.avfStatusSummary.ifBlank { "Checked" })
+                            StorageMetricRow("Display Backends", caps.supportedDisplayBackends.joinToString(", ").ifBlank { "vnc" })
+                            StorageMetricRow("Audio Backends", caps.supportedAudioBackends.joinToString(", ").ifBlank { "wav" })
+                            StorageMetricRow("Extracted QEMU ROMs", "${preFlightStatus.bundledRomCount} files")
+                            StorageMetricRow("SoC & Big-Core Mask", "${hostSpecs.socLabel} (${hostSpecs.bigCoreMaskHex})")
+                        }
                     }
                 }
             }
-        }
 
-        // 2. Live qemu-img Info Inspector
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text("qemu-img Disk Inspector", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("Runs real libqemu-img.so info on local virtual disks", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // 2. VM Fleet Health Auditor & 1-Tap Optimizer (VM Health & Fleet)
+            if (showCat("VM Health & Fleet")) {
+                item {
+                    ThemedToolCard(
+                        headerTitle = "VM Fleet Health & Optimizer",
+                        headerSubtitle = "${savedVms.size} VM(s)",
+                        tokens = tokens
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = tokens.primaryAccent)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text("VM Fleet Health Auditor & Speed Tuner", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Audits every saved VM for arch mismatches, safe LMK RAM caps, XP SeaBIOS/IDE, and Turbo I/O",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
-                    }
 
-                    if (createdLocalDisks.isEmpty()) {
-                        Text(
-                            text = "No local virtual disks created yet. Create a disk in the Disks tab to inspect it here.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            createdLocalDisks.forEach { disk ->
-                                FilledTonalButton(
-                                    onClick = { onRunQemuImgInfo(disk.uriOrPath) },
-                                    modifier = Modifier.testTag("tool_inspect_disk_${disk.displayName}")
+                            Button(
+                                onClick = onAutoFixAllVms,
+                                enabled = savedVms.isNotEmpty(),
+                                colors = snapVmPrimaryButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_auto_fix_all_vms_button")
+                            ) {
+                                Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Auto-Fix Fleet", maxLines = 1, softWrap = false)
+                            }
+                            FilledTonalButton(
+                                onClick = onBoostAllVms,
+                                enabled = savedVms.isNotEmpty(),
+                                colors = snapVmTonalButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_boost_all_vms_button")
+                            ) {
+                                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Boost All Speed", maxLines = 1, softWrap = false)
+                            }
+                        }
+
+                        if (savedVms.isEmpty()) {
+                            Text(
+                                text = "No VMs saved yet. Create or download a VM to audit and tune it here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            savedVms.forEach { vm ->
+                                val report = remember(vm, hostSpecs, preFlightStatus) {
+                                    VmBootHealthAdvisor.auditVm(vm, hostSpecs, preFlightStatus)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .snapVmSunkenPanel(tokens)
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(disk.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${vm.name} (${report.score}/100 • ${report.badgeLabel})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val firstFinding = report.findings.firstOrNull()
+                                        Text(
+                                            text = firstFinding?.title ?: "Optimal config (${vm.cpuCores}c • ${vm.ramLimitMb}M • ${vm.vgaCard})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (firstFinding?.severity == HealthFindingSeverity.WARNING) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (report.canAutoOptimize) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        FilledTonalButton(
+                                            onClick = { onAutoFixVm(vm) },
+                                            colors = snapVmTonalButtonColors(tokens),
+                                            shape = tokens.buttonShape(),
+                                            modifier = Modifier.testTag("tool_fix_vm_${vm.id}")
+                                        ) {
+                                            Text("Fix", maxLines = 1, softWrap = false)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                }
+            }
 
-                    if (!qemuImgInfoOutput.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.fillMaxWidth()
+            // 3. Vectras VM (.cvbi) Importer, QEMU Binary Prober, qemu-img Inspector (Disk & Binary)
+            if (showCat("Disk & Binary")) {
+                item {
+                    ThemedToolCard(
+                        headerTitle = "Vectras VM Importer (.cvbi)",
+                        tokens = tokens
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = tokens.primaryAccent)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text("Vectras VM Importer (.cvbi)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Unpacks Vectras .cvbi archives (rom-data.json + .qcow2/.img/.iso) into a ready-to-boot VM",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = onImportCvbiClick,
+                                enabled = !cvbiImportProgress.isImporting,
+                                colors = snapVmPrimaryButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_import_cvbi_button")
+                            ) {
+                                if (cvbiImportProgress.isImporting) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = tokens.primaryActionContent)
+                                } else {
+                                    Text("Import", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                        if (!cvbiImportProgress.statusMessage.isNullOrBlank() || !cvbiImportProgress.error.isNullOrBlank()) {
+                            Text(
+                                text = cvbiImportProgress.error ?: cvbiImportProgress.statusMessage ?: "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (cvbiImportProgress.error != null) MaterialTheme.colorScheme.error else tokens.primaryAccent
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    ThemedToolCard(
+                        headerTitle = "QEMU Native Binary Prober",
+                        tokens = tokens
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Terminal, contentDescription = null, tint = tokens.primaryAccent)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text("QEMU Native Binary Prober", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("Executes --version against bundled ARM64 ELF binaries", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Button(
+                                onClick = onRunBinaryProbes,
+                                enabled = !binaryProbeRunning,
+                                colors = snapVmPrimaryButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_run_binary_probe_button")
+                            ) {
+                                if (binaryProbeRunning) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = tokens.primaryActionContent)
+                                } else {
+                                    Text("Probe", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+
+                        if (binaryProbeResults.isEmpty()) {
+                            Text(
+                                text = "Tap Probe to execute libqemu-system-aarch64.so, x86_64, i386, user-mode translators, and qemu-img live on this device.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            binaryProbeResults.forEach { res ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .snapVmSunkenPanel(tokens)
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (res.exitCode == 0) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                        contentDescription = null,
+                                        tint = if (res.exitCode == 0) Color(0xFF10B981) else MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(res.binaryName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                        Text(res.versionLine, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    ThemedToolCard(
+                        headerTitle = "qemu-img Disk Inspector & Maintenance",
+                        tokens = tokens
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Storage, contentDescription = null, tint = tokens.primaryAccent)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text("qemu-img Disk Inspector & Maintenance", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("Run real libqemu-img.so info, integrity check, or safe QCOW2 compaction", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+
+                        if (createdLocalDisks.isEmpty()) {
+                            Text(
+                                text = "No local virtual disks created yet. Create a disk in the Disks tab to inspect, check, or compact it here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                createdLocalDisks.forEach { disk ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .snapVmSunkenPanel(tokens)
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${disk.displayName} • ${disk.detectedFormat} (${DiskImageParser.formatSize(disk.physicalSizeBytes)})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            FilledTonalButton(
+                                                onClick = { onRunQemuImgInfo(disk.uriOrPath) },
+                                                colors = snapVmTonalButtonColors(tokens),
+                                                shape = tokens.buttonShape(),
+                                                modifier = Modifier.testTag("tool_inspect_disk_${disk.displayName}")
+                                            ) {
+                                                Text("Info", maxLines = 1, softWrap = false)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onCheckLocalDisk(disk.uriOrPath) },
+                                                shape = tokens.buttonShape(),
+                                                modifier = Modifier.testTag("tool_check_disk_${disk.displayName}")
+                                            ) {
+                                                Text("Check", maxLines = 1, softWrap = false)
+                                            }
+                                            if (disk.detectedFormat.equals("QCOW2", ignoreCase = true)) {
+                                                OutlinedButton(
+                                                    onClick = { onCompactLocalDisk(disk.uriOrPath) },
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("tool_compact_disk_${disk.displayName}")
+                                                ) {
+                                                    Text("Compact", maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!qemuImgInfoOutput.isNullOrBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .snapVmSunkenPanel(tokens)
+                                    .padding(10.dp)
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("qemu-img info output", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                    Text("qemu-img info output", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tokens.primaryAccent)
                                     IconButton(
                                         onClick = {
                                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -604,133 +943,197 @@ private fun ToolsSectionContent(
                     }
                 }
             }
-        }
 
-        // 3. Loopback VNC Display Port Scanner
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            // 4. Loopback VM Service Port Scanner, Storage Cleaner, Website Portal (Net & Storage)
+            if (showCat("Net & Storage")) {
+                item {
+                    ThemedToolCard(
+                        headerTitle = "VM Service Port Scanner",
+                        tokens = tokens
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Router, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text("Local VNC Port Scanner", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text("Checks live 127.0.0.1:5900–5905 TCP sockets", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Router, contentDescription = null, tint = tokens.primaryAccent)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text("Local VM Service Port Scanner", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("Probes 127.0.0.1 VNC (:5900–5903), SPICE (:5930), RDP (:3389), SSH (:2222), HTTP (:8080)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = onRunLocalPortScan,
+                                colors = snapVmTonalButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_scan_vnc_ports_button")
+                            ) {
+                                Text("Scan", maxLines = 1, softWrap = false)
                             }
                         }
-                        FilledTonalButton(
-                            onClick = onRunLocalPortScan,
-                            modifier = Modifier.testTag("tool_scan_vnc_ports_button")
-                        ) {
-                            Text("Scan", maxLines = 1, softWrap = false)
-                        }
-                    }
 
-                    if (localPortProbes.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            localPortProbes.forEach { probe ->
-                                val bg = if (probe.isListening) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant
-                                val fg = if (probe.isListening) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(bg)
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = ":${probe.port} ${if (probe.isListening) "OPEN (${probe.latencyMs}ms)" else "Closed"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = fg,
-                                        fontWeight = if (probe.isListening) FontWeight.Bold else FontWeight.Normal
-                                    )
+                        if (localPortProbes.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                localPortProbes.forEach { probe ->
+                                    val bg = if (probe.isListening) tokens.chipSelectedContainerColor else tokens.chipUnselectedContainerColor
+                                    val fg = if (probe.isListening) tokens.chipSelectedLabelColor else MaterialTheme.colorScheme.onSurfaceVariant
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(tokens.buttonShape())
+                                            .background(bg)
+                                            .border(0.8.dp, if (probe.isListening) tokens.primaryAccent else tokens.borderColor, tokens.buttonShape())
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${probe.serviceLabel} :${probe.port} ${if (probe.isListening) "OPEN (${probe.latencyMs}ms)" else "Closed"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = fg,
+                                            fontWeight = if (probe.isListening) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
 
-        // 4. Storage Cleaner & Diagnostic Export
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                item {
+                    ThemedToolCard(
+                        headerTitle = "Storage Manager & Cache Cleaner",
+                        headerSubtitle = DiskImageParser.formatSize(storageBreakdown.totalManagedBytes),
+                        tokens = tokens
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.CleaningServices, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text("Storage Manager & Cache Cleaner", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text("Total App-Managed Storage: ${DiskImageParser.formatSize(storageBreakdown.totalManagedBytes)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.CleaningServices, contentDescription = null, tint = tokens.primaryAccent)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text("Storage Manager & Cache Cleaner", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("Total App-Managed Storage: ${DiskImageParser.formatSize(storageBreakdown.totalManagedBytes)}", style = MaterialTheme.typography.labelSmall, color = tokens.primaryAccent)
+                                }
+                            }
+                            IconButton(onClick = onRefreshCheck) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh storage stats")
                             }
                         }
-                        IconButton(onClick = onRefreshCheck) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh storage stats")
+
+                        StorageMetricRow("Virtual Disks (filesDir/disks)", DiskImageParser.formatSize(storageBreakdown.disksBytes))
+                        StorageMetricRow("SAF Staged ISO/Disk Cache (${storageBreakdown.safCacheFileCount} files)", DiskImageParser.formatSize(storageBreakdown.safCacheBytes))
+                        StorageMetricRow("QEMU Firmware & ROM Pack (${storageBreakdown.qemuShareFileCount} files)", DiskImageParser.formatSize(storageBreakdown.qemuShareBytes))
+                        StorageMetricRow("Downloaded UEFI / VirtIO Assets", DiskImageParser.formatSize(storageBreakdown.assetsBytes))
+                        StorageMetricRow("Temp Audio Streams & Screenshots", DiskImageParser.formatSize(storageBreakdown.tempAudioAndScreenshotsBytes))
+
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onClearSafCache,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_clear_saf_cache_button")
+                            ) {
+                                Text("Clear SAF Cache", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onClearTempFiles,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_clear_temp_files_button")
+                            ) {
+                                Text("Clean Audio/Shots", maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                onClick = onExportFullDiagnostic,
+                                colors = snapVmPrimaryButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_export_diagnostic_button")
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Export Diagnostic", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
+                }
 
-                    StorageMetricRow("Virtual Disks (filesDir/disks)", DiskImageParser.formatSize(storageBreakdown.disksBytes))
-                    StorageMetricRow("SAF Staged ISO/Disk Cache (${storageBreakdown.safCacheFileCount} files)", DiskImageParser.formatSize(storageBreakdown.safCacheBytes))
-                    StorageMetricRow("QEMU Firmware & ROM Pack (${storageBreakdown.qemuShareFileCount} files)", DiskImageParser.formatSize(storageBreakdown.qemuShareBytes))
-                    StorageMetricRow("Downloaded UEFI / VirtIO Assets", DiskImageParser.formatSize(storageBreakdown.assetsBytes))
-                    StorageMetricRow("Temp Audio Streams & Screenshots", DiskImageParser.formatSize(storageBreakdown.tempAudioAndScreenshotsBytes))
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                item {
+                    ThemedToolCard(
+                        headerTitle = "Website, GitHub & QEMU Source",
+                        tokens = tokens
                     ) {
-                        OutlinedButton(
-                            onClick = onClearSafCache,
-                            modifier = Modifier.testTag("tool_clear_saf_cache_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Clear SAF Cache", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(
-                            onClick = onClearTempFiles,
-                            modifier = Modifier.testTag("tool_clear_temp_files_button")
-                        ) {
-                            Text("Clean Audio/Shots", maxLines = 1, softWrap = false)
-                        }
-                        Button(
-                            onClick = onExportFullDiagnostic,
-                            modifier = Modifier.testTag("tool_export_diagnostic_button")
-                        ) {
-                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Export Diagnostic", maxLines = 1, softWrap = false)
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Verified, contentDescription = null, tint = tokens.primaryAccent)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        "Official Website, Public GitHub & Binary Source",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        "Screenshots, GitHub Pages site (docs/index.html), and QEMU 11.1.4 + VirGL NDK build docs",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = onOpenWebsiteAndSource,
+                                colors = snapVmPrimaryButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_open_website_source_button")
+                            ) {
+                                Text("Open Portal", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ThemedToolCard(
+    headerTitle: String,
+    tokens: SnapVmThemeTokens,
+    headerSubtitle: String? = null,
+    highlighted: Boolean = false,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .snapVmCardChrome(tokens, isHighlighted = highlighted)
+    ) {
+        if (tokens.hasHeaderBar) {
+            SnapVmWindowHeaderStrip(
+                title = headerTitle,
+                subtitle = headerSubtitle,
+                tokens = tokens
+            )
+        }
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content
+        )
     }
 }
 
@@ -746,7 +1149,18 @@ private fun SettingsSectionContent(
     autoFullscreenOnLaunch: Boolean,
     vncTargetFps: Int,
     vncTurboVideoMode: Boolean,
+    useNativeSurfaceRenderer: Boolean,
+    startVmsMuted: Boolean,
     diskTargetDirectoryName: String,
+    globalSpeedOverrideEnabled: Boolean,
+    globalSpeedProfile: String,
+    globalTcgTbSizeMb: Int,
+    globalDiskCacheMode: String,
+    globalDiskAioMode: String,
+    globalIoThreadEnabled: Boolean,
+    globalPinPerformanceCores: Boolean,
+    globalFastTrimDiscard: Boolean,
+    globalRamPreallocEnabled: Boolean,
     onSelectOsTheme: (OsVisualTheme) -> Unit,
     onSetShowWelcomeOnLaunch: (Boolean) -> Unit,
     onReopenWelcomeScreen: () -> Unit,
@@ -755,6 +1169,18 @@ private fun SettingsSectionContent(
     onSetAutoFullscreenOnLaunch: (Boolean) -> Unit,
     onSetTargetFps: (Int) -> Unit,
     onSetTurboVideo: (Boolean) -> Unit,
+    onToggleNativeSurfaceRenderer: () -> Unit,
+    onSetStartVmsMuted: (Boolean) -> Unit,
+    onSetGlobalSpeedOverrideEnabled: (Boolean) -> Unit,
+    onSetGlobalSpeedProfile: (String) -> Unit,
+    onSetGlobalTcgTbSizeMb: (Int) -> Unit,
+    onSetGlobalDiskCacheMode: (String) -> Unit,
+    onSetGlobalDiskAioMode: (String) -> Unit,
+    onSetGlobalIoThreadEnabled: (Boolean) -> Unit,
+    onSetGlobalPinPerformanceCores: (Boolean) -> Unit,
+    onSetGlobalFastTrimDiscard: (Boolean) -> Unit,
+    onSetGlobalRamPreallocEnabled: (Boolean) -> Unit,
+    onBoostAllVms: () -> Unit,
     onPickDiskTargetDirectoryClick: () -> Unit,
     onResetDiskTargetDirectoryClick: () -> Unit
 ) {
@@ -776,348 +1202,529 @@ private fun SettingsSectionContent(
     }
 
     val tokens = LocalSnapVmThemeTokens.current
+    val settingsCategories = remember {
+        listOf("All", "Themes", "VM Speed", "Display", "Audio & Power", "Storage & System")
+    }
+    var selectedCategory by rememberSaveable { mutableStateOf("All") }
+    fun showCat(cat: String) = selectedCategory == "All" || selectedCategory == cat
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("settings_section_list"),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // 1. True OS Themes Selector + Live Preview
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .snapVmCardChrome(tokens, isHighlighted = true)
-            ) {
-                if (tokens.hasHeaderBar) {
-                    SnapVmWindowHeaderStrip(
-                        title = "True OS Themes • Appearance Studio",
-                        subtitle = osTheme.label,
-                        tokens = tokens
-                    )
-                }
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(tokens.backgroundColor)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            settingsCategories.forEach { cat ->
+                val isSel = selectedCategory == cat
+                FilterChip(
+                    selected = isSel,
+                    onClick = { selectedCategory = cat },
+                    label = { Text(cat, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                    shape = tokens.buttonShape(),
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected = isSel),
+                    modifier = Modifier.testTag("settings_cat_${cat.lowercase().replace(" ", "_").replace("&", "and")}")
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("settings_section_list"),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 1. True OS Themes Selector + Live Preview
+            if (showCat("Themes")) {
+                item {
+                    ThemedToolCard(
+                        headerTitle = "True OS Themes • Appearance Studio",
+                        headerSubtitle = osTheme.label,
+                        tokens = tokens,
+                        highlighted = true
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Palette, contentDescription = null, tint = tokens.primaryAccent)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text("True OS Themes", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = "Instant full-app shell skin (VM display stays hardware-black)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Text(
+                                text = osTheme.badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.primaryAccent,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        val truePresets = OsVisualTheme.trueOsPresets
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            truePresets.chunked(2).forEach { rowThemes ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowThemes.forEach { preset ->
+                                        val presetTokens = remember(preset) { themeTokensFor(preset) }
+                                        val isSelected = osTheme == preset
+                                        TrueOsThemePresetTile(
+                                            preset = preset,
+                                            presetTokens = presetTokens,
+                                            selected = isSelected,
+                                            onClick = { onSelectOsTheme(preset) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (rowThemes.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Distro Accents:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OsVisualTheme.distroPresets.forEach { theme ->
+                                val isSel = osTheme == theme
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = { onSelectOsTheme(theme) },
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(theme.accentHex))
+                                        )
+                                    },
+                                    label = { Text(theme.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                    shape = tokens.buttonShape(),
+                                    colors = snapVmFilterChipColors(tokens),
+                                    border = snapVmFilterChipBorder(tokens, selected = isSel),
+                                    modifier = Modifier.testTag("settings_theme_${theme.id}")
+                                )
+                            }
+                        }
+
+                        TrueOsThemeLivePreviewCard(tokens = tokens)
+                    }
+                }
+            }
+
+            // 2. VM Speed & Engine Acceleration Controls
+            if (showCat("VM Speed")) {
+                item {
+                    ThemedToolCard(
+                        headerTitle = "VM Speed & Engine Acceleration",
+                        headerSubtitle = if (globalSpeedOverrideEnabled) globalSpeedProfile else "Per-VM",
+                        tokens = tokens,
+                        highlighted = globalSpeedOverrideEnabled
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, tint = tokens.primaryAccent)
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
-                                Text("True OS Themes", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("VM Speed & Engine Acceleration", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = "Instant full-app shell skin (VM display stays hardware-black)",
+                                    "Override TCG JIT cache, Big-Core pinning, and async disk I/O to make VMs faster",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        Text(
-                            text = osTheme.badge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
+
+                        SettingsToggleRow(
+                            title = "Global Speed Override on Boot",
+                            subtitle = "Apply the speed profile below to every VM at launch (protects XP/98 legacy storage)",
+                            checked = globalSpeedOverrideEnabled,
+                            onCheckedChange = onSetGlobalSpeedOverrideEnabled,
+                            testTag = "settings_toggle_global_speed_override"
+                        )
+
+                        Text("Engine Speed Profile", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("ECO" to "Eco Battery", "BALANCED" to "Balanced", "TURBO_MAX" to "Turbo Max").forEach { (id, label) ->
+                                val isSel = globalSpeedProfile == id
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = { onSetGlobalSpeedProfile(id) },
+                                    label = { Text(label, maxLines = 1, softWrap = false) },
+                                    shape = tokens.buttonShape(),
+                                    colors = snapVmFilterChipColors(tokens),
+                                    border = snapVmFilterChipBorder(tokens, selected = isSel),
+                                    modifier = Modifier.testTag("settings_speed_profile_$id")
+                                )
+                            }
+                        }
+
+                        Text("TCG Translation Block Cache (${globalTcgTbSizeMb} MB)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(128, 256, 512, 1024, 2048).forEach { tb ->
+                                val isSel = globalTcgTbSizeMb == tb
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = { onSetGlobalTcgTbSizeMb(tb) },
+                                    label = { Text("${tb}M", maxLines = 1, softWrap = false) },
+                                    shape = tokens.buttonShape(),
+                                    colors = snapVmFilterChipColors(tokens),
+                                    border = snapVmFilterChipBorder(tokens, selected = isSel),
+                                    modifier = Modifier.testTag("settings_tb_$tb")
+                                )
+                            }
+                        }
+
+                        Text("Virtual Disk Cache Mode", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("unsafe" to "Unsafe (Fastest)", "writeback" to "Writeback", "none" to "Direct (None)").forEach { (mode, label) ->
+                                val isSel = globalDiskCacheMode == mode
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = { onSetGlobalDiskCacheMode(mode) },
+                                    label = { Text(label, maxLines = 1, softWrap = false) },
+                                    shape = tokens.buttonShape(),
+                                    colors = snapVmFilterChipColors(tokens),
+                                    border = snapVmFilterChipBorder(tokens, selected = isSel),
+                                    modifier = Modifier.testTag("settings_disk_cache_$mode")
+                                )
+                            }
+                        }
+
+                        Text("Async Disk I/O Backend", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("threads" to "Threads", "io_uring" to "io_uring", "native" to "Native").forEach { (aio, label) ->
+                                val isSel = globalDiskAioMode == aio
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = { onSetGlobalDiskAioMode(aio) },
+                                    label = { Text(label, maxLines = 1, softWrap = false) },
+                                    shape = tokens.buttonShape(),
+                                    colors = snapVmFilterChipColors(tokens),
+                                    border = snapVmFilterChipBorder(tokens, selected = isSel),
+                                    modifier = Modifier.testTag("settings_disk_aio_$aio")
+                                )
+                            }
+                        }
+
+                        SettingsToggleRow(
+                            title = "Dedicated IOThread0 Data Plane",
+                            subtitle = "Offloads VirtIO block requests from vCPU threads for snappier OS boot",
+                            checked = globalIoThreadEnabled,
+                            onCheckedChange = onSetGlobalIoThreadEnabled,
+                            testTag = "settings_toggle_iothread"
+                        )
+                        SettingsToggleRow(
+                            title = "Pin VM Threads to Big Performance Cores",
+                            subtitle = "Affines QEMU workers to Prime/Big ARM64 cores (${hostSpecs.bigCoreMaskHex})",
+                            checked = globalPinPerformanceCores,
+                            onCheckedChange = onSetGlobalPinPerformanceCores,
+                            testTag = "settings_toggle_pin_big_cores"
+                        )
+                        SettingsToggleRow(
+                            title = "Fast TRIM / Unmap Discard",
+                            subtitle = "Reclaims deleted guest blocks back to QCOW2 host storage automatically",
+                            checked = globalFastTrimDiscard,
+                            onCheckedChange = onSetGlobalFastTrimDiscard,
+                            testTag = "settings_toggle_fast_trim"
+                        )
+                        SettingsToggleRow(
+                            title = "RAM Preallocation (-mem-prealloc)",
+                            subtitle = "Pins guest pages upfront to cut mid-session allocation micro-stutters",
+                            checked = globalRamPreallocEnabled,
+                            onCheckedChange = onSetGlobalRamPreallocEnabled,
+                            testTag = "settings_toggle_ram_prealloc"
+                        )
+
+                        Button(
+                            onClick = onBoostAllVms,
+                            colors = snapVmPrimaryButtonColors(tokens),
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_boost_all_vms_button")
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Boost All Saved VMs to Max Speed", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            // 3. Display & Performance Settings
+            if (showCat("Display")) {
+                item {
+                    ThemedToolCard(
+                        headerTitle = "Display & Render Pipeline",
+                        headerSubtitle = "$vncTargetFps FPS",
+                        tokens = tokens
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Speed, contentDescription = null, tint = tokens.primaryAccent)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text("Display & Performance", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("Host Display Supports: ${hostSpecs.supportedRefreshRatesHz.joinToString(" / ")} Hz", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+
+                        Text("Default Screen Refresh Target", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(30, 60, 90, 120, 144).forEach { fps ->
+                                val isSel = vncTargetFps == fps
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = { onSetTargetFps(fps) },
+                                    label = { Text("$fps FPS", maxLines = 1, softWrap = false) },
+                                    shape = tokens.buttonShape(),
+                                    colors = snapVmFilterChipColors(tokens),
+                                    border = snapVmFilterChipBorder(tokens, selected = isSel),
+                                    modifier = Modifier.testTag("settings_fps_$fps")
+                                )
+                            }
+                        }
+
+                        SettingsToggleRow(
+                            title = "Hardware NativeDisplaySurfaceView",
+                            subtitle = "Zero-recomposition SurfaceView blitter for smooth 60–144 FPS guest video",
+                            checked = useNativeSurfaceRenderer,
+                            onCheckedChange = { onToggleNativeSurfaceRenderer() },
+                            testTag = "settings_toggle_native_surface"
+                        )
+                        SettingsToggleRow(
+                            title = "Turbo 16-bit RGB565 Video",
+                            subtitle = "Halves VNC bandwidth for smooth 60–144 FPS guest motion",
+                            checked = vncTurboVideoMode,
+                            onCheckedChange = onSetTurboVideo,
+                            testTag = "settings_toggle_turbo_video"
+                        )
+                        SettingsToggleRow(
+                            title = "Auto-Fullscreen on VM Launch",
+                            subtitle = "Automatically expand display console when booting a VM",
+                            checked = autoFullscreenOnLaunch,
+                            onCheckedChange = onSetAutoFullscreenOnLaunch,
+                            testTag = "settings_toggle_auto_fullscreen"
                         )
                     }
+                }
+            }
 
-                    // 2-column grid of the 6 True OS Theme presets
-                    val truePresets = OsVisualTheme.trueOsPresets
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        truePresets.chunked(2).forEach { rowThemes ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // 4. Audio & Power Behavior
+            if (showCat("Audio & Power")) {
+                item {
+                    ThemedToolCard(
+                        headerTitle = "Audio & Power Governor",
+                        tokens = tokens
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.VolumeOff, contentDescription = null, tint = tokens.primaryAccent)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text("Audio & Power Behavior", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("Live WAV/SPICE audio output, wake locks, and thermal governor", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+
+                        SettingsToggleRow(
+                            title = "Start VMs Muted",
+                            subtitle = "Silence live QEMU stereo audio automatically when a VM boots",
+                            checked = startVmsMuted,
+                            onCheckedChange = onSetStartVmsMuted,
+                            testTag = "settings_toggle_start_muted"
+                        )
+                        SettingsToggleRow(
+                            title = "Keep Screen On While VM Active",
+                            subtitle = "Prevents screen timeout during OS installs and benchmarks",
+                            checked = keepScreenOnWhenVmActive,
+                            onCheckedChange = onSetKeepScreenOnWhenVmActive,
+                            testTag = "settings_toggle_keep_screen_on"
+                        )
+                        SettingsToggleRow(
+                            title = "Android Sustained Performance Mode",
+                            subtitle = "Hints Android thermal governor for steady long-run CPU clocks",
+                            checked = sustainedPerformanceMode,
+                            onCheckedChange = onSetSustainedPerformanceMode,
+                            testTag = "settings_toggle_sustained_perf"
+                        )
+                    }
+                }
+            }
+
+            // 5. Startup, Storage & Permissions
+            if (showCat("Storage & System")) {
+                item {
+                    ThemedToolCard(
+                        headerTitle = "Startup & Disk Storage",
+                        tokens = tokens
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = tokens.primaryAccent)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Startup & Disk Storage", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        }
+
+                        SettingsToggleRow(
+                            title = "Show Welcome Screen on Startup",
+                            subtitle = "Display live silicon & QEMU readiness screen before main studio",
+                            checked = showWelcomeOnLaunch,
+                            onCheckedChange = onSetShowWelcomeOnLaunch,
+                            testTag = "settings_toggle_welcome"
+                        )
+
+                        OutlinedButton(
+                            onClick = onReopenWelcomeScreen,
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_open_welcome_now_button")
+                        ) {
+                            Text("Preview Welcome Screen Now", maxLines = 1, softWrap = false)
+                        }
+
+                        HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.4f))
+
+                        Text("Default New Virtual Disk Folder", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = diskTargetDirectoryName,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = tokens.primaryAccent
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = onPickDiskTargetDirectoryClick,
+                                colors = snapVmTonalButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.weight(1f).testTag("settings_pick_disk_dir")
                             ) {
-                                rowThemes.forEach { preset ->
-                                    val presetTokens = remember(preset) { themeTokensFor(preset) }
-                                    val isSelected = osTheme == preset
-                                    TrueOsThemePresetTile(
-                                        preset = preset,
-                                        presetTokens = presetTokens,
-                                        selected = isSelected,
-                                        onClick = { onSelectOsTheme(preset) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                if (rowThemes.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
+                                Text("Choose Folder", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onResetDiskTargetDirectoryClick,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.weight(1f).testTag("settings_reset_disk_dir")
+                            ) {
+                                Text("Use Internal", maxLines = 1, softWrap = false)
                             }
                         }
                     }
+                }
 
-                    // Secondary Linux Distro Accents
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                item {
+                    ThemedToolCard(
+                        headerTitle = "App Permissions & System Access",
+                        tokens = tokens
                     ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Security, contentDescription = null, tint = tokens.primaryAccent)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("App Permissions & System Access", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .snapVmSunkenPanel(tokens)
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(
+                                    imageVector = if (notificationGranted) Icons.Default.CheckCircle else Icons.Default.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = if (notificationGranted) Color(0xFF10B981) else tokens.primaryAccent
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text("Foreground VM Notifications", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = if (notificationGranted) "POST_NOTIFICATIONS granted" else "Required on Android 13+ to show running VM service",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (!notificationGranted && requiresNotifPermission) {
+                                Button(
+                                    onClick = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                    colors = snapVmPrimaryButtonColors(tokens),
+                                    shape = tokens.buttonShape(),
+                                    modifier = Modifier.testTag("settings_grant_notifications_button")
+                                ) {
+                                    Text("Grant", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+
                         Text(
-                            text = "Distro Accents:",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "Install-time permissions active: INTERNET, ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE, WAKE_LOCK, FOREGROUND_SERVICE, VIBRATE, MODIFY_AUDIO_SETTINGS. Storage uses zero-permission Android SAF (Scoped Storage) for Google Play compliance.",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        OsVisualTheme.distroPresets.forEach { theme ->
-                            FilterChip(
-                                selected = osTheme == theme,
-                                onClick = { onSelectOsTheme(theme) },
-                                leadingIcon = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(9.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(theme.accentHex))
-                                    )
-                                },
-                                label = { Text(theme.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
-                                modifier = Modifier.testTag("settings_theme_${theme.id}")
-                            )
-                        }
-                    }
 
-                    // Live Interactive Preview Window
-                    TrueOsThemeLivePreviewCard(tokens = tokens)
-                }
-            }
-        }
-
-        // 2. Display & Performance Settings
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .snapVmCardChrome(tokens)
-            ) {
-                if (tokens.hasHeaderBar) {
-                    SnapVmWindowHeaderStrip(
-                        title = "Display & Performance",
-                        tokens = tokens
-                    )
-                }
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text("Display & Performance", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("Host Display Supports: ${hostSpecs.supportedRefreshRatesHz.joinToString(" / ")} Hz", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-
-                    Text("Default Screen Refresh Target", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(30, 60, 90, 120, 144).forEach { fps ->
-                            FilterChip(
-                                selected = vncTargetFps == fps,
-                                onClick = { onSetTargetFps(fps) },
-                                label = { Text("$fps FPS", maxLines = 1, softWrap = false) },
-                                modifier = Modifier.testTag("settings_fps_$fps")
-                            )
-                        }
-                    }
-
-                    SettingsToggleRow(
-                        title = "Turbo 16-bit RGB565 Video",
-                        subtitle = "Halves VNC bandwidth for smooth 60–144 FPS guest motion",
-                        checked = vncTurboVideoMode,
-                        onCheckedChange = onSetTurboVideo,
-                        testTag = "settings_toggle_turbo_video"
-                    )
-                    SettingsToggleRow(
-                        title = "Keep Screen On While VM Active",
-                        subtitle = "Prevents screen timeout during OS installs and benchmarks",
-                        checked = keepScreenOnWhenVmActive,
-                        onCheckedChange = onSetKeepScreenOnWhenVmActive,
-                        testTag = "settings_toggle_keep_screen_on"
-                    )
-                    SettingsToggleRow(
-                        title = "Android Sustained Performance Mode",
-                        subtitle = "Hints Android thermal governor for steady long-run CPU clocks",
-                        checked = sustainedPerformanceMode,
-                        onCheckedChange = onSetSustainedPerformanceMode,
-                        testTag = "settings_toggle_sustained_perf"
-                    )
-                    SettingsToggleRow(
-                        title = "Auto-Fullscreen on VM Launch",
-                        subtitle = "Automatically expand display console when booting a VM",
-                        checked = autoFullscreenOnLaunch,
-                        onCheckedChange = onSetAutoFullscreenOnLaunch,
-                        testTag = "settings_toggle_auto_fullscreen"
-                    )
-                }
-            }
-        }
-
-        // 3. Startup & Storage Settings
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .snapVmCardChrome(tokens)
-            ) {
-                if (tokens.hasHeaderBar) {
-                    SnapVmWindowHeaderStrip(
-                        title = "Startup & Disk Storage",
-                        tokens = tokens
-                    )
-                }
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Startup & Disk Storage", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    }
-
-                    SettingsToggleRow(
-                        title = "Show Welcome Screen on Startup",
-                        subtitle = "Display live silicon & QEMU readiness screen before main studio",
-                        checked = showWelcomeOnLaunch,
-                        onCheckedChange = onSetShowWelcomeOnLaunch,
-                        testTag = "settings_toggle_welcome"
-                    )
-
-                    OutlinedButton(
-                        onClick = onReopenWelcomeScreen,
-                        shape = tokens.buttonShape(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_open_welcome_now_button")
-                    ) {
-                        Text("Preview Welcome Screen Now", maxLines = 1, softWrap = false)
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-
-                    Text("Default New Virtual Disk Folder", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = diskTargetDirectoryName,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            onClick = onPickDiskTargetDirectoryClick,
-                            shape = tokens.buttonShape(),
-                            modifier = Modifier.weight(1f).testTag("settings_pick_disk_dir")
-                        ) {
-                            Text("Choose Folder", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(
-                            onClick = onResetDiskTargetDirectoryClick,
-                            shape = tokens.buttonShape(),
-                            modifier = Modifier.weight(1f).testTag("settings_reset_disk_dir")
-                        ) {
-                            Text("Use Internal", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Permissions & System Integration
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .snapVmCardChrome(tokens)
-            ) {
-                if (tokens.hasHeaderBar) {
-                    SnapVmWindowHeaderStrip(
-                        title = "App Permissions & System Access",
-                        tokens = tokens
-                    )
-                }
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("App Permissions & System Access", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(tokens.nestedPanelShape())
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(
-                                imageVector = if (notificationGranted) Icons.Default.CheckCircle else Icons.Default.NotificationsActive,
-                                contentDescription = null,
-                                tint = if (notificationGranted) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text("Foreground VM Notifications", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = if (notificationGranted) "POST_NOTIFICATIONS granted" else "Required on Android 13+ to show running VM service",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        if (!notificationGranted && requiresNotifPermission) {
-                            Button(
-                                onClick = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                                colors = snapVmPrimaryButtonColors(tokens),
-                                shape = tokens.buttonShape(),
-                                modifier = Modifier.testTag("settings_grant_notifications_button")
-                            ) {
-                                Text("Grant", maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = "Install-time permissions active: INTERNET, ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE, WAKE_LOCK, FOREGROUND_SERVICE, VIBRATE, MODIFY_AUDIO_SETTINGS. Storage uses zero-permission Android SAF (Scoped Storage) for Google Play compliance.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                    data = Uri.fromParts("package", context.packageName, null)
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(intent)
-                            },
-                            shape = tokens.buttonShape(),
-                            modifier = Modifier.weight(1f).testTag("settings_open_android_app_info")
-                        ) {
-                            Text("Android App Info", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                try {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = Uri.fromParts("package", context.packageName, null)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
                                     context.startActivity(intent)
-                                } catch (_: Exception) {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                            data = Uri.fromParts("package", context.packageName, null)
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                    )
-                                }
-                            },
-                            shape = tokens.buttonShape(),
-                            modifier = Modifier.weight(1f).testTag("settings_open_battery_settings")
-                        ) {
-                            Text("Battery Settings", maxLines = 1, softWrap = false)
+                                },
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.weight(1f).testTag("settings_open_android_app_info")
+                            ) {
+                                Text("Android App Info", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    try {
+                                        context.startActivity(intent)
+                                    } catch (_: Exception) {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.fromParts("package", context.packageName, null)
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        )
+                                    }
+                                },
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.weight(1f).testTag("settings_open_battery_settings")
+                            ) {
+                                Text("Battery Settings", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
@@ -1217,6 +1824,7 @@ private fun QemuFilesInventorySection(
         }
 
         item {
+            val tokens = LocalSnapVmThemeTokens.current
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1224,10 +1832,14 @@ private fun QemuFilesInventorySection(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 categories.forEach { cat ->
+                    val isSel = selectedCategory == cat
                     FilterChip(
-                        selected = selectedCategory == cat,
+                        selected = isSel,
                         onClick = { selectedCategory = cat },
-                        label = { Text(cat, maxLines = 1, softWrap = false) }
+                        label = { Text(cat, maxLines = 1, softWrap = false) },
+                        shape = tokens.buttonShape(),
+                        colors = snapVmFilterChipColors(tokens),
+                        border = snapVmFilterChipBorder(tokens, selected = isSel)
                     )
                 }
             }
@@ -1338,6 +1950,7 @@ private fun SettingsToggleRow(
     onCheckedChange: (Boolean) -> Unit,
     testTag: String
 ) {
+    val tokens = LocalSnapVmThemeTokens.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1352,6 +1965,7 @@ private fun SettingsToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            colors = snapVmSwitchColors(tokens),
             modifier = Modifier.testTag(testTag)
         )
     }

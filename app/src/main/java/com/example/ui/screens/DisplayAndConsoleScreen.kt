@@ -14,22 +14,26 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -43,6 +47,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
@@ -146,6 +152,12 @@ import com.example.engine.QmpLiveInspectorSnapshot
 import com.example.engine.VncClient
 import com.example.engine.VncConnectionState
 import com.example.ui.components.NativeDisplaySurfaceView
+import com.example.ui.theme.LocalSnapVmThemeTokens
+import com.example.ui.theme.buttonShape
+import com.example.ui.theme.nestedPanelShape
+import com.example.ui.theme.snapVmFilterChipBorder
+import com.example.ui.theme.snapVmFilterChipColors
+import com.example.ui.theme.snapVmSunkenPanel
 import com.example.viewmodel.CursorInputMode
 import com.example.viewmodel.ResolutionScalingMode
 import kotlin.math.abs
@@ -369,95 +381,103 @@ fun DisplayAndConsoleScreen(
     ) {
         // Top Display & QMP Control Bar (Hidden in fullscreen)
         AnimatedVisibility(visible = !isImmersiveFullscreen) {
+            val tokens = LocalSnapVmThemeTokens.current
+            val qmpToolbarListState = rememberLazyListState()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilterChip(
-                            selected = showDisplayView,
-                            onClick = { showDisplayView = true },
-                            leadingIcon = {
-                                Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text("$displayBackend :$displayPort", maxLines = 1, softWrap = false) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.primary
-                            ),
-                            modifier = Modifier.testTag("tab_vnc_display")
-                        )
-
-                        FilterChip(
-                            selected = !showDisplayView && consoleSubTab == 0,
-                            onClick = {
-                                consoleSubTab = 0
-                                showDisplayView = false
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text(if (serialHasPrompt) "Serial Ready" else "Serial ttyAMA0", maxLines = 1, softWrap = false) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.primary
-                            ),
-                            modifier = Modifier.testTag("tab_serial_console")
-                        )
-
-                        FilterChip(
-                            selected = !showDisplayView && consoleSubTab == 1,
-                            onClick = {
-                                consoleSubTab = 1
-                                showDisplayView = false
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text("Logs (${consoleLogs.size})", maxLines = 1, softWrap = false) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.primary
-                            ),
-                            modifier = Modifier.testTag("tab_qemu_logcat")
-                        )
-
-                        FilterChip(
-                            selected = showLiveErrorWindow,
-                            onClick = {
-                                showDisplayView = true
-                                showLiveErrorWindow = !showLiveErrorWindow
-                                if (!showLiveErrorWindow) dismissedErrorCount = combinedRuntimeErrors.size
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.WarningAmber,
-                                    contentDescription = null,
-                                    tint = if (combinedRuntimeErrors.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = if (combinedRuntimeErrors.isNotEmpty()) "Errors (${combinedRuntimeErrors.size})" else "Errors",
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.error
-                            ),
-                            modifier = Modifier.testTag("toggle_live_error_window_chip")
-                        )
+                        item {
+                            FilterChip(
+                                selected = showDisplayView,
+                                onClick = { showDisplayView = true },
+                                leadingIcon = {
+                                    Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("$displayBackend :$displayPort", maxLines = 1, softWrap = false) },
+                                colors = snapVmFilterChipColors(tokens),
+                                border = snapVmFilterChipBorder(tokens, showDisplayView),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tab_vnc_display")
+                            )
+                        }
+                        item {
+                            val serialSelected = !showDisplayView && consoleSubTab == 0
+                            FilterChip(
+                                selected = serialSelected,
+                                onClick = {
+                                    consoleSubTab = 0
+                                    showDisplayView = false
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text(if (serialHasPrompt) "Serial Ready" else "Serial ttyAMA0", maxLines = 1, softWrap = false) },
+                                colors = snapVmFilterChipColors(tokens),
+                                border = snapVmFilterChipBorder(tokens, serialSelected),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tab_serial_console")
+                            )
+                        }
+                        item {
+                            val logsSelected = !showDisplayView && consoleSubTab == 1
+                            FilterChip(
+                                selected = logsSelected,
+                                onClick = {
+                                    consoleSubTab = 1
+                                    showDisplayView = false
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("Logs (${consoleLogs.size})", maxLines = 1, softWrap = false) },
+                                colors = snapVmFilterChipColors(tokens),
+                                border = snapVmFilterChipBorder(tokens, logsSelected),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tab_qemu_logcat")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = showLiveErrorWindow,
+                                onClick = {
+                                    showDisplayView = true
+                                    showLiveErrorWindow = !showLiveErrorWindow
+                                    if (!showLiveErrorWindow) dismissedErrorCount = combinedRuntimeErrors.size
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.WarningAmber,
+                                        contentDescription = null,
+                                        tint = if (combinedRuntimeErrors.isNotEmpty()) MaterialTheme.colorScheme.error else tokens.textSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = if (combinedRuntimeErrors.isNotEmpty()) "Errors (${combinedRuntimeErrors.size})" else "Errors",
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.error,
+                                    containerColor = tokens.chipUnselectedContainerColor,
+                                    labelColor = tokens.textPrimary
+                                ),
+                                border = snapVmFilterChipBorder(tokens, showLiveErrorWindow),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("toggle_live_error_window_chip")
+                            )
+                        }
                     }
 
                     Row(
@@ -472,16 +492,15 @@ fun DisplayAndConsoleScreen(
                                 Icon(
                                     imageVector = if (softKeyboardActive) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
                                     contentDescription = "Pop Up On-Screen Keyboard",
-                                    tint = if (softKeyboardActive || showProKeyboardToolbar) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = if (softKeyboardActive || showProKeyboardToolbar) tokens.primaryAccent else tokens.textSecondary
                                 )
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                                    .clip(tokens.buttonShape())
+                                    .background(tokens.chipSelectedContainerColor)
+                                    .border(1.dp, tokens.primaryAccent.copy(alpha = 0.7f), tokens.buttonShape())
                                     .clickable { onToggleFullscreen(true) }
                                     .padding(horizontal = 10.dp, vertical = 7.dp)
                                     .testTag("enter_fullscreen_button")
@@ -489,14 +508,14 @@ fun DisplayAndConsoleScreen(
                                 Icon(
                                     imageVector = Icons.Default.Fullscreen,
                                     contentDescription = "Enter Fullscreen Immersive Mode",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = tokens.chipSelectedLabelColor,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = "Fullscreen",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = tokens.chipSelectedLabelColor,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     softWrap = false
@@ -504,275 +523,310 @@ fun DisplayAndConsoleScreen(
                             }
                         } else {
                             IconButton(onClick = onCopyLogs, modifier = Modifier.testTag("copy_logs_button")) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy Crash Report", tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy Crash Report", tint = tokens.primaryAccent)
                             }
                             IconButton(onClick = onShareLogs, modifier = Modifier.testTag("share_logs_button")) {
-                                Icon(Icons.Default.Share, contentDescription = "Export Crash Report", tint = MaterialTheme.colorScheme.secondary)
+                                Icon(Icons.Default.Share, contentDescription = "Export Crash Report", tint = tokens.secondaryAccent)
                             }
                             IconButton(onClick = onClearLogs, modifier = Modifier.testTag("clear_logs_button")) {
-                                Icon(Icons.Default.DeleteSweep, contentDescription = "Clear Logs", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(Icons.Default.DeleteSweep, contentDescription = "Clear Logs", tint = tokens.textSecondary)
                             }
                         }
                     }
                 }
 
-                // Live QMP Monitor & Bootloader Action Strip
+                // Live QMP Monitor & Bootloader Action Strip (Effortless LazyRow + Chevron Nudges)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .snapVmSunkenPanel(tokens, containerColor = tokens.surfaceColor)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = "MEDIA / QMP:",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Fullscreen,
-                        label = "Fullscreen",
-                        onClick = { onToggleFullscreen(true) },
-                        testTag = "qmp_fullscreen_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Keyboard,
-                        label = "Boot Any Key",
-                        onClick = onSendBootAnyKey,
-                        testTag = "qmp_boot_any_key_quick_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.OpenInNew,
-                        label = "Run in BG",
-                        onClick = onMoveToBackground,
-                        testTag = "qmp_run_in_background_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Album,
-                        label = if (activeVm?.driverIsoName.isNullOrBlank()) "Mount ISO" else "Swap ISO",
-                        onClick = onHotSwapIsoClick,
-                        testTag = "qmp_hotswap_iso_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Album,
-                        label = "Drivers ISO",
-                        onClick = onMountDriversIsoClick,
-                        testTag = "qmp_mount_drivers_iso_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Speed,
-                        label = "VirtIO Drivers",
-                        onClick = onMountVirtioDriversClick,
-                        testTag = "qmp_mount_virtio_drivers_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Storage,
-                        label = "Mount Disk",
-                        onClick = onMountDiskClick,
-                        testTag = "qmp_mount_disk_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Keyboard,
-                        label = if (softKeyboardActive) "Hide Keyboard" else "Pop-Up Keyboard",
-                        onClick = toggleVmSoftKeyboard,
-                        testTag = "qmp_popup_keyboard_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.RestartAlt,
-                        label = "Reset / Boot",
-                        onClick = onQmpReset,
-                        testTag = "qmp_reset_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.PlayArrow,
-                        label = "Relaunch VM",
-                        onClick = onRelaunchVmClick,
-                        testTag = "qmp_relaunch_vm_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Keyboard,
-                        label = "Boot Menu (Esc/F12)",
-                        onClick = {
-                            onSendVncKeyWithModifiers(0xFF1B, false, false, false, false) // Esc
-                            onSendVncKeyWithModifiers(0xFFC9, false, false, false, false) // F12
-                        },
-                        testTag = "qmp_boot_menu_button"
-                    )
-
-                    if (processState == QemuProcessState.PAUSED) {
-                        QmpActionChip(
-                            icon = Icons.Default.PlayArrow,
-                            label = "Resume",
-                            onClick = onQmpResume,
-                            testTag = "qmp_resume_button"
-                        )
-                    } else {
-                        QmpActionChip(
-                            icon = Icons.Default.Pause,
-                            label = "Pause",
-                            onClick = onQmpPause,
-                            testTag = "qmp_pause_button"
-                        )
+                    IconButton(
+                        onClick = { pointerCoroutineScope.launch { qmpToolbarListState.animateScrollBy(-260f) } },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.ChevronLeft, contentDescription = "Slide controls left", tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
                     }
-
-                    QmpActionChip(
-                        icon = Icons.Default.PowerSettingsNew,
-                        label = "ACPI Off",
-                        onClick = onQmpAcpiPowerdown,
-                        testTag = "qmp_acpi_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.CameraAlt,
-                        label = "Screenshot",
-                        onClick = onQmpScreenshot,
-                        testTag = "qmp_screenshot_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.CameraAlt,
-                        label = "Snapshots",
-                        onClick = { showSnapshotsDialog = true },
-                        testTag = "qmp_snapshots_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Album,
-                        label = "Hot-Swap ISO",
-                        onClick = onHotSwapIsoClick,
-                        testTag = "qmp_hotswap_iso_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Eject,
-                        label = "Eject ISO",
-                        onClick = onEjectIsoClick,
-                        testTag = "qmp_eject_iso_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Speed,
-                        label = "${vncCurrentFps}/${vncTargetFps} FPS",
-                        onClick = onCycleTargetFps,
-                        testTag = "qmp_target_fps_button"
-                    )
-
-                    QmpActionChip(
-                        icon = if (audioMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                        label = if (audioMuted) "Audio Off" else if (audioStreaming) "Audio Live" else "Audio On",
-                        onClick = onToggleAudioMute,
-                        testTag = "qmp_audio_mute_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.DesktopWindows,
-                        label = if (vncTurboVideoMode) "16b Turbo" else "32b TrueColor",
-                        onClick = onToggleTurboVideoMode,
-                        testTag = "qmp_turbo_video_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Speed,
-                        label = if (useNativeSurfaceRenderer) "SurfaceView HW" else "Compose Canvas",
-                        onClick = onToggleNativeSurfaceRenderer,
-                        testTag = "qmp_renderer_toggle_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.OpenInNew,
-                        label = "Open aSPICE",
-                        onClick = { onOpenExternalDisplay("SPICE", displayPort) },
-                        testTag = "qmp_open_aspice_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.OpenInNew,
-                        label = "Open RDP",
-                        onClick = { onOpenExternalDisplay("RDP", 3389) },
-                        testTag = "qmp_open_rdp_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.OpenInNew,
-                        label = "External VNC",
-                        onClick = { onOpenExternalDisplay("VNC", displayPort) },
-                        testTag = "qmp_open_external_vnc_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.ContentPaste,
-                        label = "Type Clipboard",
-                        onClick = onTypeClipboardViaQmp,
-                        testTag = "qmp_type_clipboard_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.ContentPaste,
-                        label = "Paste -> VM",
-                        onClick = onPasteClipboardToVm,
-                        testTag = "qmp_paste_clipboard_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Memory,
-                        label = "Balloon -256M",
-                        onClick = onQmpBalloonReclaim,
-                        testTag = "qmp_balloon_reclaim_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.WbSunny,
-                        label = "Wakeup",
-                        onClick = onQmpWakeup,
-                        testTag = "qmp_wakeup_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Info,
-                        label = "Inspector",
-                        onClick = {
-                            onRefreshLiveInspector()
-                            showInspectorDialog = true
-                        },
-                        testTag = "qmp_inspector_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Keyboard,
-                        label = "Boot Key",
-                        onClick = onSendBootAnyKey,
-                        testTag = "qmp_boot_any_key_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Keyboard,
-                        label = "UEFI F2",
-                        onClick = { onSendVncKeyWithModifiers(0xFFBF, false, false, false, false) },
-                        testTag = "qmp_uefi_f2_button"
-                    )
-
-                    QmpActionChip(
-                        icon = Icons.Default.Keyboard,
-                        label = "BIOS Del",
-                        onClick = { onSendVncKeyWithModifiers(0xFFFF, false, false, false, false) },
-                        testTag = "qmp_bios_del_button"
-                    )
+                    LazyRow(
+                        state = qmpToolbarListState,
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Fullscreen,
+                                label = "Fullscreen",
+                                onClick = { onToggleFullscreen(true) },
+                                testTag = "qmp_fullscreen_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Keyboard,
+                                label = "Boot Any Key",
+                                onClick = onSendBootAnyKey,
+                                testTag = "qmp_boot_any_key_quick_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.OpenInNew,
+                                label = "Run in BG",
+                                onClick = onMoveToBackground,
+                                testTag = "qmp_run_in_background_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Album,
+                                label = if (activeVm?.driverIsoName.isNullOrBlank()) "Mount ISO" else "Swap ISO",
+                                onClick = onHotSwapIsoClick,
+                                testTag = "qmp_hotswap_iso_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Album,
+                                label = "Drivers ISO",
+                                onClick = onMountDriversIsoClick,
+                                testTag = "qmp_mount_drivers_iso_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Speed,
+                                label = "VirtIO Drivers",
+                                onClick = onMountVirtioDriversClick,
+                                testTag = "qmp_mount_virtio_drivers_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Storage,
+                                label = "Mount Disk",
+                                onClick = onMountDiskClick,
+                                testTag = "qmp_mount_disk_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Keyboard,
+                                label = if (softKeyboardActive) "Hide Keyboard" else "Pop-Up Keyboard",
+                                onClick = toggleVmSoftKeyboard,
+                                testTag = "qmp_popup_keyboard_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.RestartAlt,
+                                label = "Reset / Boot",
+                                onClick = onQmpReset,
+                                testTag = "qmp_reset_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.PlayArrow,
+                                label = "Relaunch VM",
+                                onClick = onRelaunchVmClick,
+                                testTag = "qmp_relaunch_vm_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Keyboard,
+                                label = "Boot Menu (Esc/F12)",
+                                onClick = {
+                                    onSendVncKeyWithModifiers(0xFF1B, false, false, false, false)
+                                    onSendVncKeyWithModifiers(0xFFC9, false, false, false, false)
+                                },
+                                testTag = "qmp_boot_menu_button"
+                            )
+                        }
+                        item {
+                            if (processState == QemuProcessState.PAUSED) {
+                                QmpActionChip(
+                                    icon = Icons.Default.PlayArrow,
+                                    label = "Resume",
+                                    onClick = onQmpResume,
+                                    testTag = "qmp_resume_button"
+                                )
+                            } else {
+                                QmpActionChip(
+                                    icon = Icons.Default.Pause,
+                                    label = "Pause",
+                                    onClick = onQmpPause,
+                                    testTag = "qmp_pause_button"
+                                )
+                            }
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.PowerSettingsNew,
+                                label = "ACPI Off",
+                                onClick = onQmpAcpiPowerdown,
+                                testTag = "qmp_acpi_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.CameraAlt,
+                                label = "Screenshot",
+                                onClick = onQmpScreenshot,
+                                testTag = "qmp_screenshot_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.CameraAlt,
+                                label = "Snapshots",
+                                onClick = { showSnapshotsDialog = true },
+                                testTag = "qmp_snapshots_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Eject,
+                                label = "Eject ISO",
+                                onClick = onEjectIsoClick,
+                                testTag = "qmp_eject_iso_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Speed,
+                                label = "${vncCurrentFps}/${vncTargetFps} FPS",
+                                onClick = onCycleTargetFps,
+                                testTag = "qmp_target_fps_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = if (audioMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                label = if (audioMuted) "Audio Off" else if (audioStreaming) "Audio Live" else "Audio On",
+                                onClick = onToggleAudioMute,
+                                testTag = "qmp_audio_mute_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.DesktopWindows,
+                                label = if (vncTurboVideoMode) "16b Turbo" else "32b TrueColor",
+                                onClick = onToggleTurboVideoMode,
+                                testTag = "qmp_turbo_video_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Speed,
+                                label = if (useNativeSurfaceRenderer) "SurfaceView HW" else "Compose Canvas",
+                                onClick = onToggleNativeSurfaceRenderer,
+                                testTag = "qmp_renderer_toggle_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.OpenInNew,
+                                label = "Open aSPICE",
+                                onClick = { onOpenExternalDisplay("SPICE", displayPort) },
+                                testTag = "qmp_open_aspice_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.OpenInNew,
+                                label = "Open RDP",
+                                onClick = { onOpenExternalDisplay("RDP", 3389) },
+                                testTag = "qmp_open_rdp_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.OpenInNew,
+                                label = "External VNC",
+                                onClick = { onOpenExternalDisplay("VNC", displayPort) },
+                                testTag = "qmp_open_external_vnc_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.ContentPaste,
+                                label = "Type Clipboard",
+                                onClick = onTypeClipboardViaQmp,
+                                testTag = "qmp_type_clipboard_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.ContentPaste,
+                                label = "Paste -> VM",
+                                onClick = onPasteClipboardToVm,
+                                testTag = "qmp_paste_clipboard_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Memory,
+                                label = "Balloon -256M",
+                                onClick = onQmpBalloonReclaim,
+                                testTag = "qmp_balloon_reclaim_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.WbSunny,
+                                label = "Wakeup",
+                                onClick = onQmpWakeup,
+                                testTag = "qmp_wakeup_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Info,
+                                label = "Inspector",
+                                onClick = {
+                                    onRefreshLiveInspector()
+                                    showInspectorDialog = true
+                                },
+                                testTag = "qmp_inspector_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Keyboard,
+                                label = "Boot Key",
+                                onClick = onSendBootAnyKey,
+                                testTag = "qmp_boot_any_key_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Keyboard,
+                                label = "UEFI F2",
+                                onClick = { onSendVncKeyWithModifiers(0xFFBF, false, false, false, false) },
+                                testTag = "qmp_uefi_f2_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Keyboard,
+                                label = "BIOS Del",
+                                onClick = { onSendVncKeyWithModifiers(0xFFFF, false, false, false, false) },
+                                testTag = "qmp_bios_del_button"
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { pointerCoroutineScope.launch { qmpToolbarListState.animateScrollBy(260f) } },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.ChevronRight, contentDescription = "Slide controls right", tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         }
@@ -888,48 +942,53 @@ fun DisplayAndConsoleScreen(
                 vncConnectionState.width > 0 &&
                 vncConnectionState.height > 0
 
-            // Primary Edge-to-Edge Display Surface + Floating Fullscreen HUD
+            // Primary Edge-to-Edge Display Surface + Sibling Floating Fullscreen HUD (isolated from canvas pointerInput)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .then(
-                        if (isImmersiveFullscreen || hasActiveFrame) {
-                            Modifier.background(Color.Black)
-                        } else {
-                            Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color.Black)
-                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                        }
-                    )
-                    .focusRequester(surfaceFocusRequester)
-                    .focusable()
-                    .onKeyEvent { keyEvent ->
-                        val nativeCode = keyEvent.nativeKeyEvent.keyCode
-                        val isDown = keyEvent.type == KeyEventType.KeyDown
-                        when (nativeCode) {
-                            KeyEvent.KEYCODE_VOLUME_UP -> {
-                                onSetVncPointerButton(1, isDown)
-                                true
+                    .testTag("vnc_framebuffer_container")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (isImmersiveFullscreen || hasActiveFrame) {
+                                Modifier.background(Color.Black)
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.Black)
+                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                             }
-                            KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                                onSetVncPointerButton(4, isDown)
-                                true
-                            }
-                            else -> {
-                                val keysym = KeySymMap.fromAndroidKeyEvent(keyEvent.nativeKeyEvent, nativeCode)
-                                if (keysym != null) {
-                                    onSendVncKeyRaw(keysym, isDown)
+                        )
+                        .focusRequester(surfaceFocusRequester)
+                        .focusable()
+                        .onKeyEvent { keyEvent ->
+                            val nativeCode = keyEvent.nativeKeyEvent.keyCode
+                            val isDown = keyEvent.type == KeyEventType.KeyDown
+                            when (nativeCode) {
+                                KeyEvent.KEYCODE_VOLUME_UP -> {
+                                    onSetVncPointerButton(1, isDown)
                                     true
-                                } else {
-                                    false
+                                }
+                                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                                    onSetVncPointerButton(4, isDown)
+                                    true
+                                }
+                                else -> {
+                                    val keysym = KeySymMap.fromAndroidKeyEvent(keyEvent.nativeKeyEvent, nativeCode)
+                                    if (keysym != null) {
+                                        onSendVncKeyRaw(keysym, isDown)
+                                        true
+                                    } else {
+                                        false
+                                    }
                                 }
                             }
                         }
-                    }
-                    .onSizeChanged { canvasSize = it }
-                    .pointerInput(Unit) {
+                        .onSizeChanged { canvasSize = it }
+                        .pointerInput(Unit) {
                         // Single stable pointerInput(Unit) prevents VNC frame arrivals from
                         // canceling/restarting active drags mid-glide!
                         awaitEachGesture {
@@ -1220,19 +1279,21 @@ fun DisplayAndConsoleScreen(
                         }
                     }
                 }
+            } // END OF VNC CANVAS BOX — Sibling overlay bars live OUTSIDE pointerInput(Unit) so horizontal toolbar slides never get stolen!
 
-                // Persistent Fullscreen Top HUD: never auto-hides while scrolling; only collapses when the user taps the collapse chevron
+            // Persistent Fullscreen Top HUD: independent sibling over the canvas, slides effortlessly with LazyRow + chevrons
                 if (isImmersiveFullscreen) {
                     val statusDotColor = when {
                         hasActiveFrame -> Color(0xFF00E676)
                         processState == QemuProcessState.ERROR -> Color(0xFFFF5252)
                         else -> Color(0xFFFFAB00)
                     }
+                    val hudListState = rememberLazyListState()
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .statusBarsPadding()
-                            .padding(top = 6.dp, start = 10.dp, end = 10.dp)
+                            .padding(top = 6.dp, start = 8.dp, end = 8.dp)
                     ) {
                         AnimatedContent(
                             targetState = hudExpanded,
@@ -1240,14 +1301,13 @@ fun DisplayAndConsoleScreen(
                             label = "fullscreen_hud_manual_toggle"
                         ) { expanded ->
                             if (!expanded) {
-                                // Compact Minimized Floating Pill (only shown when user manually collapsed the bar)
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(20.dp))
                                         .background(Color(0xCC0B101B))
                                         .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
                                         .clickable { hudExpanded = true }
-                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
                                         .testTag("fullscreen_hud_expand_button"),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -1274,20 +1334,20 @@ fun DisplayAndConsoleScreen(
                                     )
                                 }
                             } else {
-                                // Persistent Translucent Fullscreen Control Bar (stays open during scrolling)
                                 Row(
                                     modifier = Modifier
+                                        .fillMaxWidth()
                                         .clip(RoundedCornerShape(24.dp))
-                                        .background(Color(0xD90B101B))
+                                        .background(Color(0xDE0B101B))
                                         .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     IconButton(
                                         onClick = { onToggleFullscreen(false) },
                                         modifier = Modifier
-                                            .size(32.dp)
+                                            .size(36.dp)
                                             .testTag("exit_fullscreen_button")
                                     ) {
                                         Icon(
@@ -1303,97 +1363,138 @@ fun DisplayAndConsoleScreen(
                                             .clip(CircleShape)
                                             .background(statusDotColor)
                                     )
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f, fill = false)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    IconButton(
+                                        onClick = { pointerCoroutineScope.launch { hudListState.animateScrollBy(-240f) } },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ChevronLeft,
+                                            contentDescription = "Slide HUD left",
+                                            tint = Color.White.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    LazyRow(
+                                        state = hudListState,
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        ProKeyButton(if (softKeyboardActive) "Hide Keys" else "Keyboard") {
-                                            toggleVmSoftKeyboard()
-                                        }
-                                        ProKeyButton(cursorMode.label) { onToggleCursorMode() }
-                                        ProKeyButton(scalingMode.label) { onCycleScalingMode() }
-                                        ProKeyButton("Drivers ISO") { onMountDriversIsoClick() }
-                                        ProKeyButton("VirtIO ISO") { onMountVirtioDriversClick() }
-                                        ProKeyButton("Mount ISO") { onHotSwapIsoClick() }
-                                        ProKeyButton("Mount Disk") { onMountDiskClick() }
-                                        ProKeyButton("Boot Key") { onSendBootAnyKey() }
-                                        ProKeyButton("${vncCurrentFps}/${vncTargetFps} FPS") { onCycleTargetFps() }
-                                        ProKeyButton(if (vncTurboVideoMode) "16b Video" else "32b HD") { onToggleTurboVideoMode() }
-                                        ProKeyButton(if (audioMuted) "Muted" else "Sound") { onToggleAudioMute() }
-                                        ProKeyButton("Type Clip", testTag = "hud_type_clipboard_button") {
-                                            onTypeClipboardViaQmp()
-                                        }
-                                        Box {
-                                            ProKeyButton("Macros", testTag = "hud_macros_button") {
-                                                showHudMacrosMenu = true
+                                        item {
+                                            ProKeyButton(if (softKeyboardActive) "Hide Keys" else "Keyboard") {
+                                                toggleVmSoftKeyboard()
                                             }
-                                            DropdownMenu(
-                                                expanded = showHudMacrosMenu,
-                                                onDismissRequest = { showHudMacrosMenu = false }
-                                            ) {
-                                                QmpClient.MacroCombo.entries.forEach { macro ->
-                                                    DropdownMenuItem(
-                                                        text = {
-                                                            Column {
-                                                                Text(macro.label, fontWeight = FontWeight.Bold)
-                                                                Text(
-                                                                    macro.description,
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                                )
-                                                            }
-                                                        },
-                                                        onClick = {
-                                                            showHudMacrosMenu = false
-                                                            onSendMacro(macro)
-                                                        },
-                                                        modifier = Modifier.testTag("hud_macro_${macro.id}")
-                                                    )
+                                        }
+                                        item { ProKeyButton(cursorMode.label) { onToggleCursorMode() } }
+                                        item { ProKeyButton(scalingMode.label) { onCycleScalingMode() } }
+                                        item { ProKeyButton("Drivers ISO") { onMountDriversIsoClick() } }
+                                        item { ProKeyButton("VirtIO ISO") { onMountVirtioDriversClick() } }
+                                        item { ProKeyButton("Mount ISO") { onHotSwapIsoClick() } }
+                                        item { ProKeyButton("Mount Disk") { onMountDiskClick() } }
+                                        item { ProKeyButton("Boot Key") { onSendBootAnyKey() } }
+                                        item { ProKeyButton("${vncCurrentFps}/${vncTargetFps} FPS") { onCycleTargetFps() } }
+                                        item { ProKeyButton(if (vncTurboVideoMode) "16b Video" else "32b HD") { onToggleTurboVideoMode() } }
+                                        item { ProKeyButton(if (audioMuted) "Muted" else "Sound") { onToggleAudioMute() } }
+                                        item {
+                                            ProKeyButton("Type Clip", testTag = "hud_type_clipboard_button") {
+                                                onTypeClipboardViaQmp()
+                                            }
+                                        }
+                                        item {
+                                            Box {
+                                                ProKeyButton("Macros", testTag = "hud_macros_button") {
+                                                    showHudMacrosMenu = true
+                                                }
+                                                DropdownMenu(
+                                                    expanded = showHudMacrosMenu,
+                                                    onDismissRequest = { showHudMacrosMenu = false }
+                                                ) {
+                                                    QmpClient.MacroCombo.entries.forEach { macro ->
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Column {
+                                                                    Text(macro.label, fontWeight = FontWeight.Bold)
+                                                                    Text(
+                                                                        macro.description,
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                    )
+                                                                }
+                                                            },
+                                                            onClick = {
+                                                                showHudMacrosMenu = false
+                                                                onSendMacro(macro)
+                                                            },
+                                                            modifier = Modifier.testTag("hud_macro_${macro.id}")
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
-                                        ProKeyButton("Paste") { onPasteClipboardToVm() }
-                                        ProKeyButton("Shot") { onQmpScreenshot() }
-                                        ProKeyButton("Reset") { onQmpReset() }
-                                        ProKeyButton("Boot Menu") {
-                                            onSendVncKeyWithModifiers(0xFF1B, false, false, false, false)
-                                            onSendVncKeyWithModifiers(0xFFC9, false, false, false, false)
+                                        item { ProKeyButton("Paste") { onPasteClipboardToVm() } }
+                                        item { ProKeyButton("Shot") { onQmpScreenshot() } }
+                                        item { ProKeyButton("Reset") { onQmpReset() } }
+                                        item {
+                                            ProKeyButton("Boot Menu") {
+                                                onSendVncKeyWithModifiers(0xFF1B, false, false, false, false)
+                                                onSendVncKeyWithModifiers(0xFFC9, false, false, false, false)
+                                            }
                                         }
-                                        ProKeyButton("F2") {
-                                            onSendVncKeyWithModifiers(0xFFBF, false, false, false, false)
+                                        item {
+                                            ProKeyButton("F2") {
+                                                onSendVncKeyWithModifiers(0xFFBF, false, false, false, false)
+                                            }
                                         }
-                                        ProKeyButton("Run BG") { onMoveToBackground() }
-                                        ProKeyButton("TTY2") {
-                                            onSendVncKeyWithModifiers(0xFFBF, true, true, false, false)
+                                        item { ProKeyButton("Run BG") { onMoveToBackground() } }
+                                        item {
+                                            ProKeyButton("TTY2") {
+                                                onSendVncKeyWithModifiers(0xFFBF, true, true, false, false)
+                                            }
                                         }
-                                        ProKeyButton("Serial") {
-                                            consoleSubTab = 0
-                                            showDisplayView = false
+                                        item {
+                                            ProKeyButton("Serial") {
+                                                consoleSubTab = 0
+                                                showDisplayView = false
+                                            }
                                         }
-                                        ProKeyButton("Inspector", testTag = "hud_inspector_button") {
-                                            onRefreshLiveInspector()
-                                            showInspectorDialog = true
+                                        item {
+                                            ProKeyButton("Inspector", testTag = "hud_inspector_button") {
+                                                onRefreshLiveInspector()
+                                                showInspectorDialog = true
+                                            }
                                         }
-                                        ProKeyButton(
-                                            if (combinedRuntimeErrors.isNotEmpty()) "Errors (${combinedRuntimeErrors.size})" else "Errors"
-                                        ) {
-                                            showLiveErrorWindow = !showLiveErrorWindow
-                                            if (!showLiveErrorWindow) dismissedErrorCount = combinedRuntimeErrors.size
+                                        item {
+                                            ProKeyButton(
+                                                if (combinedRuntimeErrors.isNotEmpty()) "Errors (${combinedRuntimeErrors.size})" else "Errors"
+                                            ) {
+                                                showLiveErrorWindow = !showLiveErrorWindow
+                                                if (!showLiveErrorWindow) dismissedErrorCount = combinedRuntimeErrors.size
+                                            }
                                         }
-                                        ProKeyButton("Logcat") {
-                                            onToggleFullscreen(false)
-                                            consoleSubTab = 1
-                                            showDisplayView = false
+                                        item {
+                                            ProKeyButton("Logcat") {
+                                                onToggleFullscreen(false)
+                                                consoleSubTab = 1
+                                                showDisplayView = false
+                                            }
                                         }
+                                    }
+                                    IconButton(
+                                        onClick = { pointerCoroutineScope.launch { hudListState.animateScrollBy(240f) } },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ChevronRight,
+                                            contentDescription = "Slide HUD right",
+                                            tint = Color.White.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                     IconButton(
                                         onClick = { hudExpanded = false },
                                         modifier = Modifier
-                                            .size(30.dp)
+                                            .size(34.dp)
                                             .testTag("fullscreen_hud_collapse_button")
                                     ) {
                                         Icon(
@@ -1443,7 +1544,7 @@ fun DisplayAndConsoleScreen(
                     }
                 }
 
-                // Invisible Live-IME Input Proxy: streams every soft-keyboard keystroke straight to the VM
+                // Invisible Live-IME Input Proxy
                 BasicTextField(
                     value = liveImeFieldValue,
                     onValueChange = { updated ->
@@ -1491,7 +1592,7 @@ fun DisplayAndConsoleScreen(
                         .testTag("vm_live_soft_keyboard_proxy")
                 )
 
-                // Per-VM Floating Live Error Monitor Window (draggable over running VM)
+                // Per-VM Floating Live Error Monitor Window
                 if (showLiveErrorWindow) {
                     com.example.ui.components.VmFloatingErrorWindow(
                         vmName = activeVm?.name ?: "Virtual Machine",
@@ -1516,115 +1617,165 @@ fun DisplayAndConsoleScreen(
                             .padding(start = 10.dp, top = if (isImmersiveFullscreen) 56.dp else 10.dp, end = 10.dp)
                     )
                 }
-
             }
-            // Bottom-right Boot Key & Keyboard overlay removed so the bottom of the guest VM display stays clean;
-            // Boot Key and Keyboard controls remain accessible in the top Menu pill and top toolbar.
 
-            // Pro Virtual Keyboard Toolbar (works both inline & as floating bottom dock in fullscreen)
+            // Pro Virtual Keyboard Toolbar (Smooth LazyRow + Chevron Nudges)
             AnimatedVisibility(visible = showProKeyboardToolbar) {
+                val proKeyListState = rememberLazyListState()
+                val fnKeyListState = rememberLazyListState()
+                val tokens = LocalSnapVmThemeTokens.current
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(if (isImmersiveFullscreen) 0.dp else 14.dp))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = if (isImmersiveFullscreen) 0.94f else 1f))
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f), RoundedCornerShape(if (isImmersiveFullscreen) 0.dp else 14.dp))
+                        .clip(RoundedCornerShape(if (isImmersiveFullscreen) 0.dp else tokens.cardTopCornerRadius))
+                        .background(tokens.surfaceColor.copy(alpha = if (isImmersiveFullscreen) 0.94f else 1f))
+                        .border(
+                            1.dp,
+                            tokens.borderColor.copy(alpha = 0.65f),
+                            RoundedCornerShape(if (isImmersiveFullscreen) 0.dp else tokens.cardTopCornerRadius)
+                        )
                         .padding(8.dp)
                         .testTag("pro_virtual_keyboard_toolbar"),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        ProKeyButton("Type Clipboard", testTag = "quick_type_clipboard_button") {
-                            onTypeClipboardViaQmp()
+                        IconButton(
+                            onClick = { pointerCoroutineScope.launch { proKeyListState.animateScrollBy(-220f) } },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.ChevronLeft, contentDescription = "Slide keyboard bar left", tint = tokens.primaryAccent, modifier = Modifier.size(16.dp))
                         }
-                        Box {
-                            ProKeyButton("Macros ▾", testTag = "quick_macros_button") {
-                                showQuickMacrosMenu = true
+                        LazyRow(
+                            state = proKeyListState,
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            item {
+                                ProKeyButton("Type Clipboard", testTag = "quick_type_clipboard_button") {
+                                    onTypeClipboardViaQmp()
+                                }
                             }
-                            DropdownMenu(
-                                expanded = showQuickMacrosMenu,
-                                onDismissRequest = { showQuickMacrosMenu = false }
-                            ) {
-                                QmpClient.MacroCombo.entries.forEach { macro ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(macro.label, fontWeight = FontWeight.Bold)
-                                                Text(
-                                                    macro.description,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            showQuickMacrosMenu = false
-                                            onSendMacro(macro)
-                                        },
-                                        modifier = Modifier.testTag("quick_macro_${macro.id}")
-                                    )
+                            item {
+                                Box {
+                                    ProKeyButton("Macros ▾", testTag = "quick_macros_button") {
+                                        showQuickMacrosMenu = true
+                                    }
+                                    DropdownMenu(
+                                        expanded = showQuickMacrosMenu,
+                                        onDismissRequest = { showQuickMacrosMenu = false }
+                                    ) {
+                                        QmpClient.MacroCombo.entries.forEach { macro ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column {
+                                                        Text(macro.label, fontWeight = FontWeight.Bold)
+                                                        Text(
+                                                            macro.description,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                },
+                                                onClick = {
+                                                    showQuickMacrosMenu = false
+                                                    onSendMacro(macro)
+                                                },
+                                                modifier = Modifier.testTag("quick_macro_${macro.id}")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                ProKeyButton(cursorMode.label, testTag = "quick_cursor_mode_toggle") {
+                                    onToggleCursorMode()
+                                }
+                            }
+                            item {
+                                ProKeyButton("Boot Key", testTag = "pro_key_boot_any") {
+                                    onSendBootAnyKey()
+                                }
+                            }
+                            item {
+                                ProKeyButton("Space", testTag = "pro_key_space") {
+                                    onSendVncKeyWithModifiers(0x0020, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                }
+                            }
+                            item {
+                                ProKeyButton("Enter", testTag = "pro_key_enter") {
+                                    onSendVncKeyWithModifiers(0xFF0D, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                }
+                            }
+                            item {
+                                ProKeyButton("Esc", testTag = "pro_key_esc") {
+                                    onSendVncKeyWithModifiers(0xFF1B, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                }
+                            }
+                            item {
+                                ProKeyButton("Tab") {
+                                    onSendVncKeyWithModifiers(0xFF09, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                }
+                            }
+                            item { StickyModifierChip("Ctrl", stickyCtrl) { stickyCtrl = !stickyCtrl } }
+                            item { StickyModifierChip("Alt", stickyAlt) { stickyAlt = !stickyAlt } }
+                            item { StickyModifierChip("Shift", stickyShift) { stickyShift = !stickyShift } }
+                            item { StickyModifierChip("Win", stickySuper) { stickySuper = !stickySuper } }
+                            item {
+                                ProKeyButton("Bksp") {
+                                    onSendVncKeyWithModifiers(0xFF08, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                }
+                            }
+                            item {
+                                ProKeyButton("←") {
+                                    onSendVncKeyWithModifiers(0xFF51, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                }
+                            }
+                            item {
+                                ProKeyButton("↑") {
+                                    onSendVncKeyWithModifiers(0xFF52, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                }
+                            }
+                            item {
+                                ProKeyButton("↓") {
+                                    onSendVncKeyWithModifiers(0xFF54, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                }
+                            }
+                            item {
+                                ProKeyButton("→") {
+                                    onSendVncKeyWithModifiers(0xFF53, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                                }
+                            }
+                            item {
+                                StickyModifierChip("F1-F12", showFunctionKeysRow) {
+                                    showFunctionKeysRow = !showFunctionKeysRow
+                                }
+                            }
+                            item {
+                                ProKeyButton("Ctrl+Alt+Del") {
+                                    onSendCtrlAltDel()
                                 }
                             }
                         }
-                        ProKeyButton(cursorMode.label, testTag = "quick_cursor_mode_toggle") {
-                            onToggleCursorMode()
-                        }
-                        ProKeyButton("Boot Key", testTag = "pro_key_boot_any") {
-                            onSendBootAnyKey()
-                        }
-                        ProKeyButton("Space", testTag = "pro_key_space") {
-                            onSendVncKeyWithModifiers(0x0020, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                        }
-                        ProKeyButton("Enter", testTag = "pro_key_enter") {
-                            onSendVncKeyWithModifiers(0xFF0D, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                        }
-                        ProKeyButton("Esc", testTag = "pro_key_esc") {
-                            onSendVncKeyWithModifiers(0xFF1B, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                        }
-                        ProKeyButton("Tab") {
-                            onSendVncKeyWithModifiers(0xFF09, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                        }
-                        StickyModifierChip("Ctrl", stickyCtrl) { stickyCtrl = !stickyCtrl }
-                        StickyModifierChip("Alt", stickyAlt) { stickyAlt = !stickyAlt }
-                        StickyModifierChip("Shift", stickyShift) { stickyShift = !stickyShift }
-                        StickyModifierChip("Win", stickySuper) { stickySuper = !stickySuper }
-                        ProKeyButton("Bksp") {
-                            onSendVncKeyWithModifiers(0xFF08, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                        }
-                        ProKeyButton("←") {
-                            onSendVncKeyWithModifiers(0xFF51, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                        }
-                        ProKeyButton("↑") {
-                            onSendVncKeyWithModifiers(0xFF52, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                        }
-                        ProKeyButton("↓") {
-                            onSendVncKeyWithModifiers(0xFF54, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                        }
-                        ProKeyButton("→") {
-                            onSendVncKeyWithModifiers(0xFF53, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                        }
-                        StickyModifierChip("F1-F12", showFunctionKeysRow) {
-                            showFunctionKeysRow = !showFunctionKeysRow
-                        }
-                        ProKeyButton("Ctrl+Alt+Del") {
-                            onSendCtrlAltDel()
+                        IconButton(
+                            onClick = { pointerCoroutineScope.launch { proKeyListState.animateScrollBy(220f) } },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.ChevronRight, contentDescription = "Slide keyboard bar right", tint = tokens.primaryAccent, modifier = Modifier.size(16.dp))
                         }
                     }
 
                     AnimatedVisibility(visible = showFunctionKeysRow) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        LazyRow(
+                            state = fnKeyListState,
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            for (fn in 1..12) {
+                            items((1..12).toList()) { fn ->
                                 val keysym = 0xFFBE + (fn - 1)
                                 ProKeyButton("F$fn") {
                                     onSendVncKeyWithModifiers(keysym, stickyCtrl, stickyAlt, stickyShift, stickySuper)
@@ -2157,18 +2308,21 @@ private fun QmpActionChip(
     onClick: () -> Unit,
     testTag: String
 ) {
+    val tokens = LocalSnapVmThemeTokens.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .heightIn(min = 38.dp)
+            .clip(tokens.buttonShape())
+            .background(tokens.chipUnselectedContainerColor)
+            .border(0.8.dp, tokens.borderColor.copy(alpha = 0.55f), tokens.buttonShape())
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag(testTag)
     ) {
-        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-        Spacer(modifier = Modifier.width(4.dp))
-        Text(text = label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+        Icon(icon, contentDescription = label, tint = tokens.primaryAccent, modifier = Modifier.size(15.dp))
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary, maxLines = 1, softWrap = false)
     }
 }
 
@@ -2178,57 +2332,65 @@ private fun StickyModifierChip(
     active: Boolean,
     onClick: () -> Unit
 ) {
+    val tokens = LocalSnapVmThemeTokens.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .heightIn(min = 38.dp)
+            .clip(tokens.buttonShape())
             .background(
-                if (active) MaterialTheme.colorScheme.secondaryContainer
-                else MaterialTheme.colorScheme.surfaceVariant
+                if (active) tokens.chipSelectedContainerColor
+                else tokens.chipUnselectedContainerColor
             )
             .border(
                 1.dp,
-                if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
-                RoundedCornerShape(8.dp)
+                if (active) tokens.primaryAccent else tokens.borderColor,
+                tokens.buttonShape()
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         if (active) {
             Box(
                 modifier = Modifier
                     .size(6.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.secondary)
+                    .background(tokens.chipSelectedLabelColor)
             )
             Spacer(modifier = Modifier.width(4.dp))
         }
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+            color = if (active) tokens.chipSelectedLabelColor else tokens.textPrimary,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
 
 @Composable
 private fun ProKeyButton(label: String, testTag: String? = null, onClick: () -> Unit) {
+    val tokens = LocalSnapVmThemeTokens.current
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+            .heightIn(min = 38.dp)
+            .clip(tokens.buttonShape())
+            .background(tokens.chipUnselectedContainerColor.copy(alpha = 0.85f))
+            .border(1.dp, tokens.borderColor.copy(alpha = 0.65f), tokens.buttonShape())
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .let { base -> if (testTag != null) base.testTag(testTag) else base },
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontWeight = FontWeight.Medium
+            color = tokens.textPrimary,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

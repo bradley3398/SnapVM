@@ -101,7 +101,10 @@ import com.example.ui.theme.SnapVmWindowHeaderStrip
 import com.example.ui.theme.buttonShape
 import com.example.ui.theme.nestedPanelShape
 import com.example.ui.theme.snapVmCardChrome
+import com.example.ui.theme.snapVmFilterChipBorder
+import com.example.ui.theme.snapVmFilterChipColors
 import com.example.ui.theme.snapVmPrimaryButtonColors
+import com.example.ui.theme.snapVmTonalButtonColors
 import com.example.viewmodel.PickedSafFile
 import com.example.viewmodel.VmPerformanceTier
 
@@ -371,6 +374,7 @@ fun MachinesScreen(
                         ) {
                             FilledTonalButton(
                                 onClick = { showVmCatalogSheet = true },
+                                colors = snapVmTonalButtonColors(tokens),
                                 shape = tokens.buttonShape(),
                                 modifier = Modifier.testTag("empty_download_vms_button")
                             ) {
@@ -436,6 +440,7 @@ fun MachinesScreen(
 
             if (windowsCount > 0 && (linuxCount > 0 || otherCount > 0)) {
                 item {
+                    val tokens = LocalSnapVmThemeTokens.current
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -444,6 +449,9 @@ fun MachinesScreen(
                             selected = vmCategoryFilter == "ALL",
                             onClick = { vmCategoryFilter = "ALL" },
                             label = { Text("All (${virtualMachines.size})") },
+                            colors = snapVmFilterChipColors(tokens),
+                            border = snapVmFilterChipBorder(tokens, vmCategoryFilter == "ALL"),
+                            shape = tokens.buttonShape(),
                             modifier = Modifier.testTag("filter_vms_all")
                         )
                         if (windowsCount > 0) {
@@ -452,6 +460,9 @@ fun MachinesScreen(
                                 onClick = { vmCategoryFilter = "Windows" },
                                 label = { Text("Windows ($windowsCount)") },
                                 leadingIcon = { Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                colors = snapVmFilterChipColors(tokens),
+                                border = snapVmFilterChipBorder(tokens, vmCategoryFilter == "Windows"),
+                                shape = tokens.buttonShape(),
                                 modifier = Modifier.testTag("filter_vms_windows")
                             )
                         }
@@ -461,6 +472,9 @@ fun MachinesScreen(
                                 onClick = { vmCategoryFilter = "Linux" },
                                 label = { Text("Linux ($linuxCount)") },
                                 leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                colors = snapVmFilterChipColors(tokens),
+                                border = snapVmFilterChipBorder(tokens, vmCategoryFilter == "Linux"),
+                                shape = tokens.buttonShape(),
                                 modifier = Modifier.testTag("filter_vms_linux")
                             )
                         }
@@ -469,6 +483,9 @@ fun MachinesScreen(
                                 selected = vmCategoryFilter == "Other",
                                 onClick = { vmCategoryFilter = "Other" },
                                 label = { Text("Other ($otherCount)") },
+                                colors = snapVmFilterChipColors(tokens),
+                                border = snapVmFilterChipBorder(tokens, vmCategoryFilter == "Other"),
+                                shape = tokens.buttonShape(),
                                 modifier = Modifier.testTag("filter_vms_other")
                             )
                         }
@@ -477,6 +494,7 @@ fun MachinesScreen(
             }
 
             item {
+                val tokens = LocalSnapVmThemeTokens.current
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = searchQuery,
@@ -493,7 +511,7 @@ fun MachinesScreen(
                             }
                         },
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = tokens.nestedPanelShape(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("vm_search_input")
@@ -507,18 +525,27 @@ fun MachinesScreen(
                             selected = sortMode == "RECENT",
                             onClick = { sortMode = "RECENT" },
                             label = { Text("Recent") },
+                            colors = snapVmFilterChipColors(tokens),
+                            border = snapVmFilterChipBorder(tokens, sortMode == "RECENT"),
+                            shape = tokens.buttonShape(),
                             modifier = Modifier.testTag("vm_sort_recent")
                         )
                         FilterChip(
                             selected = sortMode == "NAME",
                             onClick = { sortMode = "NAME" },
                             label = { Text("Name") },
+                            colors = snapVmFilterChipColors(tokens),
+                            border = snapVmFilterChipBorder(tokens, sortMode == "NAME"),
+                            shape = tokens.buttonShape(),
                             modifier = Modifier.testTag("vm_sort_name")
                         )
                         FilterChip(
                             selected = sortMode == "RAM",
                             onClick = { sortMode = "RAM" },
                             label = { Text("RAM") },
+                            colors = snapVmFilterChipColors(tokens),
+                            border = snapVmFilterChipBorder(tokens, sortMode == "RAM"),
+                            shape = tokens.buttonShape(),
                             modifier = Modifier.testTag("vm_sort_ram")
                         )
                     }
@@ -717,8 +744,9 @@ private fun OsThemeSelectorBar(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             OsVisualTheme.entries.forEach { theme ->
+                val selected = currentTheme == theme
                 FilterChip(
-                    selected = currentTheme == theme,
+                    selected = selected,
                     onClick = { onSelectTheme(theme) },
                     leadingIcon = {
                         Box(
@@ -729,10 +757,9 @@ private fun OsThemeSelectorBar(
                         )
                     },
                     label = { Text(theme.label, style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.primary
-                    ),
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected),
+                    shape = tokens.buttonShape(),
                     modifier = Modifier.testTag("os_theme_chip_${theme.id}")
                 )
             }
@@ -827,6 +854,7 @@ private fun PreFlightBanner(
             ) {
                 FilledTonalButton(
                     onClick = onOpenVmCatalogClick,
+                    colors = snapVmTonalButtonColors(tokens),
                     shape = tokens.buttonShape(),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier.testTag("download_vms_catalog_button")
@@ -1225,8 +1253,9 @@ private fun VmConfigCard(
                             VmPerformanceTier.BALANCED -> "4vCPU • 256M • 60fps"
                             VmPerformanceTier.MAX_TURBO -> "6vCPU • 512M • 144fps"
                         }
+                        val tierSelected = activePerformanceTier == tier
                         FilterChip(
-                            selected = activePerformanceTier == tier,
+                            selected = tierSelected,
                             onClick = { onApplyPerformanceTier(tier) },
                             label = {
                                 Text(
@@ -1236,10 +1265,9 @@ private fun VmConfigCard(
                                     softWrap = false
                                 )
                             },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            ),
+                            colors = snapVmFilterChipColors(tokens),
+                            border = snapVmFilterChipBorder(tokens, tierSelected),
+                            shape = tokens.buttonShape(),
                             modifier = Modifier.testTag("vm_profile_${vm.id}_${tier.id.lowercase()}")
                         )
                     }
@@ -1383,7 +1411,8 @@ private fun VmConfigCard(
                 ) {
                     FilledTonalButton(
                         onClick = onMountDriversIso,
-                        shape = RoundedCornerShape(8.dp),
+                        colors = snapVmTonalButtonColors(tokens),
+                        shape = tokens.buttonShape(),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f).testTag("mount_drivers_iso_vm_${vm.id}")
                     ) {

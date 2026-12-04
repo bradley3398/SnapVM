@@ -17,6 +17,7 @@ import com.example.engine.AppStorageBreakdown
 import com.example.engine.ConsoleLogLine
 import com.example.engine.DiskImageInfo
 import com.example.engine.DiskImageParser
+import com.example.engine.HostBenchmarkResult
 import com.example.engine.HostSystemSpecs
 import com.example.engine.IsoOsDetectionResult
 import com.example.engine.IsoOsDetector
@@ -285,6 +286,118 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _cvbiImportProgress = MutableStateFlow(CvbiImportProgress())
     val cvbiImportProgress: StateFlow<CvbiImportProgress> = _cvbiImportProgress.asStateFlow()
+
+    // Global VM Performance & Engine Override Settings
+    private val _globalSpeedOverrideEnabled = MutableStateFlow(prefs.getBoolean("global_speed_override_enabled", false))
+    val globalSpeedOverrideEnabled: StateFlow<Boolean> = _globalSpeedOverrideEnabled.asStateFlow()
+
+    private val _globalSpeedProfile = MutableStateFlow(prefs.getString("global_speed_profile", "TURBO_MAX") ?: "TURBO_MAX")
+    val globalSpeedProfile: StateFlow<String> = _globalSpeedProfile.asStateFlow()
+
+    private val _globalTcgTbSizeMb = MutableStateFlow(prefs.getInt("global_tcg_tb_size_mb", 512).coerceIn(128, 2048))
+    val globalTcgTbSizeMb: StateFlow<Int> = _globalTcgTbSizeMb.asStateFlow()
+
+    private val _globalDiskCacheMode = MutableStateFlow(prefs.getString("global_disk_cache_mode", "unsafe") ?: "unsafe")
+    val globalDiskCacheMode: StateFlow<String> = _globalDiskCacheMode.asStateFlow()
+
+    private val _globalDiskAioMode = MutableStateFlow(prefs.getString("global_disk_aio_mode", "threads") ?: "threads")
+    val globalDiskAioMode: StateFlow<String> = _globalDiskAioMode.asStateFlow()
+
+    private val _globalIoThreadEnabled = MutableStateFlow(prefs.getBoolean("global_iothread_enabled", true))
+    val globalIoThreadEnabled: StateFlow<Boolean> = _globalIoThreadEnabled.asStateFlow()
+
+    private val _globalPinPerformanceCores = MutableStateFlow(prefs.getBoolean("global_pin_perf_cores", true))
+    val globalPinPerformanceCores: StateFlow<Boolean> = _globalPinPerformanceCores.asStateFlow()
+
+    private val _globalFastTrimDiscard = MutableStateFlow(prefs.getBoolean("global_fast_trim_discard", true))
+    val globalFastTrimDiscard: StateFlow<Boolean> = _globalFastTrimDiscard.asStateFlow()
+
+    private val _globalRamPreallocEnabled = MutableStateFlow(prefs.getBoolean("global_ram_prealloc_enabled", false))
+    val globalRamPreallocEnabled: StateFlow<Boolean> = _globalRamPreallocEnabled.asStateFlow()
+
+    private val _startVmsMuted = MutableStateFlow(prefs.getBoolean("start_vms_muted", false))
+    val startVmsMuted: StateFlow<Boolean> = _startVmsMuted.asStateFlow()
+
+    private val _hostBenchmarkResult = MutableStateFlow<HostBenchmarkResult?>(null)
+    val hostBenchmarkResult: StateFlow<HostBenchmarkResult?> = _hostBenchmarkResult.asStateFlow()
+
+    private val _hostBenchmarkRunning = MutableStateFlow(false)
+    val hostBenchmarkRunning: StateFlow<Boolean> = _hostBenchmarkRunning.asStateFlow()
+
+    companion object {
+        fun applyGlobalSpeedOverrides(
+            vm: VirtualMachineEntity,
+            profileId: String,
+            tbSizeMb: Int,
+            diskCacheMode: String,
+            diskAioMode: String,
+            ioThreadEnabled: Boolean,
+            pinPerformanceCores: Boolean,
+            fastTrimDiscard: Boolean,
+            ramPreallocEnabled: Boolean,
+            hostSpecs: HostSystemSpecs,
+            kvmAccessible: Boolean
+        ): VirtualMachineEntity {
+            val normalizedProfile = when (profileId.uppercase()) {
+                "ECO" -> "ECO"
+                "BALANCED" -> "BALANCED"
+                else -> "TURBO_MAX"
+            }
+            val isArm64 = vm.architecture.equals(QemuCommandBuilder.ARCH_AARCH64, ignoreCase = true)
+            val isX86 = vm.architecture.equals(QemuCommandBuilder.ARCH_X86_64, ignoreCase = true) ||
+                vm.architecture.equals(QemuCommandBuilder.ARCH_I386, ignoreCase = true)
+            val isWindows = vm.osFamily.equals("Windows", ignoreCase = true)
+            val hintLower = "${vm.name} ${vm.primaryImageName} ${vm.driverIsoName.orEmpty()}".lowercase()
+            val isPreVistaWindows = isWindows && isX86 && listOf(
+                "winxp", "win xp", "windows xp", "windows_xp", "xp x64", "xpx64", "xp64",
+                "server 2003", "server2003", "win2003", "win 2003", "windows 2003",
+                "armpx", "crmpx", "win2000", "win 2000", "windows 2000", "win98", "win 98", "windows 98"
+            ).any { hintLower.contains(it) }
+
+            val targetCores = when (normalizedProfile) {
+                "ECO" -> 2.coerceAtMost(hostSpecs.cpuCoreCount.coerceAtLeast(1))
+                "BALANCED" -> 4.coerceAtMost(hostSpecs.cpuCoreCount.coerceAtLeast(2))
+                else -> if (kvmAccessible) {
+                    hostSpecs.cpuCoreCount.coerceIn(2, 8)
+                } else {
+                    ProcTelemetryReader.recommendedTcgCores().coerceAtLeast(vm.cpuCores.coerceIn(2, 6))
+                }
+            }
+            val effectiveTbMb = when (normalizedProfile) {
+                "ECO" -> tbSizeMb.coerceAtMost(256)
+                "BALANCED" -> tbSizeMb.coerceIn(256, 512)
+                else -> tbSizeMb.coerceIn(256, 2048)
+            }
+            val safeCache = if (diskCacheMode in setOf("unsafe", "writeback", "none", "writethrough")) diskCacheMode else "unsafe"
+            val safeAio = if (diskAioMode in setOf("threads", "io_uring", "native")) diskAioMode else "threads"
+            val effectiveIoThread = if (isPreVistaWindows) false else ioThreadEnabled
+            val effectiveHyperV = if (isPreVistaWindows) false else if (isX86 && isWindows) true else vm.hyperVEnlightenments
+            val cleanedTokens = vm.cpuExtraFlags
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("pauth", ignoreCase = true) }
+                .toMutableList()
+            if (isArm64 && normalizedProfile == "TURBO_MAX") {
+                cleanedTokens.add("pauth-impdef=on")
+            }
+
+            return vm.copy(
+                cpuCores = targetCores,
+                performancePreset = normalizedProfile,
+                tcgTbSizeMb = effectiveTbMb,
+                diskCacheMode = safeCache,
+                diskAioMode = safeAio,
+                ioThreadEnabled = effectiveIoThread,
+                pinPerformanceCores = pinPerformanceCores,
+                fastTrimDiscard = fastTrimDiscard,
+                ramPreallocEnabled = ramPreallocEnabled,
+                nativeSpeedMode = (normalizedProfile != "ECO"),
+                noHpetOnX86 = if (isX86) true else vm.noHpetOnX86,
+                hyperVEnlightenments = effectiveHyperV,
+                cpuExtraFlags = cleanedTokens.joinToString(",")
+            )
+        }
+    }
 
     init {
         val dao = AppDatabase.getDatabase(application).virtualMachineDao()
@@ -609,12 +722,108 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setGlobalSpeedOverrideEnabled(enabled: Boolean) {
+        _globalSpeedOverrideEnabled.value = enabled
+        prefs.edit().putBoolean("global_speed_override_enabled", enabled).apply()
+        _statusBanner.value = if (enabled) {
+            "Global VM Speed Override active (${_globalSpeedProfile.value} • ${_globalTcgTbSizeMb.value} MB TB)"
+        } else {
+            "Using per-VM saved hardware performance settings"
+        }
+    }
+
+    fun setGlobalSpeedProfile(profileId: String) {
+        val norm = profileId.uppercase()
+        val presetTb = when (norm) {
+            "ECO" -> 128
+            "BALANCED" -> 256
+            else -> 1024
+        }
+        val presetCache = if (norm == "ECO") "writeback" else "unsafe"
+        _globalSpeedProfile.value = norm
+        _globalTcgTbSizeMb.value = presetTb
+        _globalDiskCacheMode.value = presetCache
+        _globalPinPerformanceCores.value = (norm != "ECO")
+        _globalIoThreadEnabled.value = true
+        _globalFastTrimDiscard.value = true
+        prefs.edit()
+            .putString("global_speed_profile", norm)
+            .putInt("global_tcg_tb_size_mb", presetTb)
+            .putString("global_disk_cache_mode", presetCache)
+            .putBoolean("global_pin_perf_cores", norm != "ECO")
+            .putBoolean("global_iothread_enabled", true)
+            .putBoolean("global_fast_trim_discard", true)
+            .apply()
+        _statusBanner.value = "Speed profile set to $norm (TB=$presetTb MB, cache=$presetCache)"
+    }
+
+    fun setGlobalTcgTbSizeMb(sizeMb: Int) {
+        val clamped = sizeMb.coerceIn(128, 2048)
+        _globalTcgTbSizeMb.value = clamped
+        prefs.edit().putInt("global_tcg_tb_size_mb", clamped).apply()
+    }
+
+    fun setGlobalDiskCacheMode(mode: String) {
+        _globalDiskCacheMode.value = mode
+        prefs.edit().putString("global_disk_cache_mode", mode).apply()
+    }
+
+    fun setGlobalDiskAioMode(mode: String) {
+        _globalDiskAioMode.value = mode
+        prefs.edit().putString("global_disk_aio_mode", mode).apply()
+    }
+
+    fun setGlobalIoThreadEnabled(enabled: Boolean) {
+        _globalIoThreadEnabled.value = enabled
+        prefs.edit().putBoolean("global_iothread_enabled", enabled).apply()
+    }
+
+    fun setGlobalPinPerformanceCores(enabled: Boolean) {
+        _globalPinPerformanceCores.value = enabled
+        prefs.edit().putBoolean("global_pin_perf_cores", enabled).apply()
+    }
+
+    fun setGlobalFastTrimDiscard(enabled: Boolean) {
+        _globalFastTrimDiscard.value = enabled
+        prefs.edit().putBoolean("global_fast_trim_discard", enabled).apply()
+    }
+
+    fun setGlobalRamPreallocEnabled(enabled: Boolean) {
+        _globalRamPreallocEnabled.value = enabled
+        prefs.edit().putBoolean("global_ram_prealloc_enabled", enabled).apply()
+    }
+
+    fun setStartVmsMuted(muted: Boolean) {
+        _startVmsMuted.value = muted
+        prefs.edit().putBoolean("start_vms_muted", muted).apply()
+        processManager.setAudioMuted(muted)
+        _statusBanner.value = if (muted) "All VMs will start muted" else "VMs will start with live stereo audio"
+    }
+
+    fun runHostCpuBenchmark() {
+        if (_hostBenchmarkRunning.value) return
+        _hostBenchmarkRunning.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = SystemToolsRunner.runHostCpuAndMemoryBenchmark(_hostSpecs.value)
+            _hostBenchmarkResult.value = result
+            _hostBenchmarkRunning.value = false
+            _statusBanner.value = String.format(
+                java.util.Locale.US,
+                "Benchmark: %.0f MOPS • %.0f MB/s RAM -> Recommended %s (%d cores)",
+                result.cpuScoreMops,
+                result.memoryBandwidthMbPerSec,
+                result.recommendedProfile,
+                result.recommendedTcgCores
+            )
+        }
+    }
+
     fun runLocalPortScan() {
         viewModelScope.launch(Dispatchers.IO) {
-            val results = SystemToolsRunner.scanLocalDisplayPorts(5900..5905)
+            val results = SystemToolsRunner.scanVmServicePorts()
             _localPortProbes.value = results
             val openCount = results.count { it.isListening }
-            _statusBanner.value = "Scanned local VNC ports 5900-5905 ($openCount active)"
+            _statusBanner.value = "Scanned VM service ports (VNC/SPICE/RDP/SSH/HTTP — $openCount active)"
         }
     }
 
@@ -1180,11 +1389,108 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun boostAllVmsToMaxSpeed() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val vms = virtualMachines.value
+            val specs = _hostSpecs.value
+            val kvm = preFlightStatus.value.kvmAccessible
+            _globalSpeedProfile.value = "TURBO_MAX"
+            _globalTcgTbSizeMb.value = 1024
+            _globalDiskCacheMode.value = "unsafe"
+            _globalDiskAioMode.value = "threads"
+            _globalIoThreadEnabled.value = true
+            _globalPinPerformanceCores.value = true
+            _globalFastTrimDiscard.value = true
+            _globalSpeedOverrideEnabled.value = true
+            prefs.edit()
+                .putBoolean("global_speed_override_enabled", true)
+                .putString("global_speed_profile", "TURBO_MAX")
+                .putInt("global_tcg_tb_size_mb", 1024)
+                .putString("global_disk_cache_mode", "unsafe")
+                .putString("global_disk_aio_mode", "threads")
+                .putBoolean("global_iothread_enabled", true)
+                .putBoolean("global_pin_perf_cores", true)
+                .putBoolean("global_fast_trim_discard", true)
+                .apply()
+
+            vms.forEach { vm ->
+                val boosted = applyGlobalSpeedOverrides(
+                    vm = vm,
+                    profileId = "TURBO_MAX",
+                    tbSizeMb = 1024,
+                    diskCacheMode = "unsafe",
+                    diskAioMode = "threads",
+                    ioThreadEnabled = true,
+                    pinPerformanceCores = true,
+                    fastTrimDiscard = true,
+                    ramPreallocEnabled = _globalRamPreallocEnabled.value,
+                    hostSpecs = specs,
+                    kvmAccessible = kvm
+                )
+                repository.updateVm(boosted)
+            }
+            vncClient.setTargetFps(120)
+            vncClient.setTurboVideoMode(true)
+            prefs.edit().putInt("default_target_fps", 120).putBoolean("default_turbo_video", true).apply()
+            _statusBanner.value = "Boosted ${vms.size} VM(s) to Turbo Max (1024 MB TB, Big-Core Pin, Fast I/O)"
+        }
+    }
+
+    fun autoFixAllVms() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val vms = virtualMachines.value
+            val specs = _hostSpecs.value
+            val pf = preFlightStatus.value
+            var tunedCount = 0
+            vms.forEach { vm ->
+                val report = VmBootHealthAdvisor.auditVm(vm, specs, pf)
+                if (report.canAutoOptimize) {
+                    val optimized = VmBootHealthAdvisor.applyAutoOptimize(vm, specs, pf)
+                    repository.updateVm(optimized)
+                    tunedCount++
+                }
+            }
+            _statusBanner.value = if (tunedCount > 0) {
+                "Auto-tuned $tunedCount VM(s) across your fleet"
+            } else {
+                "All ${vms.size} saved VM(s) already report Optimal health"
+            }
+        }
+    }
+
     fun launchVm(vm: VirtualMachineEntity) {
         val tier = VmPerformanceTier.fromVm(vm)
-        vncClient.setTargetFps(tier.targetFps)
-        vncClient.setTurboVideoMode(tier.rgb565Turbo)
-        processManager.launchVm(vm)
+        val effectiveFps = if (prefs.contains("default_target_fps")) {
+            prefs.getInt("default_target_fps", tier.targetFps).coerceIn(30, 144)
+        } else {
+            tier.targetFps
+        }
+        val effectiveTurboVideo = if (prefs.contains("default_turbo_video")) {
+            prefs.getBoolean("default_turbo_video", tier.rgb565Turbo)
+        } else {
+            tier.rgb565Turbo
+        }
+        val launchTarget = if (_globalSpeedOverrideEnabled.value) {
+            applyGlobalSpeedOverrides(
+                vm = vm,
+                profileId = _globalSpeedProfile.value,
+                tbSizeMb = _globalTcgTbSizeMb.value,
+                diskCacheMode = _globalDiskCacheMode.value,
+                diskAioMode = _globalDiskAioMode.value,
+                ioThreadEnabled = _globalIoThreadEnabled.value,
+                pinPerformanceCores = _globalPinPerformanceCores.value,
+                fastTrimDiscard = _globalFastTrimDiscard.value,
+                ramPreallocEnabled = _globalRamPreallocEnabled.value,
+                hostSpecs = _hostSpecs.value,
+                kvmAccessible = preFlightStatus.value.kvmAccessible
+            )
+        } else {
+            vm
+        }
+        vncClient.setTargetFps(effectiveFps)
+        vncClient.setTurboVideoMode(effectiveTurboVideo)
+        processManager.setAudioMuted(_startVmsMuted.value)
+        processManager.launchVm(launchTarget)
         _selectedTab.value = AppTab.DISPLAY_CONSOLE
         _isImmersiveFullscreen.value = _autoFullscreenOnLaunch.value
         viewModelScope.launch(Dispatchers.IO) {
@@ -1193,7 +1499,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             if (state != QemuProcessState.ERROR &&
                 state != QemuProcessState.STOPPED
             ) {
-                vncClient.connect("127.0.0.1", vm.displayPort, retryDurationMs = 12000L)
+                vncClient.connect("127.0.0.1", launchTarget.displayPort, retryDurationMs = 12000L)
             }
         }
     }

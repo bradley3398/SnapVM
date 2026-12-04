@@ -1688,12 +1688,140 @@ class ExampleUnitTest {
             assertEquals(tokens.theme, preset)
             assertEquals(tokens.backgroundColor, scheme.background)
             assertEquals(tokens.textPrimary, scheme.onSurface)
+            assertTrue(tokens.chipSelectedContainerColor.alpha > 0.5f)
+            assertTrue(tokens.tonalActionContainer.alpha > 0.5f)
+            assertTrue(tokens.switchCheckedTrackColor.alpha > 0.5f)
         }
+
+        // Verify macOS Dark uses cool Apple Blue tonal/chip colors with zero emerald/green leakage
+        val macScheme = com.example.ui.theme.colorSchemeForOsTheme(OsVisualTheme.MACOS_AQUA)
+        val macTokens = com.example.ui.theme.themeTokensFor(OsVisualTheme.MACOS_AQUA)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF103E6C), macScheme.secondaryContainer)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF0A84FF), macTokens.chipSelectedContainerColor)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF0A84FF), macTokens.switchCheckedTrackColor)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF1D3554), macTokens.tonalActionContainer)
+    }
+
+    @Test
+    fun `verify global speed overrides boost modern vms while protecting windows xp safety`() {
+        val hostSpecs = com.example.engine.HostSystemSpecs(
+            socLabel = "Snapdragon 8 Elite Test",
+            supportedAbis = listOf("arm64-v8a"),
+            cpuCoreCount = 8,
+            totalRamMb = 12288,
+            availableRamMb = 8192,
+            hostNetworkConnected = true,
+            hostNetworkTransport = "Wi-Fi",
+            hostRxBytes = 0L,
+            hostTxBytes = 0L
+        )
+
+        val modernArm64Vm = VirtualMachineEntity(
+            name = "Windows 11 ARM64",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 2,
+            ramLimitMb = 4096,
+            primaryImageUri = "content://win11_arm64.qcow2",
+            primaryImageName = "win11_arm64.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 64_000_000_000L,
+            performancePreset = "ECO",
+            tcgTbSizeMb = 128,
+            diskCacheMode = "writethrough",
+            diskAioMode = "native",
+            ioThreadEnabled = false,
+            pinPerformanceCores = false,
+            fastTrimDiscard = false,
+            ramPreallocEnabled = false
+        )
+
+        val boostedModern = com.example.viewmodel.VmManagerViewModel.applyGlobalSpeedOverrides(
+            vm = modernArm64Vm,
+            profileId = "TURBO_MAX",
+            tbSizeMb = 1024,
+            diskCacheMode = "unsafe",
+            diskAioMode = "threads",
+            ioThreadEnabled = true,
+            pinPerformanceCores = true,
+            fastTrimDiscard = true,
+            ramPreallocEnabled = true,
+            hostSpecs = hostSpecs,
+            kvmAccessible = true
+        )
+        assertEquals("TURBO_MAX", boostedModern.performancePreset)
+        assertEquals(8, boostedModern.cpuCores)
+        assertEquals(1024, boostedModern.tcgTbSizeMb)
+        assertEquals("unsafe", boostedModern.diskCacheMode)
+        assertEquals("threads", boostedModern.diskAioMode)
+        assertTrue(boostedModern.ioThreadEnabled)
+        assertTrue(boostedModern.pinPerformanceCores)
+        assertTrue(boostedModern.fastTrimDiscard)
+        assertTrue(boostedModern.ramPreallocEnabled)
+        assertTrue(boostedModern.nativeSpeedMode)
+        assertTrue(boostedModern.cpuExtraFlags.contains("pauth-impdef=on"))
+
+        val xpX64Vm = VirtualMachineEntity(
+            name = "Windows XP Professional x64",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 2,
+            ramLimitMb = 2048,
+            primaryImageUri = "content://winxp_x64.qcow2",
+            primaryImageName = "winxp_x64.iso",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 20_000_000_000L,
+            ioThreadEnabled = false,
+            hyperVEnlightenments = false
+        )
+        val boostedXp = com.example.viewmodel.VmManagerViewModel.applyGlobalSpeedOverrides(
+            vm = xpX64Vm,
+            profileId = "TURBO_MAX",
+            tbSizeMb = 1024,
+            diskCacheMode = "writeback",
+            diskAioMode = "threads",
+            ioThreadEnabled = true,
+            pinPerformanceCores = true,
+            fastTrimDiscard = true,
+            ramPreallocEnabled = false,
+            hostSpecs = hostSpecs,
+            kvmAccessible = false
+        )
+        assertEquals("TURBO_MAX", boostedXp.performancePreset)
+        assertEquals(1024, boostedXp.tcgTbSizeMb)
+        assertFalse(boostedXp.ioThreadEnabled)
+        assertFalse(boostedXp.hyperVEnlightenments)
+        assertTrue(boostedXp.noHpetOnX86)
+    }
+
+    @Test
+    fun `verify host cpu memory benchmark and vm service port scanner`() {
+        val hostSpecs = com.example.engine.HostSystemSpecs(
+            socLabel = "Test Host",
+            supportedAbis = listOf("arm64-v8a"),
+            cpuCoreCount = 8,
+            totalRamMb = 8192,
+            availableRamMb = 4096,
+            hostNetworkConnected = true,
+            hostNetworkTransport = "Wi-Fi",
+            hostRxBytes = 0L,
+            hostTxBytes = 0L
+        )
+        val bench = com.example.engine.SystemToolsRunner.runHostCpuAndMemoryBenchmark(hostSpecs)
+        assertTrue(bench.durationMs >= 1L)
+        assertTrue(bench.cpuScoreMops > 0.0 && bench.cpuScoreMops.isFinite())
+        assertTrue(bench.memoryBandwidthMbPerSec > 0.0 && bench.memoryBandwidthMbPerSec.isFinite())
+        assertTrue(bench.threadsUsed >= 1)
+        assertTrue(bench.recommendedTcgCores in 2..8)
+        assertTrue(bench.recommendedTbSizeMb >= 256)
+        assertTrue(bench.recommendedRamMb >= 1024)
+        assertTrue(bench.recommendedProfile in setOf("ECO", "BALANCED", "TURBO_MAX"))
+
+        val portResults = com.example.engine.SystemToolsRunner.scanVmServicePorts()
+        val ports = portResults.map { it.port }.toSet()
+        assertTrue(ports.containsAll(listOf(5900, 5930, 3389, 2222, 8080)))
+        assertTrue(portResults.all { it.serviceLabel.isNotBlank() && it.latencyMs >= 0L })
     }
 }
-
-
-
-
-
-

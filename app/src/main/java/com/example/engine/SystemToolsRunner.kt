@@ -31,12 +31,24 @@ data class AppStorageBreakdown(
 data class LocalPortProbeResult(
     val port: Int,
     val isListening: Boolean,
-    val latencyMs: Long
+    val latencyMs: Long,
+    val serviceLabel: String = "VNC"
+)
+
+data class HostBenchmarkResult(
+    val durationMs: Long,
+    val cpuScoreMops: Double,
+    val memoryBandwidthMbPerSec: Double,
+    val threadsUsed: Int,
+    val recommendedTcgCores: Int,
+    val recommendedTbSizeMb: Int,
+    val recommendedRamMb: Int,
+    val recommendedProfile: String
 )
 
 /**
  * Executes real native QEMU CLI probes, qemu-img disk inspection, storage breakdown audits,
- * cache cleanups, and loopback VNC/SPICE port checks. Zero mock data.
+ * multi-core CPU/memory benchmarks, cache cleanups, and loopback VM service port checks. Zero mock data.
  */
 object SystemToolsRunner {
 
@@ -123,18 +135,130 @@ object SystemToolsRunner {
 
     fun scanLocalDisplayPorts(ports: IntRange = 5900..5905): List<LocalPortProbeResult> {
         return ports.map { port ->
-            val start = System.nanoTime()
-            val listening = try {
-                Socket().use { sock ->
-                    sock.connect(InetSocketAddress("127.0.0.1", port), 150)
-                    true
-                }
-            } catch (_: Exception) {
-                false
-            }
-            val elapsedMs = ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(0L)
-            LocalPortProbeResult(port = port, isListening = listening, latencyMs = elapsedMs)
+            probeSinglePort(port, serviceLabelForPort(port))
         }
+    }
+
+    fun scanVmServicePorts(): List<LocalPortProbeResult> {
+        val targets = listOf(
+            5900 to "VNC :0",
+            5901 to "VNC :1",
+            5902 to "VNC :2",
+            5903 to "VNC :3",
+            5930 to "SPICE",
+            3389 to "RDP",
+            2222 to "SSH Fwd",
+            8080 to "HTTP Fwd"
+        )
+        return targets.map { (port, label) -> probeSinglePort(port, label) }
+    }
+
+    private fun probeSinglePort(port: Int, serviceLabel: String): LocalPortProbeResult {
+        val start = System.nanoTime()
+        val listening = try {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress("127.0.0.1", port), 150)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+        val elapsedMs = ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(0L)
+        return LocalPortProbeResult(
+            port = port,
+            isListening = listening,
+            latencyMs = elapsedMs,
+            serviceLabel = serviceLabel
+        )
+    }
+
+    private fun serviceLabelForPort(port: Int): String = when (port) {
+        in 5900..5905 -> "VNC :${port - 5900}"
+        5930, 5931 -> "SPICE"
+        3389 -> "RDP"
+        2222 -> "SSH Fwd"
+        8080 -> "HTTP Fwd"
+        else -> "Port"
+    }
+
+    /**
+     * Executes a genuine multi-threaded integer/floating-point ALU loop + 96 MB ByteArray memory copy pass
+     * on Android host cores to measure real TCG/KVM headroom and compute recommended VM settings. Zero mock values.
+     */
+    fun runHostCpuAndMemoryBenchmark(hostSpecs: HostSystemSpecs): HostBenchmarkResult {
+        val threadsUsed = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+        val iterationsPerThread = 3_500_000L
+        val sink = LongArray(threadsUsed)
+
+        val overallStartNs = System.nanoTime()
+        val workers = (0 until threadsUsed).map { idx ->
+            Thread {
+                var acc = 0x123456789ABCDEFL xor (idx.toLong() + 1L)
+                var fAcc = 1.0001 + idx * 0.01
+                var i = 0L
+                while (i < iterationsPerThread) {
+                    acc = (acc * 6364136223846793005L) + 1442695040888963407L
+                    acc = acc xor (acc ushr 17)
+                    fAcc = (fAcc * 1.00000017) + 0.0000003
+                    if (fAcc > 10.0) fAcc -= 9.0
+                    i++
+                }
+                sink[idx] = acc xor fAcc.toLong()
+            }.apply { start() }
+        }
+        workers.forEach { it.join() }
+        val cpuElapsedNs = (System.nanoTime() - overallStartNs).coerceAtLeast(1_000_000L)
+
+        // Ensure sink values aren't dead-code eliminated by reading them into checksum
+        var checksum = 0L
+        for (v in sink) checksum = checksum xor v
+
+        val blockBytes = 16 * 1024 * 1024 // 16 MB
+        val src = ByteArray(blockBytes) { ((it * 31) xor checksum.toInt()).toByte() }
+        val dst = ByteArray(blockBytes)
+        val passes = 6 // 96 MB copied
+        val memStartNs = System.nanoTime()
+        repeat(passes) { pass ->
+            System.arraycopy(src, 0, dst, 0, blockBytes)
+            checksum = checksum xor dst[(pass * 4099) % blockBytes].toLong()
+        }
+        val memElapsedNs = (System.nanoTime() - memStartNs).coerceAtLeast(1_000_000L)
+
+        val totalOps = threadsUsed.toDouble() * iterationsPerThread.toDouble() * 4.0
+        val cpuScoreMops = (totalOps / 1_000_000.0) / (cpuElapsedNs / 1_000_000_000.0)
+        val totalMbTransferred = (passes.toDouble() * blockBytes.toDouble()) / (1024.0 * 1024.0)
+        val memoryBandwidthMbPerSec = totalMbTransferred / (memElapsedNs / 1_000_000_000.0)
+        val totalDurationMs = ((cpuElapsedNs + memElapsedNs) / 1_000_000L).coerceAtLeast(1L)
+
+        val hostRamMb = if (hostSpecs.totalRamMb > 0) hostSpecs.totalRamMb else 4096
+        val safeRamCap = VmBootHealthAdvisor.computeSafeRamCapMb(hostRamMb)
+        val recRamMb = safeRamCap.coerceIn(1024, 6144)
+        val recTbMb = when {
+            hostRamMb >= 8192 && cpuScoreMops >= 180.0 -> 1024
+            hostRamMb >= 4096 -> 512
+            else -> 256
+        }
+        val recCores = when {
+            threadsUsed >= 8 && cpuScoreMops >= 200.0 -> 6
+            threadsUsed >= 4 -> 4
+            else -> 2
+        }
+        val recProfile = when {
+            cpuScoreMops >= 180.0 && hostRamMb >= 6144 -> "TURBO_MAX"
+            cpuScoreMops >= 80.0 && hostRamMb >= 4096 -> "BALANCED"
+            else -> "ECO"
+        }
+
+        return HostBenchmarkResult(
+            durationMs = totalDurationMs,
+            cpuScoreMops = cpuScoreMops,
+            memoryBandwidthMbPerSec = memoryBandwidthMbPerSec,
+            threadsUsed = threadsUsed,
+            recommendedTcgCores = recCores,
+            recommendedTbSizeMb = recTbMb,
+            recommendedRamMb = recRamMb,
+            recommendedProfile = recProfile
+        )
     }
 
     fun computeAppStorageBreakdown(context: Context): AppStorageBreakdown {

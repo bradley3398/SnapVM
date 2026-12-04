@@ -43,7 +43,14 @@ data class SnapVmThemeTokens(
     val headerGradientColors: List<Color>,
     val hasTrafficLights: Boolean,
     val isLightSurface: Boolean,
-    val useMonospaceHeaders: Boolean
+    val useMonospaceHeaders: Boolean,
+    val chipSelectedContainerColor: Color,
+    val chipSelectedLabelColor: Color,
+    val chipUnselectedContainerColor: Color,
+    val switchCheckedTrackColor: Color,
+    val switchCheckedThumbColor: Color,
+    val tonalActionContainer: Color,
+    val tonalActionContent: Color
 )
 
 private val SnapVmDarkColorScheme = darkColorScheme(
@@ -170,11 +177,11 @@ private val MacOsAquaColorScheme = darkColorScheme(
     primary = MacAquaPrimary,
     onPrimary = Color.White,
     primaryContainer = MacAquaPrimaryContainer,
-    onPrimaryContainer = Color(0xFF8ECAFF),
+    onPrimaryContainer = Color(0xFF9CD1FF),
     secondary = MacAquaSecondary,
     onSecondary = Color(0xFF002109),
-    secondaryContainer = MacAquaSecondaryContainer,
-    onSecondaryContainer = MacAquaSecondary,
+    secondaryContainer = Color(0xFF103E6C),
+    onSecondaryContainer = Color(0xFFBCE0FF),
     tertiary = MacAquaTertiary,
     onTertiary = MacAquaBackground,
     tertiaryContainer = MacAquaSurfaceVariant,
@@ -270,7 +277,14 @@ fun themeTokensFor(osTheme: OsVisualTheme): SnapVmThemeTokens {
             headerGradientColors = listOf(CyanPrimary.copy(alpha = 0.18f), EmeraldSecondary.copy(alpha = 0.14f)),
             hasTrafficLights = false,
             isLightSurface = false,
-            useMonospaceHeaders = false
+            useMonospaceHeaders = false,
+            chipSelectedContainerColor = CyanPrimaryContainer,
+            chipSelectedLabelColor = CyanPrimary,
+            chipUnselectedContainerColor = HypervisorSurfaceVariant.copy(alpha = 0.72f),
+            switchCheckedTrackColor = CyanPrimary,
+            switchCheckedThumbColor = OnCyanPrimary,
+            tonalActionContainer = CyanPrimaryContainer,
+            tonalActionContent = CyanPrimary
         )
 
         OsVisualTheme.WINDOWS_95_CLASSIC -> SnapVmThemeTokens(
@@ -303,7 +317,14 @@ fun themeTokensFor(osTheme: OsVisualTheme): SnapVmThemeTokens {
             headerGradientColors = listOf(Win95NavyHeader, Color(0xFF1084D0)),
             hasTrafficLights = false,
             isLightSurface = true,
-            useMonospaceHeaders = false
+            useMonospaceHeaders = false,
+            chipSelectedContainerColor = Win95NavyHeader,
+            chipSelectedLabelColor = Color.White,
+            chipUnselectedContainerColor = Win95SurfaceVariant,
+            switchCheckedTrackColor = Win95NavyHeader,
+            switchCheckedThumbColor = Color.White,
+            tonalActionContainer = Win95SurfaceVariant,
+            tonalActionContent = Win95TextBlack
         )
 
         OsVisualTheme.WINDOWS_XP_LUNA -> SnapVmThemeTokens(
@@ -336,7 +357,14 @@ fun themeTokensFor(osTheme: OsVisualTheme): SnapVmThemeTokens {
             headerGradientColors = listOf(WinXpHeaderDeepBlue, WinXpRoyalBlue, WinXpHeaderLightBlue),
             hasTrafficLights = false,
             isLightSurface = true,
-            useMonospaceHeaders = false
+            useMonospaceHeaders = false,
+            chipSelectedContainerColor = WinXpRoyalBlue,
+            chipSelectedLabelColor = Color.White,
+            chipUnselectedContainerColor = WinXpSurfaceVariant,
+            switchCheckedTrackColor = WinXpLunaGreen,
+            switchCheckedThumbColor = Color.White,
+            tonalActionContainer = WinXpPrimaryContainer,
+            tonalActionContent = WinXpHeaderDeepBlue
         )
 
         OsVisualTheme.WINDOWS_7_AERO -> SnapVmThemeTokens(
@@ -373,7 +401,14 @@ fun themeTokensFor(osTheme: OsVisualTheme): SnapVmThemeTokens {
             ),
             hasTrafficLights = false,
             isLightSurface = false,
-            useMonospaceHeaders = false
+            useMonospaceHeaders = false,
+            chipSelectedContainerColor = Win7PrimaryContainer,
+            chipSelectedLabelColor = Win7AeroGlow,
+            chipUnselectedContainerColor = Win7GlassSurfaceVariant.copy(alpha = 0.65f),
+            switchCheckedTrackColor = Win7AeroCyan,
+            switchCheckedThumbColor = Color(0xFF001D2D),
+            tonalActionContainer = Win7PrimaryContainer,
+            tonalActionContent = Win7AeroGlow
         )
 
         OsVisualTheme.WINDOWS_11_FLUENT -> SnapVmThemeTokens(
@@ -406,7 +441,14 @@ fun themeTokensFor(osTheme: OsVisualTheme): SnapVmThemeTokens {
             headerGradientColors = listOf(Win11Primary, Win11Primary),
             hasTrafficLights = false,
             isLightSurface = false,
-            useMonospaceHeaders = false
+            useMonospaceHeaders = false,
+            chipSelectedContainerColor = Win11Primary,
+            chipSelectedLabelColor = Color(0xFF001E33),
+            chipUnselectedContainerColor = Win11SurfaceVariant,
+            switchCheckedTrackColor = Win11Primary,
+            switchCheckedThumbColor = Color(0xFF001E33),
+            tonalActionContainer = Win11PrimaryContainer,
+            tonalActionContent = Win11Primary
         )
 
         OsVisualTheme.MACOS_AQUA -> SnapVmThemeTokens(
@@ -432,14 +474,21 @@ fun themeTokensFor(osTheme: OsVisualTheme): SnapVmThemeTokens {
             bevelShadowColor = Color.Transparent,
             bevelDarkShadowColor = Color.Transparent,
             isAeroGlass = false,
-            specularInnerBorderColor = Color.Transparent,
+            specularInnerBorderColor = Color.White.copy(alpha = 0.08f),
             glowBorderColor = Color.Transparent,
             hasHeaderBar = true,
             headerSolidColor = MacAquaSurfaceVariant,
             headerGradientColors = listOf(MacAquaSurfaceVariant, MacAquaSurface),
             hasTrafficLights = true,
             isLightSurface = false,
-            useMonospaceHeaders = false
+            useMonospaceHeaders = false,
+            chipSelectedContainerColor = MacAquaPrimary,
+            chipSelectedLabelColor = Color.White,
+            chipUnselectedContainerColor = MacAquaSurfaceVariant,
+            switchCheckedTrackColor = MacAquaPrimary,
+            switchCheckedThumbColor = Color.White,
+            tonalActionContainer = Color(0xFF1D3554),
+            tonalActionContent = Color(0xFF8ECAFF)
         )
 
         OsVisualTheme.UBUNTU_YARU -> SnapVmThemeTokens(
@@ -472,7 +521,14 @@ fun themeTokensFor(osTheme: OsVisualTheme): SnapVmThemeTokens {
             headerGradientColors = listOf(UbuntuPrimary.copy(alpha = 0.18f), UbuntuTertiary.copy(alpha = 0.14f)),
             hasTrafficLights = false,
             isLightSurface = false,
-            useMonospaceHeaders = false
+            useMonospaceHeaders = false,
+            chipSelectedContainerColor = UbuntuPrimary,
+            chipSelectedLabelColor = Color.White,
+            chipUnselectedContainerColor = UbuntuSurfaceVariant,
+            switchCheckedTrackColor = UbuntuPrimary,
+            switchCheckedThumbColor = Color.White,
+            tonalActionContainer = UbuntuPrimaryContainer,
+            tonalActionContent = UbuntuPrimary
         )
 
         OsVisualTheme.KALI_MATRIX -> SnapVmThemeTokens(
@@ -505,7 +561,14 @@ fun themeTokensFor(osTheme: OsVisualTheme): SnapVmThemeTokens {
             headerGradientColors = listOf(Color(0xFF070A0F), MatrixSurface),
             hasTrafficLights = false,
             isLightSurface = false,
-            useMonospaceHeaders = true
+            useMonospaceHeaders = true,
+            chipSelectedContainerColor = MatrixPrimaryContainer,
+            chipSelectedLabelColor = MatrixSecondary,
+            chipUnselectedContainerColor = MatrixSurfaceVariant,
+            switchCheckedTrackColor = MatrixPrimary,
+            switchCheckedThumbColor = Color.White,
+            tonalActionContainer = MatrixPrimaryContainer,
+            tonalActionContent = MatrixSecondary
         )
     }
 }

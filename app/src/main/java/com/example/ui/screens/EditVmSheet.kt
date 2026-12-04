@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -23,20 +23,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DisplaySettings
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -47,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,10 +62,13 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -74,14 +83,37 @@ import com.example.engine.HostSystemSpecs
 import com.example.engine.QemuCommandBuilder
 import com.example.engine.QemuPreFlightStatus
 import com.example.engine.VirtualizationEngineType
+import com.example.ui.theme.LocalSnapVmThemeTokens
+import com.example.ui.theme.SnapVmWindowHeaderStrip
+import com.example.ui.theme.buttonShape
+import com.example.ui.theme.cardShape
+import com.example.ui.theme.nestedPanelShape
+import com.example.ui.theme.snapVmCardChrome
+import com.example.ui.theme.snapVmFilterChipBorder
+import com.example.ui.theme.snapVmFilterChipColors
+import com.example.ui.theme.snapVmPrimaryButtonColors
+import com.example.ui.theme.snapVmSunkenPanel
+import com.example.ui.theme.snapVmTonalButtonColors
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+private data class EditVmHardwareTab(
+    val label: String,
+    val icon: ImageVector,
+    val tag: String
+)
+
 private val EDIT_VM_CATEGORIES = listOf(
-    "Media & Boot" to Icons.Default.Album,
-    "CPU & Speed" to Icons.Default.Bolt,
-    "Display & Audio" to Icons.Default.DisplaySettings,
-    "Devices & Net" to Icons.Default.Lan,
-    "QEMU Parameters" to Icons.Default.Tune
+    EditVmHardwareTab("1. OS & Media", Icons.Default.Album, "edit_cat_basics"),
+    EditVmHardwareTab("2. CPU", Icons.Default.Memory, "edit_cat_cpu"),
+    EditVmHardwareTab("3. Memory & Speed", Icons.Default.Speed, "edit_cat_speed"),
+    EditVmHardwareTab("4. Storage", Icons.Default.Storage, "edit_cat_storage"),
+    EditVmHardwareTab("5. GPU & Display", Icons.Default.DisplaySettings, "edit_cat_display"),
+    EditVmHardwareTab("6. Audio", Icons.Default.VolumeUp, "edit_cat_audio"),
+    EditVmHardwareTab("7. Network", Icons.Default.Lan, "edit_cat_network"),
+    EditVmHardwareTab("8. USB & Input", Icons.Default.Usb, "edit_cat_usb"),
+    EditVmHardwareTab("9. BIOS & TPM", Icons.Default.Security, "edit_cat_bios"),
+    EditVmHardwareTab("10. CLI", Icons.Default.Tune, "edit_cat_cli")
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -100,10 +132,18 @@ fun EditVmBottomSheet(
     onDismiss: () -> Unit,
     onSave: (VirtualMachineEntity) -> Unit
 ) {
+    val tokens = LocalSnapVmThemeTokens.current
     val maxCores = hostSpecs.cpuCoreCount.coerceAtLeast(2)
     val maxRamMb = (hostSpecs.totalRamMb * 0.75f).toInt().coerceIn(512, 16384)
 
     var activeCategory by remember { mutableIntStateOf(0) }
+    val tabListState = rememberLazyListState()
+    val tabScope = rememberCoroutineScope()
+
+    LaunchedEffect(activeCategory) {
+        tabListState.animateScrollToItem(activeCategory.coerceIn(0, EDIT_VM_CATEGORIES.lastIndex))
+    }
+
     var engineType by remember(vm.id) { mutableStateOf(vm.engineType) }
     var architecture by remember(vm.id) { mutableStateOf(vm.architecture) }
     var displayBackend by remember(vm.id) { mutableStateOf(vm.displayBackend) }
@@ -138,9 +178,11 @@ fun EditVmBottomSheet(
     var portForwards by remember(vm.id) { mutableStateOf(vm.portForwardRules) }
     var tcgTbSizeMb by remember(vm.id) { mutableIntStateOf(vm.tcgTbSizeMb) }
     var diskCacheMode by remember(vm.id) { mutableStateOf(vm.diskCacheMode) }
+    var diskAioMode by remember(vm.id) { mutableStateOf(vm.diskAioMode) }
     var ioThreadEnabled by remember(vm.id) { mutableStateOf(vm.ioThreadEnabled) }
     var virtioMultiQueue by remember(vm.id) { mutableStateOf(vm.virtioMultiQueue) }
     var virtioRngEnabled by remember(vm.id) { mutableStateOf(vm.virtioRngEnabled) }
+    var virtioBalloonEnabled by remember(vm.id) { mutableStateOf(vm.virtioBalloonEnabled) }
     var usbXhciEnabled by remember(vm.id) { mutableStateOf(vm.usbXhciEnabled) }
     var guestAgentEnabled by remember(vm.id) { mutableStateOf(vm.guestAgentEnabled) }
     var virtioInputEnabled by remember(vm.id) { mutableStateOf(vm.virtioInputEnabled) }
@@ -167,7 +209,8 @@ fun EditVmBottomSheet(
         vm.usbController,
         vm.ramLimitMb,
         vm.cpuCores,
-        vm.hyperVEnlightenments
+        vm.hyperVEnlightenments,
+        vm.tpm2Enabled
     ) {
         engineType = vm.engineType
         architecture = vm.architecture
@@ -197,9 +240,11 @@ fun EditVmBottomSheet(
         tpm2Enabled = vm.tpm2Enabled
         tcgTbSizeMb = vm.tcgTbSizeMb
         diskCacheMode = vm.diskCacheMode
+        diskAioMode = vm.diskAioMode
         ioThreadEnabled = vm.ioThreadEnabled
         virtioMultiQueue = vm.virtioMultiQueue
         virtioRngEnabled = vm.virtioRngEnabled
+        virtioBalloonEnabled = vm.virtioBalloonEnabled
         usbXhciEnabled = vm.usbXhciEnabled
         guestAgentEnabled = vm.guestAgentEnabled
         virtioInputEnabled = vm.virtioInputEnabled
@@ -245,9 +290,11 @@ fun EditVmBottomSheet(
         portForwardRules = portForwards,
         tcgTbSizeMb = tcgTbSizeMb,
         diskCacheMode = diskCacheMode,
+        diskAioMode = diskAioMode,
         ioThreadEnabled = ioThreadEnabled,
         virtioMultiQueue = virtioMultiQueue,
         virtioRngEnabled = virtioRngEnabled,
+        virtioBalloonEnabled = virtioBalloonEnabled,
         usbXhciEnabled = usbXhciEnabled,
         guestAgentEnabled = guestAgentEnabled,
         virtioInputEnabled = virtioInputEnabled,
@@ -273,636 +320,878 @@ fun EditVmBottomSheet(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f))
+                .background(Color.Black.copy(alpha = 0.65f))
                 .systemBarsPadding()
                 .imePadding()
-                .padding(horizontal = 8.dp, vertical = 16.dp),
+                .padding(horizontal = 8.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center
         ) {
-            val maxSheetHeight = (maxHeight - 32.dp).coerceAtMost(maxHeight * 0.85f).coerceAtLeast(300.dp)
+            val maxSheetHeight = (maxHeight - 28.dp).coerceAtMost(maxHeight * 0.88f).coerceAtLeast(320.dp)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 720.dp)
+                    .widthIn(max = 740.dp)
                     .heightIn(max = maxSheetHeight)
+                    .snapVmCardChrome(
+                        tokens = tokens,
+                        containerColor = tokens.surfaceColor,
+                        isHighlighted = true
+                    )
                     .testTag("edit_vm_dialog_surface"),
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 4.dp
+                shape = tokens.cardShape(),
+                color = Color.Transparent,
+                contentColor = tokens.textPrimary
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Edit ${vm.name}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (tokens.hasHeaderBar) {
+                        SnapVmWindowHeaderStrip(
+                            title = "Edit Hardware • ${vm.name}",
+                            subtitle = "$architecture • ${cores.roundToInt()}c / ${ramMb.roundToInt()}M",
+                            tokens = tokens
                         )
-                        Button(
-                            onClick = { onSave(buildUpdatedVm()) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .heightIn(min = 38.dp)
-                                .testTag("edit_vm_top_save_button")
-                        ) {
-                            Text("Save", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        }
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.testTag("close_edit_vm_sheet_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close edit VM dialog"
-                            )
-                        }
                     }
 
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 2.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                itemsIndexed(EDIT_VM_CATEGORIES) { idx, (label, icon) ->
-                    FilterChip(
-                        selected = activeCategory == idx,
-                        onClick = { activeCategory = idx },
-                        leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false) }
-                    )
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                when (activeCategory) {
-                    0 -> {
-                        // Mounted Disk & Boot ISO Controls
-                        CategorySectionCard("Mounted Boot ISO & Disk Images", Icons.Default.Storage, accentSecondary = true) {
-                            // 1. Boot / Install ISO Drive (CD-ROM cdrom0)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Boot / Install ISO (CD-ROM cdrom0)",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    text = "Edit ${vm.name}",
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                                Text(
-                                    text = vm.driverIsoName?.ifBlank { null } ?: "No ISO mounted — pick a Windows/Linux .iso to boot installer",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (!vm.driverIsoName.isNullOrBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
+                                    color = tokens.textPrimary,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (!vm.driverIsoName.isNullOrBlank()) {
-                                    Text(
-                                        text = "Hardware: $architecture • $cpuModel • $bootloaderMode • $storageController • $vgaCard • $nicModel • ${cores.roundToInt()}c/${ramMb.roundToInt()}MB",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.testTag("edit_vm_iso_hardware_summary")
+                                Text(
+                                    text = "$engineType • $architecture • ${cores.roundToInt()} vCPU • ${ramMb.roundToInt()}MB • $storageController",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = tokens.primaryAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = { onSave(buildUpdatedVm()) },
+                                colors = snapVmPrimaryButtonColors(tokens),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("edit_vm_top_save_button")
+                            ) {
+                                Text("Save", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.testTag("close_edit_vm_sheet_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close edit VM dialog",
+                                    tint = tokens.textSecondary
+                                )
+                            }
+                        }
+
+                        // 10 Hardware Tabs with Chevron Nudges + LazyRow Swipe
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    tabScope.launch { tabListState.animateScrollBy(-240f) }
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ChevronLeft,
+                                    contentDescription = "Scroll tabs left",
+                                    tint = tokens.textSecondary
+                                )
+                            }
+                            LazyRow(
+                                state = tabListState,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                contentPadding = PaddingValues(vertical = 2.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                itemsIndexed(EDIT_VM_CATEGORIES) { idx, tab ->
+                                    val selected = activeCategory == idx
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { activeCategory = idx },
+                                        leadingIcon = {
+                                            Icon(tab.icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = {
+                                            Text(
+                                                tab.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        },
+                                        colors = snapVmFilterChipColors(tokens),
+                                        border = snapVmFilterChipBorder(tokens, selected),
+                                        shape = tokens.buttonShape(),
+                                        modifier = Modifier.testTag(tab.tag)
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilledTonalButton(
-                                        onClick = { onMountIsoClick(vm) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                        modifier = Modifier.weight(1f).testTag("edit_vm_mount_iso_button")
-                                    ) {
-                                        Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    tabScope.launch { tabListState.animateScrollBy(240f) }
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ChevronRight,
+                                    contentDescription = "Scroll tabs right",
+                                    tint = tokens.textSecondary
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.55f))
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            when (activeCategory) {
+                                // TAB 1: OS & MEDIA
+                                0 -> {
+                                    CategorySectionCard("Boot & Installer ISO Media (CD-ROM cdrom0)", Icons.Default.Album, accentSecondary = true) {
                                         Text(
-                                            if (vm.driverIsoName.isNullOrBlank()) "Mount ISO" else "Change ISO",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            softWrap = false
+                                            text = vm.driverIsoName?.ifBlank { null } ?: "No ISO mounted — pick a Windows/Linux .iso to boot installer",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = if (!vm.driverIsoName.isNullOrBlank()) tokens.textPrimary else tokens.textSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
+                                        if (!vm.driverIsoName.isNullOrBlank()) {
+                                            Text(
+                                                text = "Hardware: $architecture • $cpuModel • $bootloaderMode • $storageController • $vgaCard • $nicModel • ${cores.roundToInt()}c/${ramMb.roundToInt()}MB",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.secondaryAccent,
+                                                modifier = Modifier.testTag("edit_vm_iso_hardware_summary")
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FilledTonalButton(
+                                                onClick = { onMountIsoClick(vm) },
+                                                colors = snapVmTonalButtonColors(tokens),
+                                                shape = tokens.buttonShape(),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("edit_vm_mount_iso_button")
+                                            ) {
+                                                Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    if (vm.driverIsoName.isNullOrBlank()) "Mount ISO" else "Change ISO",
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    softWrap = false
+                                                )
+                                            }
+                                            if (!vm.driverIsoName.isNullOrBlank()) {
+                                                OutlinedButton(
+                                                    onClick = { onEjectIsoClick(vm) },
+                                                    shape = tokens.buttonShape(),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                                    modifier = Modifier.testTag("edit_vm_eject_iso_button")
+                                                ) {
+                                                    Icon(Icons.Default.Close, contentDescription = "Eject ISO", modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Eject", maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FilledTonalButton(
+                                                onClick = { onMountDriversIsoClick(vm) },
+                                                colors = snapVmTonalButtonColors(tokens),
+                                                shape = tokens.buttonShape(),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("edit_vm_mount_drivers_iso_button")
+                                            ) {
+                                                Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text("Drivers ISO", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onMountVirtioDriversClick(vm) },
+                                                shape = tokens.buttonShape(),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("edit_vm_virtio_drivers_button")
+                                            ) {
+                                                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("VirtIO ISO", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                            }
+                                        }
                                     }
-                                    if (!vm.driverIsoName.isNullOrBlank()) {
-                                        OutlinedButton(
-                                            onClick = { onEjectIsoClick(vm) },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                            modifier = Modifier.testTag("edit_vm_eject_iso_button")
-                                        ) {
-                                            Icon(Icons.Default.Close, contentDescription = "Eject ISO", modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Eject", maxLines = 1, softWrap = false)
+
+                                    CategorySectionCard("Engine & Target Architecture", Icons.Default.Memory) {
+                                        Text("Virtualization Engine:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(
+                                                VirtualizationEngineType.QEMU,
+                                                VirtualizationEngineType.BOX64_FEX,
+                                                VirtualizationEngineType.AVF_CROSVM
+                                            ).forEach { eng ->
+                                                val selected = engineType == eng
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { engineType = eng },
+                                                    label = { Text(eng, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
+                                        Text("Architecture:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(QemuCommandBuilder.ARCH_AARCH64, QemuCommandBuilder.ARCH_X86_64, QemuCommandBuilder.ARCH_I386).forEach { arch ->
+                                                val selected = architecture == arch
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = {
+                                                        architecture = arch
+                                                        bootloaderMode = QemuCommandBuilder.coerceOptionForArch(bootloaderMode, QemuCommandBuilder.bootloaderOptionsForArch(arch))
+                                                        cpuModel = QemuCommandBuilder.coerceOptionForArch(cpuModel, QemuCommandBuilder.cpuModelOptionsForArch(arch))
+                                                        vgaCard = QemuCommandBuilder.coerceOptionForArch(vgaCard, QemuCommandBuilder.vgaCardOptionsForArch(arch))
+                                                        audioDevice = QemuCommandBuilder.coerceOptionForArch(audioDevice, QemuCommandBuilder.soundCardOptionsForArch(arch))
+                                                        storageController = QemuCommandBuilder.coerceOptionForArch(storageController, QemuCommandBuilder.storageControllerOptionsForArch(arch))
+                                                        nicModel = QemuCommandBuilder.coerceOptionForArch(nicModel, QemuCommandBuilder.nicModelOptionsForArch(arch))
+                                                        usbController = QemuCommandBuilder.coerceOptionForArch(usbController, QemuCommandBuilder.usbControllerOptionsForArch(arch))
+                                                        hidDeviceMode = QemuCommandBuilder.coerceOptionForArch(hidDeviceMode, QemuCommandBuilder.hidDeviceModeOptionsForArch(arch))
+                                                    },
+                                                    label = { Text(arch, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilledTonalButton(
-                                        onClick = { onMountDriversIsoClick(vm) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                        modifier = Modifier.weight(1f).testTag("edit_vm_mount_drivers_iso_button")
-                                    ) {
-                                        Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text(
-                                            "Drivers ISO",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            softWrap = false
+
+                                // TAB 2: CPU
+                                1 -> {
+                                    CategorySectionCard("vCPU Cores & Silicon Profile ($architecture)", Icons.Default.Memory) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("-smp vCPU Cores", style = MaterialTheme.typography.labelMedium)
+                                            Text("${cores.roundToInt()}", style = MaterialTheme.typography.labelLarge, color = tokens.primaryAccent, fontWeight = FontWeight.Bold)
+                                        }
+                                        Slider(
+                                            value = cores,
+                                            onValueChange = { cores = it },
+                                            valueRange = 1f..maxCores.toFloat(),
+                                            steps = (maxCores - 2).coerceAtLeast(0),
+                                            colors = SliderDefaults.colors(
+                                                thumbColor = tokens.primaryAccent,
+                                                activeTrackColor = tokens.primaryAccent
+                                            )
                                         )
+
+                                        Text("CPU Model ($architecture):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            QemuCommandBuilder.cpuModelOptionsForArch(architecture).forEach { (cpuId, lbl) ->
+                                                val selected = cpuModel == cpuId
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { cpuModel = cpuId },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
                                     }
-                                    OutlinedButton(
-                                        onClick = { onMountVirtioDriversClick(vm) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                        modifier = Modifier.weight(1f).testTag("edit_vm_virtio_drivers_button")
-                                    ) {
-                                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            "VirtIO ISO",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            softWrap = false
+
+                                    CategorySectionCard("Hypervisor Acceleration & CPU Flags", Icons.Default.Bolt, accentSecondary = true) {
+                                        ToggleRow("Native Speed Engine (pauth-impdef + OOM Governor)", nativeSpeedMode) { nativeSpeedMode = it }
+                                        ToggleRow("Use KVM (/dev/kvm: ${preFlight.kvmAccessible})", useKvm) { useKvm = it }
+                                        ToggleRow("Pin QEMU to Big/Prime CPU Cores", pinPerformanceCores) { pinPerformanceCores = it }
+                                        if (architecture == QemuCommandBuilder.ARCH_AARCH64) {
+                                            ToggleRow("ARM64 GICv3 Interrupt Controller", gicVersion == 3) { gicVersion = if (it) 3 else 2 }
+                                        } else {
+                                            ToggleRow("Disable Legacy HPET Timer (hpet=off)", noHpetOnX86) { noHpetOnX86 = it }
+                                            ToggleRow("Windows Hyper-V Enlightenments (hv-time/hv-vapic)", hyperVEnlightenments) { hyperVEnlightenments = it }
+                                        }
+                                        OutlinedTextField(
+                                            value = cpuExtraFlags,
+                                            onValueChange = { cpuExtraFlags = it },
+                                            label = { Text("CPU Flags (e.g. pmu=off)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
                                         )
                                     }
                                 }
-                            }
 
-                            // 2. Primary Disk Image (.qcow2 / .img / .raw / .vmdk / .vhdx / .vhd / .vdi / .iso)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Primary Disk / Boot Drive (${vm.primaryImageFormat})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = if (vm.primaryImageName.isNotBlank()) {
-                                        "${vm.primaryImageName} (${DiskImageParser.formatSize(vm.primaryImageSizeBytes)})"
-                                    } else {
-                                        "No disk image attached"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                FilledTonalButton(
-                                    onClick = { onMountDiskClick(vm) },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                    modifier = Modifier.fillMaxWidth().testTag("edit_vm_mount_disk_button")
-                                ) {
-                                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        "Pick Disk / ISO File",
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        softWrap = false
-                                    )
+                                // TAB 3: MEMORY & SPEED
+                                2 -> {
+                                    CategorySectionCard("Guest Memory (-m) & Preallocation", Icons.Default.Speed) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("-m Memory (MB)", style = MaterialTheme.typography.labelMedium)
+                                            Text("${ramMb.roundToInt()}M", style = MaterialTheme.typography.labelLarge, color = tokens.secondaryAccent, fontWeight = FontWeight.Bold)
+                                        }
+                                        Slider(
+                                            value = ramMb,
+                                            onValueChange = { ramMb = (it / 256f).roundToInt() * 256f },
+                                            valueRange = 256f..maxRamMb.toFloat(),
+                                            colors = SliderDefaults.colors(
+                                                thumbColor = tokens.secondaryAccent,
+                                                activeTrackColor = tokens.secondaryAccent
+                                            )
+                                        )
+                                        ToggleRow("Preallocate Guest RAM (-mem-prealloc)", ramPreallocEnabled) { ramPreallocEnabled = it }
+                                        ToggleRow("VirtIO Dynamic Memory Balloon", virtioBalloonEnabled) { virtioBalloonEnabled = it }
+                                    }
+
+                                    CategorySectionCard("JIT Translation Cache, Clock & Entropy", Icons.Default.Bolt, accentSecondary = true) {
+                                        Text("MTTCG JIT Translation Cache (tb-size):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(128, 256, 512, 1024, 2048).forEach { tb ->
+                                                val selected = tcgTbSizeMb == tb
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { tcgTbSizeMb = tb },
+                                                    label = { Text("${tb}MB", style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
+                                        ToggleRow("VirtIO-RNG Entropy Accelerator", virtioRngEnabled) { virtioRngEnabled = it }
+                                        ToggleRow("Host-Synchronized RTC Clock", rtcHostClock) { rtcHostClock = it }
+                                    }
                                 }
 
-                                if (createdLocalDisks.isNotEmpty()) {
-                                    Text(
-                                        text = "Or attach a created local virtual disk:",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        createdLocalDisks.forEach { disk ->
-                                            FilterChip(
-                                                selected = vm.primaryImageUri == disk.uriOrPath,
-                                                onClick = { onSelectLocalDiskClick(vm, disk) },
-                                                label = {
-                                                    Text(
-                                                        "${disk.displayName} (${disk.detectedFormat})",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
+                                // TAB 4: STORAGE
+                                3 -> {
+                                    CategorySectionCard("Primary Disk Image (${vm.primaryImageFormat})", Icons.Default.Storage, accentSecondary = true) {
+                                        Text(
+                                            text = if (vm.primaryImageName.isNotBlank()) {
+                                                "${vm.primaryImageName} (${DiskImageParser.formatSize(vm.primaryImageSizeBytes)})"
+                                            } else {
+                                                "No disk image attached"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = tokens.textPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        FilledTonalButton(
+                                            onClick = { onMountDiskClick(vm) },
+                                            colors = snapVmTonalButtonColors(tokens),
+                                            shape = tokens.buttonShape(),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("edit_vm_mount_disk_button")
+                                        ) {
+                                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Pick Disk / ISO File", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                        }
+
+                                        if (createdLocalDisks.isNotEmpty()) {
+                                            Text(
+                                                text = "Or attach a created local virtual disk:",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textSecondary
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                createdLocalDisks.forEach { disk ->
+                                                    val selected = vm.primaryImageUri == disk.uriOrPath
+                                                    FilterChip(
+                                                        selected = selected,
+                                                        onClick = { onSelectLocalDiskClick(vm, disk) },
+                                                        label = {
+                                                            Text(
+                                                                "${disk.displayName} (${disk.detectedFormat})",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        },
+                                                        colors = snapVmFilterChipColors(tokens),
+                                                        border = snapVmFilterChipBorder(tokens, selected),
+                                                        shape = tokens.buttonShape()
                                                     )
                                                 }
+                                            }
+                                        }
+                                    }
+
+                                    CategorySectionCard("Disk Controller, Cache & I/O Acceleration", Icons.Default.FolderOpen) {
+                                        Text(
+                                            "Disk Controller Type (SATA / NVMe / SCSI / IDE):",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            QemuCommandBuilder.storageControllerOptionsForArch(architecture).forEach { (id, lbl) ->
+                                                val selected = storageController == id
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { storageController = id },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("edit_storage_ctrl_chip_$id")
+                                                )
+                                            }
+                                        }
+
+                                        Text("Disk Cache & Async I/O:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            listOf("unsafe", "writeback", "none").forEach { cm ->
+                                                val selected = diskCacheMode == cm
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { diskCacheMode = cm },
+                                                    label = { Text("cache=$cm", style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                            listOf("threads", "io_uring", "native").forEach { aio ->
+                                                val selected = diskAioMode == aio
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { diskAioMode = aio },
+                                                    label = { Text("aio=$aio", style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
+                                        ToggleRow("Dedicated IOThread (-object iothread,id=iothread0)", ioThreadEnabled) { ioThreadEnabled = it }
+                                        ToggleRow("VirtIO Multi-Queue Block/SCSI", virtioMultiQueue) { virtioMultiQueue = it }
+                                        ToggleRow("VirtIO Sparse TRIM (discard=unmap)", fastTrimDiscard) { fastTrimDiscard = it }
+                                    }
+                                }
+
+                                // TAB 5: GPU & DISPLAY
+                                4 -> {
+                                    CategorySectionCard("Windows 7 / Vista Display Accelerator (No Code 43)", Icons.Default.Bolt, accentSecondary = true) {
+                                        Text(
+                                            text = "Use QXL 128MB (qxldod/qxl on VirtIO ISO) or VirtIO-VGA for crisp Windows 7 WDDM acceleration without Code 43.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    vGpu = true
+                                                    enable3dAcceleration = true
+                                                    virgl = false
+                                                    turnipZink = false
+                                                    vgaCard = if (architecture == QemuCommandBuilder.ARCH_AARCH64) "virtio-gpu-pci" else "qxl-vga"
+                                                    gpuAccelMode = "AERO_WDDM_3D"
+                                                    onMountVirtioDriversClick(vm)
+                                                },
+                                                colors = snapVmTonalButtonColors(tokens),
+                                                shape = tokens.buttonShape(),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("edit_vm_enable_aero_3d_svga_button")
+                                            ) {
+                                                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Win7 QXL 128MB", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    vGpu = true
+                                                    enable3dAcceleration = true
+                                                    virgl = true
+                                                    turnipZink = true
+                                                    vgaCard = if (architecture == QemuCommandBuilder.ARCH_AARCH64) "virtio-gpu-pci" else "virtio-vga"
+                                                    gpuAccelMode = "VIRGL_OPENGL_ES"
+                                                    onMountVirtioDriversClick(vm)
+                                                },
+                                                shape = tokens.buttonShape(),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("edit_vm_enable_aero_3d_virtio_button")
+                                            ) {
+                                                Icon(Icons.Default.DisplaySettings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Aero 3D (VirtIO)", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                            }
+                                        }
+                                    }
+
+                                    CategorySectionCard("Graphics, 3D Acceleration & Display Backend", Icons.Default.DisplaySettings) {
+                                        ToggleRow("VirtIO GPU Enabled", vGpu) { vGpu = it }
+                                        ToggleRow("Enable 3D Acceleration (VirGL / GL4ES / Turnip / Aero WDDM)", enable3dAcceleration) {
+                                            enable3dAcceleration = it
+                                            virgl = it
+                                        }
+                                        ToggleRow("Mesa Turnip Vulkan + Zink", turnipZink) { turnipZink = it }
+
+                                        Text("Compatible GPUs for $architecture:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            QemuCommandBuilder.vgaCardOptionsForArch(architecture).forEach { (cardId, lbl) ->
+                                                val selected = vgaCard == cardId
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { vgaCard = cardId },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
+
+                                        Text("Virtual GPU Pipeline:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            QemuCommandBuilder.GPU_ACCEL_MODES.forEach { (gpuId, lbl) ->
+                                                val selected = gpuAccelMode == gpuId
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = {
+                                                        gpuAccelMode = gpuId
+                                                        vGpu = true
+                                                        virgl = gpuId != "VIRTIO_2D"
+                                                        enable3dAcceleration = gpuId != "VIRTIO_2D"
+                                                    },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
+
+                                        Text("Resolution:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf("640x360", "800x600", "960x540", "1024x768", "1280x720", "1920x1080").forEach { res ->
+                                                val selected = displayResolution == res
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { displayResolution = res },
+                                                    label = { Text(res, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
+
+                                        Text(
+                                            text = if (preFlight.capabilities.supportsNativeSdl) {
+                                                "Display Backend (Full QEMU SDL2 + GL Unlocked):"
+                                            } else {
+                                                "Display Backend (Headless QEMU — SDL auto-hidden):"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            QemuCommandBuilder.availableDisplayBackendOptions(preFlight.capabilities.supportsNativeSdl).forEach { (backend, label) ->
+                                                val selected = displayBackend.equals(backend, ignoreCase = true)
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { displayBackend = backend },
+                                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // TAB 6: AUDIO
+                                5 -> {
+                                    CategorySectionCard("Guest Audio Engine (Win7 / Win11 / Linux)", Icons.Default.VolumeUp, accentSecondary = true) {
+                                        val audioEnabled = !audioDevice.equals("none", ignoreCase = true)
+                                        ToggleRow(
+                                            label = "Audio Output (ich9-intel-hda + hda-duplex)",
+                                            checked = audioEnabled,
+                                            onCheckedChange = { enabled ->
+                                                if (enabled) {
+                                                    audioDevice = QemuCommandBuilder.coerceOptionForArch(
+                                                        "ich9-intel-hda",
+                                                        QemuCommandBuilder.soundCardOptionsForArch(architecture)
+                                                    )
+                                                    if (audioBackend == "none") {
+                                                        audioBackend = if (displayBackend.equals(QemuCommandBuilder.DISPLAY_SPICE, ignoreCase = true)) {
+                                                            "spice"
+                                                        } else {
+                                                            "android_live"
+                                                        }
+                                                    }
+                                                } else {
+                                                    audioDevice = "none"
+                                                }
+                                            }
+                                        )
+                                        if (audioEnabled) {
+                                            Text("Compatible Sound Cards ($architecture):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                QemuCommandBuilder.soundCardOptionsForArch(architecture).filter { it.first != "none" }.forEach { (id, lbl) ->
+                                                    val selected = audioDevice == id
+                                                    FilterChip(
+                                                        selected = selected,
+                                                        onClick = { audioDevice = id },
+                                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                        colors = snapVmFilterChipColors(tokens),
+                                                        border = snapVmFilterChipBorder(tokens, selected),
+                                                        shape = tokens.buttonShape()
+                                                    )
+                                                }
+                                            }
+                                            Text("Host Audio Driver (-audiodev):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                QemuCommandBuilder.AUDIO_BACKEND_OPTIONS.forEach { (ab, lbl) ->
+                                                    val selected = audioBackend == ab
+                                                    FilterChip(
+                                                        selected = selected,
+                                                        onClick = { audioBackend = ab },
+                                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                        colors = snapVmFilterChipColors(tokens),
+                                                        border = snapVmFilterChipBorder(tokens, selected),
+                                                        shape = tokens.buttonShape()
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // TAB 7: NETWORK
+                                6 -> {
+                                    CategorySectionCard("Network Interface & Port Forwarding ($architecture)", Icons.Default.Lan) {
+                                        ToggleRow("VirtIO Net (-netdev user,id=net0)", ethernet) { ethernet = it }
+                                        if (ethernet) {
+                                            Text("NIC Adapter Model:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                QemuCommandBuilder.nicModelOptionsForArch(architecture).forEach { (id, lbl) ->
+                                                    val selected = nicModel == id
+                                                    FilterChip(
+                                                        selected = selected,
+                                                        onClick = { nicModel = id },
+                                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                        colors = snapVmFilterChipColors(tokens),
+                                                        border = snapVmFilterChipBorder(tokens, selected),
+                                                        shape = tokens.buttonShape()
+                                                    )
+                                                }
+                                            }
+                                            OutlinedTextField(
+                                                value = portForwards,
+                                                onValueChange = { portForwards = it },
+                                                label = { Text("Host Port Forwarding (hostfwd)") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth()
                                             )
                                         }
                                     }
                                 }
-                            }
-                        }
 
-                        CategorySectionCard("Engine & Architecture", Icons.Default.Memory) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(
-                                    VirtualizationEngineType.QEMU,
-                                    VirtualizationEngineType.BOX64_FEX,
-                                    VirtualizationEngineType.AVF_CROSVM
-                                ).forEach { eng ->
-                                    FilterChip(selected = engineType == eng, onClick = { engineType = eng }, label = { Text(eng) })
-                                }
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(QemuCommandBuilder.ARCH_AARCH64, QemuCommandBuilder.ARCH_X86_64, QemuCommandBuilder.ARCH_I386).forEach { arch ->
-                                    FilterChip(
-                                        selected = architecture == arch,
-                                        onClick = {
-                                            architecture = arch
-                                            bootloaderMode = QemuCommandBuilder.coerceOptionForArch(bootloaderMode, QemuCommandBuilder.bootloaderOptionsForArch(arch))
-                                            cpuModel = QemuCommandBuilder.coerceOptionForArch(cpuModel, QemuCommandBuilder.cpuModelOptionsForArch(arch))
-                                            vgaCard = QemuCommandBuilder.coerceOptionForArch(vgaCard, QemuCommandBuilder.vgaCardOptionsForArch(arch))
-                                            audioDevice = QemuCommandBuilder.coerceOptionForArch(audioDevice, QemuCommandBuilder.soundCardOptionsForArch(arch))
-                                            storageController = QemuCommandBuilder.coerceOptionForArch(storageController, QemuCommandBuilder.storageControllerOptionsForArch(arch))
-                                            nicModel = QemuCommandBuilder.coerceOptionForArch(nicModel, QemuCommandBuilder.nicModelOptionsForArch(arch))
-                                            usbController = QemuCommandBuilder.coerceOptionForArch(usbController, QemuCommandBuilder.usbControllerOptionsForArch(arch))
-                                            hidDeviceMode = QemuCommandBuilder.coerceOptionForArch(hidDeviceMode, QemuCommandBuilder.hidDeviceModeOptionsForArch(arch))
-                                        },
-                                        label = { Text(arch) }
-                                    )
-                                }
-                            }
-                        }
-
-                        CategorySectionCard("BIOS / UEFI & Boot Order ($architecture)", Icons.Default.Memory, accentSecondary = true) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.bootloaderOptionsForArch(architecture).forEach { (modeId, lbl) ->
-                                    FilterChip(
-                                        selected = bootloaderMode == modeId,
-                                        onClick = { bootloaderMode = modeId },
-                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                }
-                            }
-                            val bootLabels = listOf(
-                                "dc" to "ISO First (dc)",
-                                "cd" to "Disk First (cd)",
-                                "c" to "Disk Only (c)",
-                                "d" to "ISO Only (d)",
-                                "ncd" to "PXE Net First (ncd)"
-                            )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                bootLabels.forEach { (order, lbl) ->
-                                    FilterChip(
-                                        selected = bootOrder == order,
-                                        onClick = { bootOrder = order },
-                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                }
-                            }
-                            ToggleRow("Enable BIOS/UEFI Boot Menu (-boot menu=on)", bootMenuEnabled) { bootMenuEnabled = it }
-                        }
-                    }
-
-                    1 -> {
-                        CategorySectionCard("CPU, RAM & Silicon Profile", Icons.Default.Bolt) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("-smp vCPU Cores", style = MaterialTheme.typography.labelMedium)
-                                Text("${cores.roundToInt()}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                            }
-                            Slider(value = cores, onValueChange = { cores = it }, valueRange = 1f..maxCores.toFloat(), steps = (maxCores - 2).coerceAtLeast(0))
-
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("-m Memory (MB)", style = MaterialTheme.typography.labelMedium)
-                                Text("${ramMb.roundToInt()}M", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
-                            }
-                            Slider(value = ramMb, onValueChange = { ramMb = (it / 256f).roundToInt() * 256f }, valueRange = 256f..maxRamMb.toFloat())
-
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.cpuModelOptionsForArch(architecture).forEach { (cpuId, lbl) ->
-                                    FilterChip(selected = cpuModel == cpuId, onClick = { cpuModel = cpuId }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
-                                }
-                            }
-                            ToggleRow("Native Speed Engine (pauth-impdef + OOM Governor)", nativeSpeedMode) { nativeSpeedMode = it }
-                        }
-
-                        CategorySectionCard("JIT Cache & Hypervisor Acceleration", Icons.Default.Bolt, accentSecondary = true) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(128, 256, 512, 1024, 2048).forEach { tb ->
-                                    FilterChip(selected = tcgTbSizeMb == tb, onClick = { tcgTbSizeMb = tb }, label = { Text("${tb}MB") })
-                                }
-                                listOf("unsafe", "writeback", "none").forEach { cm ->
-                                    FilterChip(selected = diskCacheMode == cm, onClick = { diskCacheMode = cm }, label = { Text("cache=$cm") })
-                                }
-                            }
-                            ToggleRow("Use KVM (/dev/kvm: ${preFlight.kvmAccessible})", useKvm) { useKvm = it }
-                            ToggleRow("Dedicated IOThread (-object iothread,id=iothread0)", ioThreadEnabled) { ioThreadEnabled = it }
-                            ToggleRow("VirtIO Multi-Queue Block/SCSI", virtioMultiQueue) { virtioMultiQueue = it }
-                            ToggleRow("VirtIO-RNG Entropy Accelerator", virtioRngEnabled) { virtioRngEnabled = it }
-                            ToggleRow("Host-Synchronized RTC Clock", rtcHostClock) { rtcHostClock = it }
-                            ToggleRow("Pin QEMU to Big/Prime CPU Cores", pinPerformanceCores) { pinPerformanceCores = it }
-                            ToggleRow("VirtIO Sparse TRIM (discard=unmap)", fastTrimDiscard) { fastTrimDiscard = it }
-                            ToggleRow("Preallocate Guest RAM (-mem-prealloc)", ramPreallocEnabled) { ramPreallocEnabled = it }
-                            if (architecture == QemuCommandBuilder.ARCH_AARCH64) {
-                                ToggleRow("ARM64 GICv3 Interrupt Controller", gicVersion == 3) { gicVersion = if (it) 3 else 2 }
-                            } else {
-                                ToggleRow("Disable Legacy HPET Timer (hpet=off)", noHpetOnX86) { noHpetOnX86 = it }
-                                ToggleRow("Windows Hyper-V Enlightenments (hv-time/hv-vapic)", hyperVEnlightenments) { hyperVEnlightenments = it }
-                            }
-                            OutlinedTextField(
-                                value = cpuExtraFlags,
-                                onValueChange = { cpuExtraFlags = it },
-                                label = { Text("CPU Flags (e.g. pmu=off)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-
-                    2 -> {
-                        CategorySectionCard("Windows 7 / Vista Display Accelerator (No Code 43)", Icons.Default.Bolt, accentSecondary = true) {
-                            Text(
-                                text = "Use QXL 128MB (qxldod/qxl on VirtIO ISO) or VirtIO-VGA for crisp Windows 7 WDDM acceleration without Code 43. Note: QEMU's vmware-svga only emulates 2D XPDM—VMware Tools' WDDM 'SVGA 3D' driver causes Code 43 in QEMU.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilledTonalButton(
-                                    onClick = {
-                                        vGpu = true
-                                        enable3dAcceleration = true
-                                        virgl = false
-                                        turnipZink = false
-                                        vgaCard = if (architecture == QemuCommandBuilder.ARCH_AARCH64) "virtio-gpu-pci" else "qxl-vga"
-                                        gpuAccelMode = "AERO_WDDM_3D"
-                                        onMountVirtioDriversClick(vm)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                    modifier = Modifier.weight(1f).testTag("edit_vm_enable_aero_3d_svga_button")
-                                ) {
-                                    Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Win7 QXL 128MB", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        vGpu = true
-                                        enable3dAcceleration = true
-                                        virgl = true
-                                        turnipZink = true
-                                        vgaCard = if (architecture == QemuCommandBuilder.ARCH_AARCH64) "virtio-gpu-pci" else "virtio-vga"
-                                        gpuAccelMode = "VIRGL_OPENGL_ES"
-                                        onMountVirtioDriversClick(vm)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                    modifier = Modifier.weight(1f).testTag("edit_vm_enable_aero_3d_virtio_button")
-                                ) {
-                                    Icon(Icons.Default.DisplaySettings, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Aero 3D (VirtIO)", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
-                                }
-                            }
-                        }
-
-                        CategorySectionCard("Graphics, 3D Acceleration & Display", Icons.Default.DisplaySettings) {
-                            ToggleRow("VirtIO GPU Enabled", vGpu) { vGpu = it }
-                            ToggleRow("Enable 3D Acceleration (VirGL / GL4ES / Turnip / Aero WDDM)", enable3dAcceleration) {
-                                enable3dAcceleration = it
-                                virgl = it
-                            }
-                            ToggleRow("Mesa Turnip Vulkan + Zink", turnipZink) { turnipZink = it }
-                            Text("Compatible GPUs for $architecture:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.vgaCardOptionsForArch(architecture).forEach { (cardId, lbl) ->
-                                    FilterChip(selected = vgaCard == cardId, onClick = { vgaCard = cardId }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
-                                }
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.GPU_ACCEL_MODES.forEach { (gpuId, lbl) ->
-                                    FilterChip(
-                                        selected = gpuAccelMode == gpuId,
-                                        onClick = {
-                                            gpuAccelMode = gpuId
-                                            vGpu = true
-                                            virgl = gpuId != "VIRTIO_2D"
-                                            enable3dAcceleration = gpuId != "VIRTIO_2D"
-                                        },
-                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                }
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf("640x360", "800x600", "960x540", "1024x768", "1280x720", "1920x1080").forEach { res ->
-                                    FilterChip(selected = displayResolution == res, onClick = { displayResolution = res }, label = { Text(res, style = MaterialTheme.typography.labelSmall) })
-                                }
-                            }
-                            Text(
-                                text = if (preFlight.capabilities.supportsNativeSdl) {
-                                    "Display Backend (Full QEMU SDL2 + GL Unlocked):"
-                                } else {
-                                    "Display Backend (Headless QEMU — SDL auto-hidden):"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.availableDisplayBackendOptions(preFlight.capabilities.supportsNativeSdl).forEach { (backend, label) ->
-                                    FilterChip(
-                                        selected = displayBackend.equals(backend, ignoreCase = true),
-                                        onClick = { displayBackend = backend },
-                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                }
-                            }
-                        }
-
-                        CategorySectionCard("Guest Audio Engine (Win7 / Win11 / Linux)", Icons.Default.DisplaySettings, accentSecondary = true) {
-                            val audioEnabled = !audioDevice.equals("none", ignoreCase = true)
-                            ToggleRow(
-                                label = "Audio Output (ich9-intel-hda + hda-duplex)",
-                                checked = audioEnabled,
-                                onCheckedChange = { enabled ->
-                                    if (enabled) {
-                                        audioDevice = "ich9-intel-hda"
-                                        if (audioBackend == "none") {
-                                            audioBackend = if (displayBackend.equals(QemuCommandBuilder.DISPLAY_SPICE, ignoreCase = true)) {
-                                                "spice"
-                                            } else {
-                                                "android_live"
+                                // TAB 8: USB & INPUT
+                                7 -> {
+                                    CategorySectionCard("USB Host Controller, HID Pointer & Guest Agent ($architecture)", Icons.Default.Usb) {
+                                        Text("USB Host Controller:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            QemuCommandBuilder.usbControllerOptionsForArch(architecture).forEach { (id, lbl) ->
+                                                val selected = usbController == id
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { usbController = id; usbXhciEnabled = id != "none" },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
                                             }
                                         }
-                                    } else {
-                                        audioDevice = "none"
+                                        Text("HID Input Device Mode:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            QemuCommandBuilder.hidDeviceModeOptionsForArch(architecture).forEach { (id, lbl) ->
+                                                val selected = hidDeviceMode == id
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { hidDeviceMode = id },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
+                                        ToggleRow("VirtIO HID Keyboard/Tablet PCI", virtioInputEnabled) { virtioInputEnabled = it }
+                                        ToggleRow("QEMU Guest Agent (org.qemu.guest_agent.0)", guestAgentEnabled) { guestAgentEnabled = it }
                                     }
                                 }
-                            )
-                            if (audioEnabled) {
-                                Text("Compatible Sound Cards ($architecture):", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    QemuCommandBuilder.soundCardOptionsForArch(architecture).filter { it.first != "none" }.forEach { (id, lbl) ->
-                                        FilterChip(selected = audioDevice == id, onClick = { audioDevice = id }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
+
+                                // TAB 9: BIOS & TPM
+                                8 -> {
+                                    CategorySectionCard("BIOS / UEFI Firmware, Boot Order & Virtual TPM 2.0", Icons.Default.Security, accentSecondary = true) {
+                                        Text("Bootloader Firmware ($architecture):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            QemuCommandBuilder.bootloaderOptionsForArch(architecture).forEach { (modeId, lbl) ->
+                                                val selected = bootloaderMode == modeId
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { bootloaderMode = modeId },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
+
+                                        Text("Boot Priority Order:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        val bootLabels = listOf(
+                                            "dc" to "ISO First (dc)",
+                                            "cd" to "Disk First (cd)",
+                                            "c" to "Disk Only (c)",
+                                            "d" to "ISO Only (d)",
+                                            "ncd" to "PXE Net First (ncd)"
+                                        )
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            bootLabels.forEach { (order, lbl) ->
+                                                val selected = bootOrder == order
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { bootOrder = order },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
+                                        ToggleRow("Enable BIOS/UEFI Boot Menu (-boot menu=on)", bootMenuEnabled) { bootMenuEnabled = it }
+                                        ToggleRow("Virtual TPM 2.0 Module (Windows 11)", tpm2Enabled) { tpm2Enabled = it }
                                     }
                                 }
-                                Text("Host Audio Driver (-audiodev):", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    QemuCommandBuilder.AUDIO_BACKEND_OPTIONS.forEach { (ab, lbl) ->
-                                        FilterChip(
-                                            selected = audioBackend == ab,
-                                            onClick = { audioBackend = ab },
-                                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+
+                                // TAB 10: CLI
+                                9 -> {
+                                    CategorySectionCard("QEMU Parameters & CLI Command Line", Icons.Default.Tune, accentSecondary = true) {
+                                        Text(
+                                            text = "Live QEMU 11.1.4 arguments generated from your configured VM selections:",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tokens.textSecondary
+                                        )
+
+                                        val updatedVm = buildUpdatedVm()
+                                        val cliString = remember(updatedVm, preFlight.capabilities) {
+                                            QemuCommandBuilder.generateCliPreview(
+                                                vm = updatedVm,
+                                                primaryPath = updatedVm.primaryImageName,
+                                                driverIsoPath = updatedVm.driverIsoName,
+                                                uefiBiosPath = updatedVm.uefiBiosName,
+                                                qemuCapabilities = preFlight.capabilities
+                                            )
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(tokens.nestedPanelShape())
+                                                .background(Color(0xFF070B14))
+                                                .border(1.dp, tokens.primaryAccent.copy(alpha = 0.5f), tokens.nestedPanelShape())
+                                                .padding(12.dp)
+                                        ) {
+                                            Text(
+                                                text = cliString,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                                color = Color(0xFF80D8FF)
+                                            )
+                                        }
+
+                                        val context = androidx.compose.ui.platform.LocalContext.current
+                                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                        OutlinedButton(
+                                            onClick = {
+                                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("QEMU CLI Parameters", cliString))
+                                            },
+                                            shape = tokens.buttonShape(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("edit_copy_qemu_parameters_button")
+                                        ) {
+                                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Copy Configured QEMU Parameters")
+                                        }
+
+                                        OutlinedTextField(
+                                            value = customFlags,
+                                            onValueChange = { customFlags = it },
+                                            label = { Text("QEMU Parameters Field (Custom Flags)") },
+                                            placeholder = { Text("e.g. -no-reboot -snapshot") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("edit_input_custom_cli_flags")
                                         )
                                     }
                                 }
                             }
                         }
-                    }
 
-                    3 -> {
-                        CategorySectionCard("Storage Bus, NIC, USB & HID", Icons.Default.Lan) {
-                            Text(
-                                "Disk Controller Type (SATA / NVMe / SCSI / IDE):",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.storageControllerOptionsForArch(architecture).forEach { (id, lbl) ->
-                                    FilterChip(
-                                        selected = storageController == id,
-                                        onClick = { storageController = id },
-                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.testTag("edit_storage_ctrl_chip_$id")
-                                    )
-                                }
-                            }
-                            ToggleRow("VirtIO Net (-netdev user,id=net0)", ethernet) { ethernet = it }
-                            if (ethernet) {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    QemuCommandBuilder.nicModelOptionsForArch(architecture).forEach { (id, lbl) ->
-                                        FilterChip(selected = nicModel == id, onClick = { nicModel = id }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
-                                    }
-                                }
-                                OutlinedTextField(
-                                    value = portForwards,
-                                    onValueChange = { portForwards = it },
-                                    label = { Text("Host Port Forwarding (hostfwd)") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.usbControllerOptionsForArch(architecture).forEach { (id, lbl) ->
-                                    FilterChip(
-                                        selected = usbController == id,
-                                        onClick = { usbController = id; usbXhciEnabled = id != "none" },
-                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                }
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QemuCommandBuilder.hidDeviceModeOptionsForArch(architecture).forEach { (id, lbl) ->
-                                    FilterChip(selected = hidDeviceMode == id, onClick = { hidDeviceMode = id }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
-                                }
-                            }
-                            ToggleRow("QEMU Guest Agent (org.qemu.guest_agent.0)", guestAgentEnabled) { guestAgentEnabled = it }
-                            ToggleRow("VirtIO HID Keyboard/Tablet PCI", virtioInputEnabled) { virtioInputEnabled = it }
-                            OutlinedTextField(
-                                value = customFlags,
-                                onValueChange = { customFlags = it },
-                                label = { Text("Advanced Custom CLI Flags") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                        HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.55f))
+
+                        Button(
+                            onClick = { onSave(buildUpdatedVm()) },
+                            colors = snapVmPrimaryButtonColors(tokens),
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("edit_vm_bottom_save_button")
+                        ) {
+                            Text("Save Changes", fontWeight = FontWeight.Bold)
                         }
                     }
-
-                    4 -> {
-                        CategorySectionCard("QEMU Parameters & CLI Command Line", Icons.Default.Tune, accentSecondary = true) {
-                            Text(
-                                text = "Live QEMU 11.1.4 arguments generated from your configured VM selections:",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            val updatedVm = buildUpdatedVm()
-                            val cliString = remember(updatedVm, preFlight.capabilities) {
-                                QemuCommandBuilder.generateCliPreview(
-                                    vm = updatedVm,
-                                    primaryPath = updatedVm.primaryImageName,
-                                    driverIsoPath = updatedVm.driverIsoName,
-                                    uefiBiosPath = updatedVm.uefiBiosName,
-                                    qemuCapabilities = preFlight.capabilities
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFF070B14))
-                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                                    .padding(12.dp)
-                            ) {
-                                Text(
-                                    text = cliString,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = Color(0xFF80D8FF)
-                                )
-                            }
-
-                            val context = androidx.compose.ui.platform.LocalContext.current
-                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                            OutlinedButton(
-                                onClick = {
-                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("QEMU CLI Parameters", cliString))
-                                },
-                                modifier = Modifier.fillMaxWidth().testTag("edit_copy_qemu_parameters_button")
-                            ) {
-                                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Copy Configured QEMU Parameters")
-                            }
-
-                            OutlinedTextField(
-                                value = customFlags,
-                                onValueChange = { customFlags = it },
-                                label = { Text("QEMU Parameters Field (Custom Flags)") },
-                                placeholder = { Text("e.g. -no-reboot -snapshot") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("edit_input_custom_cli_flags")
-                            )
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-
-            Button(
-                onClick = { onSave(buildUpdatedVm()) },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("edit_vm_bottom_save_button")
-            ) {
-                Text("Save Changes", fontWeight = FontWeight.Bold)
-            }
                 }
             }
         }
