@@ -929,8 +929,37 @@ class QemuProcessManager(
                                             '\n' -> {
                                                 serialAccum.append('\n')
                                                 if (lineBuf.isNotEmpty()) {
-                                                    appendLog("STDOUT", lineBuf.toString())
+                                                    val completedLine = lineBuf.toString()
+                                                    appendLog("STDOUT", completedLine)
                                                     lineBuf.clear()
+                                                    val lineNowMs = System.currentTimeMillis()
+                                                    if (isUefiRemovableBootStartLine(completedLine) && (lineNowMs - lastAutoBootKeyMs) > 5_000L) {
+                                                        lastAutoBootKeyMs = lineNowMs
+                                                        appendLog(
+                                                            "SYSTEM",
+                                                            "[AUTO-BOOT] EDK2 starting USB/CD-ROM installer — auto-pulsing Space + Enter (USB HID QMP & Serial) to catch Windows \"Press any key\" 3s window..."
+                                                        )
+                                                        launch(Dispatchers.IO) {
+                                                            val qmpSock = _activeQmpSocketPath.value
+                                                            for (delayMs in longArrayOf(350L, 650L, 750L)) {
+                                                                kotlinx.coroutines.delay(delayMs)
+                                                                if (currentProcess !== process) break
+                                                                sendSerialText(" \r")
+                                                                if (!qmpSock.isNullOrBlank()) {
+                                                                    val spcRes = qmpClient.sendKeys(qmpSock, listOf("spc"), 120)
+                                                                    appendLog("QMP", spcRes.message)
+                                                                    val retRes = qmpClient.sendKeys(qmpSock, listOf("ret"), 120)
+                                                                    appendLog("QMP", retRes.message)
+                                                                }
+                                                            }
+                                                            if (currentProcess === process) {
+                                                                appendLog(
+                                                                    "SYSTEM",
+                                                                    "[AUTO-BOOT] Boot key accepted — Windows 11 ARM64 boot.wim (~650 MB) decompresses over TCG in 1–3 min with a dark/spinner screen. Avoid tapping Reset; wait for Setup to appear."
+                                                                )
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                             '\b' -> {
@@ -2101,6 +2130,22 @@ class QemuProcessManager(
             return low.contains("press any key to boot from cd") ||
                 low.contains("press any key to boot from dvd") ||
                 low.contains("press any key to boot from usb")
+        }
+
+        /**
+         * Matches EDK2 ARM64/x64 `BdsDxe: starting BootXXXX` when booting a USB or CD-ROM installer.
+         * Windows 11 ARM64 `cdboot.efi` draws "Press any key to boot from CD or DVD" ONLY on the
+         * graphical `ramfb` GOP console (never on UART stdout) for 3 seconds before exiting with
+         * `start failed: Time out`; matching this line lets SnapVM pulse Space+Enter reliably.
+         */
+        fun isUefiRemovableBootStartLine(line: String): Boolean {
+            val low = line.lowercase()
+            if (!low.contains("bdsdxe: starting boot")) return false
+            return low.contains("usb") ||
+                low.contains("cdrom") ||
+                low.contains("cd-rom") ||
+                low.contains("dvd") ||
+                low.contains("optical")
         }
     }
 }

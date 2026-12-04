@@ -8,13 +8,13 @@
 
 **Created & Architected by Lord Bradley Callison**
 
-[![Official Website](https://img.shields.io/badge/Official%20Website-bradley3398.github.io%2FSnapVM--Studio-0ea5e9?style=for-the-badge&logo=googlechrome&logoColor=white)](https://bradley3398.github.io/SnapVM-Studio/)
-[![Latest Release](https://img.shields.io/github/v/release/bradley3398/SnapVM-Studio?style=for-the-badge&color=10b981&label=Latest%20APK)](https://github.com/bradley3398/SnapVM-Studio/releases/latest)
+[![Official Website](https://img.shields.io/badge/Official%20Website-bradley3398.github.io%2FSnapVM-0ea5e9?style=for-the-badge&logo=googlechrome&logoColor=white)](https://bradley3398.github.io/SnapVM/)
+[![Latest Release](https://img.shields.io/github/v/release/bradley3398/SnapVM?style=for-the-badge&color=10b981&label=Latest%20APK)](https://github.com/bradley3398/SnapVM/releases/latest)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL--2.0--only-34d399?style=for-the-badge&logo=gnu&logoColor=white)](LICENSE)
 [![Android 15 & 16 16KB](https://img.shields.io/badge/Android%2015%20%26%2016-16%20KB%20Page%20Aligned-38bdf8?style=for-the-badge&logo=android&logoColor=white)](#16-kb-page-size-compliance-verification)
 [![QEMU 11.1.4](https://img.shields.io/badge/Engine-QEMU%2011.1.4%20ARM64-a78bfa?style=for-the-badge&logo=qemu&logoColor=white)](#native-binary-source-code--gplv2-compliance)
 
-[Live Official Website](https://bradley3398.github.io/SnapVM-Studio/) • [12 Real Device Screenshots](#real-device-screenshots-samsung-galaxy-s25) • [v27.0 Features](#key-capabilities-in-v270) • [Hardware Matrix](#hardware-gpu-audio--bootloader-matrix) • [Build & Verify](#build-from-source) • [Google Search & Pages SEO](#public-github--google-search-indexing)
+[Live Official Website](https://bradley3398.github.io/SnapVM/) • [12 Real Device Screenshots](#real-device-screenshots-samsung-galaxy-s25) • [v27.0 Features](#key-capabilities-in-v270) • [Hardware Matrix](#hardware-gpu-audio--bootloader-matrix) • [Build & Verify](#build-from-source) • [Google Search & Pages SEO](#public-github--google-search-indexing)
 
 </div>
 
@@ -39,7 +39,7 @@
 
 ## Real Device Screenshots (Samsung Galaxy S25+)
 
-All 12 captures below were taken live on a **Samsung Galaxy S25+ (Snapdragon 8 Elite)** running SnapVM Studio. View the interactive full-screen zoom gallery at **[bradley3398.github.io/SnapVM-Studio](https://bradley3398.github.io/SnapVM-Studio/#screenshots)**.
+All 12 captures below were taken live on a **Samsung Galaxy S25+ (Snapdragon 8 Elite)** running SnapVM Studio. View the interactive full-screen zoom gallery at **[bradley3398.github.io/SnapVM](https://bradley3398.github.io/SnapVM/#screenshots)**.
 
 <table>
   <tr>
@@ -143,8 +143,8 @@ All 12 captures below were taken live on a **Samsung Galaxy S25+ (Snapdragon 8 E
 
 ### Compile & Test Locally
 ```bash
-git clone https://github.com/bradley3398/SnapVM-Studio.git
-cd SnapVM-Studio
+git clone https://github.com/bradley3398/SnapVM.git
+cd SnapVM
 
 # Run JVM & Robolectric unit tests
 ./gradlew :app:testDebugUnitTest
@@ -180,18 +180,18 @@ SnapVM Studio is released under **`GPL-2.0-only`**. Every bundled native binary 
 
 This repository ships complete GitHub Actions CI/CD and Google Search SEO configuration out of the box:
 
-- **Live Website**: [https://bradley3398.github.io/SnapVM-Studio/](https://bradley3398.github.io/SnapVM-Studio/)
-- **Google Sitemap + Image Index**: [docs/sitemap.xml](https://bradley3398.github.io/SnapVM-Studio/sitemap.xml)
-- **Crawler Rules**: [docs/robots.txt](https://bradley3398.github.io/SnapVM-Studio/robots.txt)
-- **Web App Manifest**: [docs/site.webmanifest](https://bradley3398.github.io/SnapVM-Studio/site.webmanifest)
+- **Live Website**: [https://bradley3398.github.io/SnapVM/](https://bradley3398.github.io/SnapVM/)
+- **Google Sitemap + Image Index**: [docs/sitemap.xml](https://bradley3398.github.io/SnapVM/sitemap.xml)
+- **Crawler Rules**: [docs/robots.txt](https://bradley3398.github.io/SnapVM/robots.txt)
+- **Web App Manifest**: [docs/site.webmanifest](https://bradley3398.github.io/SnapVM/site.webmanifest)
 - **Auto-Deploy Workflow**: `.github/workflows/pages.yml` (publishes `/docs`, verifies SEO/image files, and syncs repository homepage & topics)
 - **Android CI & Release Workflow**: `.github/workflows/build.yml` (verifies 16 KB alignment, runs unit tests, builds signed APK/AAB, and publishes GitHub Releases)
 
 To enforce public visibility and search topics from the GitHub CLI:
 ```bash
-gh repo edit bradley3398/SnapVM-Studio \
+gh repo edit bradley3398/SnapVM \
   --visibility public \
-  --homepage "https://bradley3398.github.io/SnapVM-Studio/" \
+  --homepage "https://bradley3398.github.io/SnapVM/" \
   --description "SnapVM Studio v27.0 by Lord Bradley Callison — Native ARM64 & x86_64 QEMU 11.1.4 Virtualization Engine for Android with Windows 7 Aero 3D, Windows 11 ARM & Linux" \
   --add-topic android,qemu,virtualization,windows-7,windows-11-arm,snapdragon,virgl,kvm,hypervisor,kotlin,jetpack-compose,android-16
 ```

@@ -128,9 +128,12 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material3.AlertDialog
 import com.example.engine.AdrenoGpuFamily
+import com.example.engine.AppUpdateManager
+import com.example.engine.AppUpdateUiState
 import com.example.engine.HostGpuProbeResult
 import com.example.engine.InstalledTurnipDriver
 import com.example.engine.StudioCheatSheetCatalog
+import com.example.ui.components.AppUpdatesSettingsSection
 import com.example.ui.components.GpuDriversSettingsSection
 import com.example.ui.theme.LocalSnapVmThemeTokens
 import com.example.ui.theme.MacTrafficLightDots
@@ -281,7 +284,12 @@ fun ToolsAndSettingsScreen(
     onExportCloudConfigBackupClick: () -> Unit = {},
     onImportCloudConfigBackupClick: () -> Unit = {},
     onBuildFolderToIsoClick: () -> Unit = {},
-    onPauseAssetDownload: (VmAssetId) -> Unit = {}
+    onPauseAssetDownload: (VmAssetId) -> Unit = {},
+    appUpdateState: AppUpdateUiState = AppUpdateManager.initialState(),
+    appUpdateAutoCheckEnabled: Boolean = true,
+    onCheckAppUpdates: () -> Unit = {},
+    onSetAppUpdateAutoCheckEnabled: (Boolean) -> Unit = {},
+    onPostAppUpdateNotification: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -516,7 +524,12 @@ fun ToolsAndSettingsScreen(
                 onImportSnapVmClick = onImportSnapVmClick,
                 onExportCloudConfigBackupClick = onExportCloudConfigBackupClick,
                 onImportCloudConfigBackupClick = onImportCloudConfigBackupClick,
-                onBuildFolderToIsoClick = onBuildFolderToIsoClick
+                onBuildFolderToIsoClick = onBuildFolderToIsoClick,
+                appUpdateState = appUpdateState,
+                appUpdateAutoCheckEnabled = appUpdateAutoCheckEnabled,
+                onCheckAppUpdates = onCheckAppUpdates,
+                onSetAppUpdateAutoCheckEnabled = onSetAppUpdateAutoCheckEnabled,
+                onPostAppUpdateNotification = onPostAppUpdateNotification
             )
 
             2 -> QemuFilesInventorySection(
@@ -1761,7 +1774,12 @@ private fun SettingsSectionContent(
     onImportSnapVmClick: () -> Unit,
     onExportCloudConfigBackupClick: () -> Unit,
     onImportCloudConfigBackupClick: () -> Unit,
-    onBuildFolderToIsoClick: () -> Unit
+    onBuildFolderToIsoClick: () -> Unit,
+    appUpdateState: AppUpdateUiState,
+    appUpdateAutoCheckEnabled: Boolean,
+    onCheckAppUpdates: () -> Unit,
+    onSetAppUpdateAutoCheckEnabled: (Boolean) -> Unit,
+    onPostAppUpdateNotification: () -> Unit
 ) {
     val requiresNotifPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     var notificationGranted by remember {
@@ -1782,7 +1800,7 @@ private fun SettingsSectionContent(
 
     val tokens = LocalSnapVmThemeTokens.current
     val settingsCategories = remember {
-        listOf("All", "Themes", "GPU Drivers", "VM Speed", "Display", "Audio & Power", "Storage & System")
+        listOf("All", "Updates", "Themes", "GPU Drivers", "VM Speed", "Display", "Audio & Power", "Storage & System")
     }
     var selectedCategory by rememberSaveable { mutableStateOf("All") }
     var showCheatSheet by remember { mutableStateOf(false) }
@@ -1820,6 +1838,24 @@ private fun SettingsSectionContent(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // 0. Live GitHub App Updates & Push Notification Panel
+            if (showCat("Updates")) {
+                item {
+                    AppUpdatesSettingsSection(
+                        updateState = appUpdateState,
+                        autoCheckEnabled = appUpdateAutoCheckEnabled,
+                        notificationGranted = notificationGranted,
+                        requiresNotificationPermission = requiresNotifPermission,
+                        onCheckUpdatesNow = onCheckAppUpdates,
+                        onSetAutoCheckEnabled = onSetAppUpdateAutoCheckEnabled,
+                        onRequestNotificationPermission = {
+                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        },
+                        onPostUpdateNotificationNow = onPostAppUpdateNotification
+                    )
+                }
+            }
+
             // 1. True OS Themes Selector + Live Preview
             if (showCat("Themes")) {
                 item {

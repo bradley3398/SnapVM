@@ -922,8 +922,8 @@ fun EditVmBottomSheet(
                                         ToggleRow("Host-Synchronized RTC Clock", rtcHostClock) { rtcHostClock = it }
                                         ToggleRow("RTC Clock Driftfix Slew (driftfix=slew)", rtcDriftfixSlew) { rtcDriftfixSlew = it }
                                         ToggleRow("Auto Warm-Boot 3s Resume (loadvm)", autoWarmResumeEnabled) { autoWarmResumeEnabled = it }
-                                        ToggleRow("Dynamic QMP Monitor Object (-mon)", dynamicMonitorQmpObject) { dynamicMonitorQmpObject = it }
-                                        ToggleRow("Windows Crash Dump Device (-device vmcoreinfo)", vmcoreinfoEnabled) { vmcoreinfoEnabled = it }
+                                        ToggleRow("Dynamic QMP Monitor Object (-object monitor-qmp)", dynamicMonitorQmpObject) { dynamicMonitorQmpObject = it }
+                                        ToggleRow("Crash Dump & Panic Detector (vmcoreinfo + pvpanic-pci)", vmcoreinfoEnabled) { vmcoreinfoEnabled = it }
 
                                         Text("QCOW2 L2 RAM Cache (Stability Lock: writeback+threads):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1446,7 +1446,7 @@ fun EditVmBottomSheet(
                                             }
                                         }
                                         ToggleRow("Enable BIOS/UEFI Boot Menu (-boot menu=on,splash-time=5000)", bootMenuEnabled) { bootMenuEnabled = it }
-                                        ToggleRow("Virtual TPM 2.0 Module (Windows 11)", tpm2Enabled) { tpm2Enabled = it }
+                                        ToggleRow("Windows 11 TPM 2.0 / RAM / SecureBoot Auto-Bypass (OEMDRV)", tpm2Enabled) { tpm2Enabled = it }
                                         if (architecture == QemuCommandBuilder.ARCH_AARCH64) {
                                             OutlinedTextField(
                                                 value = arm64ShimPath,

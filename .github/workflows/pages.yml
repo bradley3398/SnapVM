@@ -15,11 +15,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout Public Repository
         uses: actions/checkout@v4
@@ -39,78 +36,6 @@ jobs:
           test "${SCREENSHOT_COUNT}" -ge 12
           ls -lh docs/ docs/assets/ docs/screenshots/
 
-      - name: Ensure Public GitHub Pages Source & Repository SEO Metadata
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          REPO_INFO=$(curl -sS \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}")
-          IS_PRIVATE=$(echo "$REPO_INFO" | jq -r '.private // false')
-          DEFAULT_BRANCH=$(echo "$REPO_INFO" | jq -r '.default_branch // "main"')
-          echo "Repository: ${GITHUB_REPOSITORY} | private=${IS_PRIVATE} | default_branch=${DEFAULT_BRANCH}"
-          if [ "$IS_PRIVATE" = "true" ]; then
-            echo "::warning::Repository is currently private. Switch visibility to Public in GitHub Settings -> Danger Zone so Google Search and GitHub Pages can publicly index the site."
-          fi
-
-          # Best-effort sync of repository homepage & public discovery metadata (requires admin scope if enabled)
-          curl -s -o /dev/null -X PATCH \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}" \
-            -d '{"homepage":"https://bradley3398.github.io/SnapVM-Studio/","description":"Native ARM64 & x86_64 QEMU 11.1.4 Virtual Machine Studio for Android — VirGL 3D, True OS Themes, AGSL Shaders, LUKS, Linked Clones, Live MP4 Recorder & 16 KB Aligned (GPLv2)"}' || true
-
-          curl -s -o /dev/null -X PUT \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/topics" \
-            -d '{"names":["snapvm-studio","android","qemu","virtual-machine","arm64","x86-64","virgl","jetpack-compose","kotlin","windows-on-android","hypervisor","gplv2"]}' || true
-
-          STATUS=$(curl -s -o /tmp/pages_get.json -w "%{http_code}" \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages")
-          echo "GET /pages HTTP status: ${STATUS}"
-          cat /tmp/pages_get.json || true
-          echo ""
-
-          if [ "$STATUS" = "404" ]; then
-            echo "Enabling GitHub Pages with GitHub Actions workflow..."
-            CREATE_STATUS=$(curl -s -o /tmp/pages_post.json -w "%{http_code}" -X POST \
-              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-              -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages" \
-              -d '{"build_type":"workflow"}')
-            echo "POST /pages HTTP status: ${CREATE_STATUS}"
-            cat /tmp/pages_post.json || true
-            echo ""
-          elif [ "$STATUS" = "200" ]; then
-            BUILD_TYPE=$(jq -r '.build_type // ""' /tmp/pages_get.json)
-            echo "Current Pages build_type: ${BUILD_TYPE}"
-            if [ "$BUILD_TYPE" != "workflow" ]; then
-              echo "Switching Pages build_type from '${BUILD_TYPE}' to 'workflow'..."
-              PUT_STATUS=$(curl -s -o /tmp/pages_put.json -w "%{http_code}" -X PUT \
-                -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-                -H "Accept: application/vnd.github+json" \
-                "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages" \
-                -d '{"build_type":"workflow"}')
-              echo "PUT /pages (workflow) HTTP status: ${PUT_STATUS}"
-              cat /tmp/pages_put.json || true
-              echo ""
-              if [ "$PUT_STATUS" -ge 400 ]; then
-                echo "Fallback: pointing legacy branch Pages source to ${DEFAULT_BRANCH}/docs..."
-                curl -s -o /tmp/pages_put_fallback.json -w "PUT /pages (legacy /docs) HTTP status: %{http_code}\n" -X PUT \
-                  -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-                  -H "Accept: application/vnd.github+json" \
-                  "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages" \
-                  -d "{\"source\":{\"branch\":\"${DEFAULT_BRANCH}\",\"path\":\"/docs\"}}" || true
-                cat /tmp/pages_put_fallback.json || true
-                echo ""
-              fi
-            fi
-          fi
-
       - name: Configure GitHub Pages
         id: pages_config
         uses: actions/configure-pages@v5
@@ -118,16 +43,25 @@ jobs:
           enablement: true
 
       - name: Upload /docs Website & Screenshots Artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v4
         with:
           path: './docs'
+          include-hidden-files: true
 
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages Environment
         id: deployment
         uses: actions/deploy-pages@v4
 
       - name: Print Live Pages & SEO Indexing URLs
         run: |
-          echo "Deployed GitHub Pages URL: ${{ steps.deployment.outputs.page_url }}"
-          echo "Sitemap URL: https://bradley3398.github.io/SnapVM-Studio/sitemap.xml"
-          echo "Robots URL: https://bradley3398.github.io/SnapVM-Studio/robots.txt"
+          PAGE_URL="${{ steps.deployment.outputs.page_url }}"
+          echo "Deployed GitHub Pages URL: ${PAGE_URL}"
+          echo "Sitemap URL: ${PAGE_URL}sitemap.xml"
+          echo "Robots URL: ${PAGE_URL}robots.txt"

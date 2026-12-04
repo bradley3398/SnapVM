@@ -1857,7 +1857,7 @@ fun CreateVmBottomSheet(
                                         }
 
                                         ToggleRow("Enable BIOS/UEFI Boot Menu (-boot menu=on)", bootMenuEnabled) { bootMenuEnabled = it }
-                                        ToggleRow("Virtual TPM 2.0 Module (Required for Windows 11)", tpm2Enabled) { tpm2Enabled = it }
+                                        ToggleRow("Windows 11 TPM 2.0 / RAM / SecureBoot Auto-Bypass (OEMDRV)", tpm2Enabled) { tpm2Enabled = it }
 
                                         AnimatedVisibility(visible = bootloaderMode == "DIRECT_LINUX_KERNEL" || pickedKernel != null) {
                                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

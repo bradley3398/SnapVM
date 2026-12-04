@@ -89,6 +89,10 @@ import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.res.Configuration
 import android.util.Rational
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material3.TextButton
+import com.example.engine.AppUpdateUiState
 import com.example.engine.ExternalDisplayHelper
 import com.example.engine.QemuProcessState
 import com.example.engine.VmAssetId
@@ -347,6 +351,9 @@ fun SnapVmStudioApp(
     val turnipAutoInstallBusy by vmViewModel.turnipAutoInstallBusy.collectAsStateWithLifecycle()
     val lastOcrResult by vmViewModel.lastOcrResult.collectAsStateWithLifecycle()
     val lastBenchmarkCard by vmViewModel.lastBenchmarkCard.collectAsStateWithLifecycle()
+    val appUpdateState by vmViewModel.appUpdateState.collectAsStateWithLifecycle()
+    val appUpdateAutoCheckEnabled by vmViewModel.appUpdateAutoCheckEnabled.collectAsStateWithLifecycle()
+    val dismissedUpdateBannerTag by vmViewModel.dismissedUpdateBannerTag.collectAsStateWithLifecycle()
 
     if (isInPipMode) {
         Box(
@@ -746,7 +753,11 @@ fun SnapVmStudioApp(
                         primaryAbi = hostSpecs.supportedAbis.firstOrNull() ?: "arm64-v8a",
                         bannerMessage = bannerMessage,
                         onDismissBanner = { vmViewModel.clearBanner() },
-                        onOpenSettings = { vmViewModel.openSettingsDirectly() }
+                        onOpenSettings = { vmViewModel.openSettingsDirectly() },
+                        appUpdateState = appUpdateState,
+                        showUpdateBanner = appUpdateState.updateAvailable &&
+                            dismissedUpdateBannerTag != (appUpdateState.latestTag ?: "__dismissed__"),
+                        onDismissUpdateBanner = { vmViewModel.dismissUpdateBanner() }
                     )
                 }
             },
@@ -1510,6 +1521,8 @@ private fun SnapVmToolsTabHost(
     val hapticsEnabled by vmViewModel.hapticsEnabled.collectAsStateWithLifecycle()
     val autoSuspendOnLockEnabled by vmViewModel.autoSuspendOnLockEnabled.collectAsStateWithLifecycle()
     val kioskPinCode by vmViewModel.kioskPinCode.collectAsStateWithLifecycle()
+    val appUpdateState by vmViewModel.appUpdateState.collectAsStateWithLifecycle()
+    val appUpdateAutoCheckEnabled by vmViewModel.appUpdateAutoCheckEnabled.collectAsStateWithLifecycle()
 
     ToolsAndSettingsScreen(
         selectedSection = toolsHubSection,
@@ -1642,7 +1655,12 @@ private fun SnapVmToolsTabHost(
         onExportCloudConfigBackupClick = onExportCloudConfigBackupClick,
         onImportCloudConfigBackupClick = onImportCloudConfigBackupClick,
         onBuildFolderToIsoClick = onBuildFolderToIsoClick,
-        onPauseAssetDownload = { id -> vmViewModel.pauseVmAssetDownload(id) }
+        onPauseAssetDownload = { id -> vmViewModel.pauseVmAssetDownload(id) },
+        appUpdateState = appUpdateState,
+        appUpdateAutoCheckEnabled = appUpdateAutoCheckEnabled,
+        onCheckAppUpdates = { vmViewModel.checkForAppUpdates(userInitiated = true) },
+        onSetAppUpdateAutoCheckEnabled = { vmViewModel.setAppUpdateAutoCheckEnabled(it) },
+        onPostAppUpdateNotification = { vmViewModel.postCurrentAppUpdateNotification() }
     )
 }
 
@@ -1654,7 +1672,10 @@ private fun SnapVmTopAppBar(
     primaryAbi: String,
     bannerMessage: String?,
     onDismissBanner: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    appUpdateState: AppUpdateUiState? = null,
+    showUpdateBanner: Boolean = false,
+    onDismissUpdateBanner: () -> Unit = {}
 ) {
     val activeOsTheme = LocalOsVisualTheme.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -1790,18 +1811,29 @@ private fun SnapVmTopAppBar(
                     }
                 }
 
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .testTag("top_bar_settings_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Open Settings",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
+                Box(contentAlignment = Alignment.TopEnd) {
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("top_bar_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Open Settings",
+                            tint = if (appUpdateState?.updateAvailable == true) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    if (appUpdateState?.updateAvailable == true) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 10.dp, end = 10.dp)
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF10B981))
+                        )
+                    }
                 }
             }
 
@@ -1838,6 +1870,55 @@ private fun SnapVmTopAppBar(
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Dismiss notification",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = showUpdateBanner && appUpdateState?.updateAvailable == true) {
+                appUpdateState?.let { upd ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .clip(tokens.nestedPanelShape())
+                            .background(Color(0xFF10B981).copy(alpha = 0.16f))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("top_bar_app_update_banner"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NewReleases,
+                            contentDescription = "Update Available",
+                            tint = Color(0xFF34D399),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "SnapVM ${upd.latestTag ?: "Update"} live on GitHub",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("top_bar_open_updates_panel_btn")
+                        ) {
+                            Text("Updates", maxLines = 1, softWrap = false)
+                        }
+                        IconButton(
+                            onClick = onDismissUpdateBanner,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss update banner",
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(16.dp)
                             )

@@ -514,8 +514,8 @@ object QemuCommandBuilder {
     fun storageControllerOptionsForArch(architecture: String): List<Pair<String, String>> {
         val allowed = when (architecture) {
             ARCH_AARCH64 -> setOf(
-                "virtio-blk", "virtio-scsi", "pvscsi", "nvme",
-                "ahci", "ufs", "usb-storage", "sdhci-pci"
+                "nvme", "virtio-blk", "virtio-scsi", "pvscsi",
+                "ufs", "usb-storage", "sdhci-pci"
             )
             else -> STORAGE_CONTROLLER_OPTIONS.map { it.first }.toSet()
         }
@@ -1570,7 +1570,7 @@ object QemuCommandBuilder {
             isArm64 && !useKvm && arm64VectorFlag.isNotEmpty() -> "pauth-impdef=on,$arm64VectorFlag"
             isArm64 && !useKvm && vm.cpuModel == "max-v8" -> "pauth=off,sve=off,sme=off,lpa2=off"
             isArm64 && !useKvm && vm.cpuModel == "max-v9" -> "pauth-impdef=on"
-            isWindowsArm64 && !useKvm -> "pauth-impdef=on"
+            isWindowsArm64 && !useKvm -> "pauth-impdef=on,sve=off,sme=off,lpa2=off"
             isArm64 && !useKvm && resolvedBaseCpu == "max" && vm.nativeSpeedMode && !cleanExtraCpuFlags.contains("pauth") ->
                 "pauth=off,sve=off,sme=off,lpa2=off"
             isArm64 && !useKvm && resolvedBaseCpu in setOf("cortex-a76", "cortex-a72", "cortex-a57") &&
@@ -1620,14 +1620,30 @@ object QemuCommandBuilder {
         } else {
             ""
         }
-        val cpuArg = listOf(resolvedBaseCpu, arm64FastFlag, x86ToArm64JitFlags, safeExtraCpuFlags, hyperVFlags)
-            .filter { it.isNotEmpty() }
-            .joinToString(",")
+        val cpuArg = buildList {
+            add(resolvedBaseCpu)
+            val seenKeys = linkedSetOf<String>()
+            listOf(arm64FastFlag, x86ToArm64JitFlags, safeExtraCpuFlags, hyperVFlags)
+                .filter { it.isNotEmpty() }
+                .flatMap { it.split(",") }
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .forEach { token ->
+                    val key = token.substringBefore('=').lowercase()
+                    if (seenKeys.add(key)) {
+                        add(token)
+                    }
+                }
+        }.joinToString(",")
 
         // Resolve effective storage controller up front so legacy IDE on x86_64 selects i440FX (`pc`)
+        // and ARM64 EDK2 (which lacks an AHCI/SATA DXE driver) never attaches an invisible `ich9-ahci` disk.
         val preStorageCtrl = when {
-            isWindowsArm64 && (vm.storageController.isBlank() || vm.storageController == "virtio-blk" || vm.storageController == "virtio-scsi") -> "nvme"
-            isArm64 && vm.storageController == "ide" -> "ahci"
+            isWindowsArm64 && (
+                vm.storageController.isBlank() ||
+                    vm.storageController in setOf("virtio-blk", "virtio-scsi", "ahci", "ide")
+                ) -> "nvme"
+            isArm64 && vm.storageController in setOf("ide", "ahci") -> "virtio-blk"
             else -> vm.storageController.ifBlank { "virtio-blk" }
         }
         val useLegacyPcMachine = (vm.architecture == ARCH_I386) ||
@@ -2142,7 +2158,7 @@ object QemuCommandBuilder {
             args.add("-drive")
             args.add("file=${escapeQemuOpt(unattendPath)},if=none,id=unattend_cd0,media=cdrom,readonly=on")
             args.add("-device")
-            if (isWindowsArm64 && usbBusName != null) {
+            if (usbBusName != null) {
                 args.add("usb-storage,bus=$usbBusName,drive=unattend_cd0,removable=on")
             } else if (isX86Family && effectiveStorageCtrl == "ide") {
                 args.add("ide-cd,drive=unattend_cd0")
@@ -2593,14 +2609,35 @@ object QemuCommandBuilder {
             args.add("virtio-balloon-pci")
         }
 
-        // QEMU Guest Agent (QGA) VirtIO Serial Channel
+        // QEMU Guest Agent (QGA) & SPICE vdagent VirtIO Serial Channels (single shared vserial0 bus)
+        var emittedVirtioSerial = false
         if (vm.guestAgentEnabled && !guestAgentSocketPath.isNullOrBlank()) {
             args.add("-device")
             args.add("virtio-serial-pci,id=vserial0")
+            emittedVirtioSerial = true
             args.add("-chardev")
             args.add("socket,path=$guestAgentSocketPath,server=on,wait=off,id=qga0")
             args.add("-device")
             args.add("virtserialport,chardev=qga0,name=org.qemu.guest_agent.0")
+        }
+
+        // SPICE Bidirectional Clipboard / Auto-Resize (vdagent) & USB Redirection (libusbredirparser.so)
+        if (backendUpper == DISPLAY_SPICE) {
+            if (!emittedVirtioSerial) {
+                args.add("-device")
+                args.add("virtio-serial-pci,id=vserial0")
+                emittedVirtioSerial = true
+            }
+            args.add("-chardev")
+            args.add("spicevmc,id=vdagent,name=vdagent")
+            args.add("-device")
+            args.add("virtserialport,chardev=vdagent,name=com.redhat.spice.0")
+            if (usbBusName != null) {
+                args.add("-chardev")
+                args.add("spicevmc,name=usbredir,id=usbredirchardev1")
+                args.add("-device")
+                args.add("usb-redir,chardev=usbredirchardev1,id=usbredirdev1,bus=$usbBusName")
+            }
         }
 
         // HID Input Devices (Keyboard, Absolute Tablet, Relative Mouse, VirtIO HID, PS/2)
@@ -2665,10 +2702,12 @@ object QemuCommandBuilder {
             }
         }
 
-        // Optional Windows Guest Crash-Dump Metadata Device (`-device vmcoreinfo`)
+        // Optional Guest Crash-Dump Metadata (`vmcoreinfo`) + Kernel Panic / BSOD QMP Detector (`pvpanic-pci`)
         if (vm.vmcoreinfoEnabled) {
             args.add("-device")
             args.add("vmcoreinfo")
+            args.add("-device")
+            args.add("pvpanic-pci")
         }
 
         // Host-synchronized RTC Clock (optional driftfix=slew for Windows/Linux clock skew immunity)

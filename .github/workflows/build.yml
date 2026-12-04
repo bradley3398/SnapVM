@@ -145,4 +145,4 @@ jobs:
             ### Install Instructions
             1. Download **`SnapVM-Studio-${{ steps.version.outputs.tag }}-arm64-v8a.apk`** below.
             2. Open the APK on your ARM64 Android 10–17 device and tap **Install**.
-            3. Visit the **[Official SnapVM Studio Website](https://bradley3398.github.io/SnapVM-Studio/)** for live screenshots, interactive theme previews, hardware matrix, and source inspection.
+            3. Visit the **[Official SnapVM Studio Website](https://bradley3398.github.io/SnapVM/)** for live screenshots, interactive theme previews, hardware matrix, and source inspection.

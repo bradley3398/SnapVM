@@ -289,11 +289,14 @@ object QemuFirmwareManager {
         context: Context,
         vmId: Int,
         architecture: String,
-        bootloaderMode: String
+        bootloaderMode: String,
+        isWindows: Boolean = false
     ): String? {
         if (bootloaderMode.startsWith("SEABIOS_") ||
             bootloaderMode in setOf("QBOOT_FAST", "LINUXBOOT_DMA", "MULTIBOOT_DMA", "PVH_DIRECT", "DIRECT_LINUX_KERNEL", "UBOOT", "OPENSBI_RISCV64") ||
-            (architecture == QemuCommandBuilder.ARCH_AARCH64 && bootloaderMode !in setOf("UEFI_QUBE_EDK2", "UEFI_EDK2_NVRAM"))
+            (architecture == QemuCommandBuilder.ARCH_AARCH64 &&
+                !isWindows &&
+                bootloaderMode !in setOf("UEFI_QUBE_EDK2", "UEFI_EDK2_NVRAM"))
         ) {
             return null
         }

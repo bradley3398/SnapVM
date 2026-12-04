@@ -294,8 +294,8 @@ fun WebsiteAndSourceCodePortalSection() {
     val context = LocalContext.current
     var subTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Official Website & Screenshots, 1 = Live HTML WebView, 2 = Binary Source Code & Public GitHub SEO
 
-    val publicGitHubRepoUrl = "https://github.com/bradley3398/SnapVM-Studio"
-    val publicWebsiteUrl = "https://bradley3398.github.io/SnapVM-Studio/"
+    val publicGitHubRepoUrl = "https://github.com/bradley3398/SnapVM"
+    val publicWebsiteUrl = "https://bradley3398.github.io/SnapVM/"
 
     Column(
         modifier = Modifier
@@ -657,12 +657,12 @@ git init
 git add .
 git commit -m "Release SnapVM Studio v27.0 by Lord Bradley Callison (QEMU 11.1.4 + Aero 3D + SEO)"
 git branch -M main
-git remote add origin https://github.com/bradley3398/SnapVM-Studio.git
+git remote add origin https://github.com/bradley3398/SnapVM.git
 git push -u origin main
 
 # 2. Make GitHub Repository PUBLIC, Set Official Homepage & Add Search Topics so Google Indexes It
-gh repo edit bradley3398/SnapVM-Studio --visibility public \
-  --homepage "https://bradley3398.github.io/SnapVM-Studio/" \
+gh repo edit bradley3398/SnapVM --visibility public \
+  --homepage "https://bradley3398.github.io/SnapVM/" \
   --description "SnapVM Studio v27.0 by Lord Bradley Callison — Native ARM64 & x86_64 QEMU 11.1.4 Virtualization Engine for Android with Windows 7 Aero Glass 3D, Windows 11 ARM & Linux" \
   --add-topic android,qemu,virtualization,windows-7,windows-11-arm,snapdragon,virgl,kvm,hypervisor,kotlin,jetpack-compose,android-16
 

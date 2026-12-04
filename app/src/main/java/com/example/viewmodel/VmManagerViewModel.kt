@@ -52,6 +52,8 @@ import com.example.engine.BenchmarkCardRenderer
 import com.example.engine.BenchmarkFlexCardResult
 import com.example.engine.CvbiImportProgress
 import com.example.engine.DisplayShaderFilter
+import com.example.engine.AppUpdateManager
+import com.example.engine.AppUpdateUiState
 import com.example.engine.ExternalDisplayHelper
 import com.example.engine.ExternalDisplayInfo
 import com.example.engine.FolderToIsoMaker
@@ -351,6 +353,15 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _turnipStatusMessage = MutableStateFlow<String?>(null)
     val turnipStatusMessage: StateFlow<String?> = _turnipStatusMessage.asStateFlow()
 
+    private val _appUpdateState = MutableStateFlow(AppUpdateManager.initialState())
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+
+    private val _appUpdateAutoCheckEnabled = MutableStateFlow(prefs.getBoolean("app_update_auto_check", true))
+    val appUpdateAutoCheckEnabled: StateFlow<Boolean> = _appUpdateAutoCheckEnabled.asStateFlow()
+
+    private val _dismissedUpdateBannerTag = MutableStateFlow<String?>(null)
+    val dismissedUpdateBannerTag: StateFlow<String?> = _dismissedUpdateBannerTag.asStateFlow()
+
     private val _lastOcrResult = MutableStateFlow<GuestSnapAndTextResult?>(null)
     val lastOcrResult: StateFlow<GuestSnapAndTextResult?> = _lastOcrResult.asStateFlow()
 
@@ -648,6 +659,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         registerDisplayListener()
 
         viewModelScope.launch(Dispatchers.IO) {
+            if (_appUpdateAutoCheckEnabled.value) {
+                checkForAppUpdates(userInitiated = false)
+            }
             QemuFirmwareManager.ensureFirmwareExtracted(application)
             assetDownloadManager.refreshLocalAssetInventory()
             processManager.runPreFlightCheck()
@@ -3988,6 +4002,62 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(app)
             _statusBanner.value = res.message
         }
+    }
+
+    fun checkForAppUpdates(userInitiated: Boolean = true) {
+        val app = getApplication<Application>()
+        if (_appUpdateState.value.checking) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _appUpdateState.value = _appUpdateState.value.copy(
+                checking = true,
+                errorMessage = null,
+                statusMessage = "Checking GitHub Releases (${AppUpdateManager.GITHUB_REPO_SLUG})..."
+            )
+            val result = AppUpdateManager.checkLatestRelease()
+            _appUpdateState.value = result
+            if (result.updateAvailable) {
+                val tag = result.latestTag ?: result.latestReleaseName ?: "latest"
+                val lastNotifiedTag = prefs.getString("last_notified_update_tag", null)
+                if (userInitiated || (_appUpdateAutoCheckEnabled.value && lastNotifiedTag != tag)) {
+                    val posted = AppUpdateManager.postUpdateAvailableNotification(app, result)
+                    if (posted) {
+                        prefs.edit().putString("last_notified_update_tag", tag).apply()
+                    }
+                }
+                if (userInitiated) {
+                    _statusBanner.value = "Update $tag available on GitHub (${AppUpdateManager.GITHUB_REPO_SLUG})"
+                }
+            } else if (userInitiated) {
+                _statusBanner.value = result.errorMessage ?: result.statusMessage
+            }
+        }
+    }
+
+    fun setAppUpdateAutoCheckEnabled(enabled: Boolean) {
+        _appUpdateAutoCheckEnabled.value = enabled
+        prefs.edit().putBoolean("app_update_auto_check", enabled).apply()
+        if (enabled && _appUpdateState.value.checkedAtEpochMs == 0L) {
+            checkForAppUpdates(userInitiated = false)
+        }
+    }
+
+    fun postCurrentAppUpdateNotification() {
+        val app = getApplication<Application>()
+        val state = _appUpdateState.value
+        if (!state.updateAvailable) {
+            _statusBanner.value = "No newer GitHub release detected yet — tap Check GitHub Releases Now."
+            return
+        }
+        val posted = AppUpdateManager.postUpdateAvailableNotification(app, state)
+        _statusBanner.value = if (posted) {
+            "Posted update alert for ${state.latestTag ?: "latest release"}"
+        } else {
+            "Enable notification permission above to post Android system update alerts"
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _dismissedUpdateBannerTag.value = _appUpdateState.value.latestTag ?: "__dismissed__"
     }
 
     fun importCustomTurnipDriver(uri: Uri) {

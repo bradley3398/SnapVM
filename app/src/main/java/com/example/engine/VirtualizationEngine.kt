@@ -317,11 +317,16 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             biosFirmwareOption = vm.biosFirmwareOption,
             explicitBiosPath = uefiBiosPath
         )
+        val isWindowsGuest = vm.osFamily.equals("Windows", ignoreCase = true) ||
+            vm.name.contains("win", ignoreCase = true) ||
+            primaryImagePath.contains("win", ignoreCase = true) ||
+            (driverIsoPath?.contains("win", ignoreCase = true) == true)
         val resolvedUefiVarsPath = QemuFirmwareManager.resolvePerVmNvramVarsPath(
             context = context,
             vmId = vm.id,
             architecture = vm.architecture,
-            bootloaderMode = vm.bootloaderMode
+            bootloaderMode = vm.bootloaderMode,
+            isWindows = isWindowsGuest
         )
 
         val availableHostRamMb = try {
@@ -340,8 +345,30 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             null
         }
 
+        val hasInstallerIso = vm.primaryImageFormat.equals("ISO", ignoreCase = true) ||
+            !driverIsoPath.isNullOrBlank()
+        val effectiveVm = if (isWindowsGuest && vm.tpm2Enabled && vm.unattendedIsoPath.isNullOrBlank() && hasInstallerIso) {
+            try {
+                val generated = WindowsUnattendedIsoGenerator.generateIsoForVm(
+                    context = context,
+                    vmTag = "vm_${vm.id}_tpm_bypass",
+                    config = WindowsUnattendedConfig(
+                        architecture = vm.architecture,
+                        bypassMicrosoftAccountOobe = true,
+                        bypassTpmRamSecureBoot = true,
+                        autoLoadVirtioDrivers = true
+                    )
+                )
+                vm.copy(unattendedIsoPath = generated.isoFile.absolutePath)
+            } catch (_: Exception) {
+                vm
+            }
+        } else {
+            vm
+        }
+
         val args = QemuCommandBuilder.buildCommand(
-            vm = vm,
+            vm = effectiveVm,
             nativeLibraryDir = nativeLibraryDir,
             kvmAccessible = kvmAccessible,
             primaryImagePath = primaryImagePath,

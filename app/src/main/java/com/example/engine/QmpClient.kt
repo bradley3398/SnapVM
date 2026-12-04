@@ -3,6 +3,8 @@ package com.example.engine
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -59,6 +61,8 @@ data class QmpLiveInspectorSnapshot(
  * - `blockdev-change-medium` -> hot-swap CD-ROM ISO image while running
  */
 class QmpClient {
+
+    private val qmpMutex = Mutex()
 
     suspend fun pauseVm(socketPath: String): QmpResponse =
         executeCommand(socketPath, """{"execute":"stop"}""", "VM Paused via QMP")
@@ -236,68 +240,80 @@ class QmpClient {
         val socketFile = File(socketPath)
         if (!socketFile.exists()) return@withContext null
 
-        val localSocket = LocalSocket()
-        try {
-            localSocket.connect(
-                LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM)
-            )
-            localSocket.soTimeout = 2500
-
-            val reader = BufferedReader(InputStreamReader(localSocket.inputStream, StandardCharsets.UTF_8))
-            val writer = OutputStreamWriter(localSocket.outputStream, StandardCharsets.UTF_8)
-
-            val greeting = reader.readLine() ?: ""
-            if (!greeting.contains("QMP")) return@withContext null
-
-            writer.write("""{"execute":"qmp_capabilities"}""" + "\n")
-            writer.flush()
-            readNonEventReply(reader)
-
-            fun runRaw(cmd: String): String {
-                writer.write(cmd + "\n")
-                writer.flush()
-                return readNonEventReply(reader)
-            }
-
-            val statusRaw = runRaw("""{"execute":"query-status"}""")
-            val versionRaw = runRaw("""{"execute":"query-version"}""")
-            val kvmRaw = runRaw("""{"execute":"query-kvm"}""")
-            val balloonRaw = runRaw("""{"execute":"query-balloon"}""")
-            val blockRaw = runRaw("""{"execute":"query-block"}""")
-            val cpusRaw = runRaw("""{"execute":"query-cpus-fast"}""")
-
-            val (running, statusStr) = parseStatusJson(statusRaw)
-            val versionStr = parseVersionJson(versionRaw)
-            val (kvmEnabled, kvmPresent) = parseKvmJson(kvmRaw)
-            val balloonMb = parseBalloonMbJson(balloonRaw)
-            val blocks = parseBlockJson(blockRaw)
-            val cpuThreads = parseCpusFastJson(cpusRaw)
-
-            QmpLiveInspectorSnapshot(
-                running = running,
-                status = statusStr,
-                qemuVersion = versionStr,
-                kvmEnabled = kvmEnabled,
-                kvmPresent = kvmPresent,
-                balloonActualMb = balloonMb,
-                blockDevices = blocks,
-                cpuThreads = cpuThreads,
-                refreshedAtMs = System.currentTimeMillis()
-            )
-        } catch (_: Exception) {
-            null
-        } finally {
+        qmpMutex.withLock {
+            val localSocket = LocalSocket()
             try {
-                localSocket.close()
+                localSocket.connect(
+                    LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM)
+                )
+                localSocket.soTimeout = 2500
+
+                val reader = BufferedReader(InputStreamReader(localSocket.inputStream, StandardCharsets.UTF_8))
+                val writer = OutputStreamWriter(localSocket.outputStream, StandardCharsets.UTF_8)
+
+                val greeting = readQmpGreeting(reader)
+                if (!isQmpGreetingLine(greeting)) return@withLock null
+
+                writer.write("""{"execute":"qmp_capabilities"}""" + "\n")
+                writer.flush()
+                readNonEventReply(reader)
+
+                fun runRaw(cmd: String): String {
+                    writer.write(cmd + "\n")
+                    writer.flush()
+                    return readNonEventReply(reader)
+                }
+
+                val statusRaw = runRaw("""{"execute":"query-status"}""")
+                val versionRaw = runRaw("""{"execute":"query-version"}""")
+                val kvmRaw = runRaw("""{"execute":"query-kvm"}""")
+                val balloonRaw = runRaw("""{"execute":"query-balloon"}""")
+                val blockRaw = runRaw("""{"execute":"query-block"}""")
+                val cpusRaw = runRaw("""{"execute":"query-cpus-fast"}""")
+
+                val (running, statusStr) = parseStatusJson(statusRaw)
+                val versionStr = parseVersionJson(versionRaw)
+                val (kvmEnabled, kvmPresent) = parseKvmJson(kvmRaw)
+                val balloonMb = parseBalloonMbJson(balloonRaw)
+                val blocks = parseBlockJson(blockRaw)
+                val cpuThreads = parseCpusFastJson(cpusRaw)
+
+                QmpLiveInspectorSnapshot(
+                    running = running,
+                    status = statusStr,
+                    qemuVersion = versionStr,
+                    kvmEnabled = kvmEnabled,
+                    kvmPresent = kvmPresent,
+                    balloonActualMb = balloonMb,
+                    blockDevices = blocks,
+                    cpuThreads = cpuThreads,
+                    refreshedAtMs = System.currentTimeMillis()
+                )
             } catch (_: Exception) {
+                null
+            } finally {
+                try {
+                    localSocket.close()
+                } catch (_: Exception) {
+                }
             }
         }
+    }
+
+    private fun readQmpGreeting(reader: BufferedReader): String {
+        var line = reader.readLine() ?: ""
+        var attempts = 0
+        while (!isQmpGreetingLine(line) && isQmpEventLine(line) && attempts < 8) {
+            line = reader.readLine() ?: ""
+            attempts++
+        }
+        return line
     }
 
     private fun readNonEventReply(reader: BufferedReader): String {
         var line = reader.readLine() ?: ""
         var attempts = 0
-        while (line.contains("\"event\"") && attempts < 6) {
+        while (isQmpEventLine(line) && attempts < 8) {
             line = reader.readLine() ?: ""
             attempts++
         }
@@ -336,72 +352,69 @@ class QmpClient {
         }
 
         val capped = text.take(2048)
-        val localSocket = LocalSocket()
-        var typedCount = 0
-        var skippedCount = 0
-        try {
-            localSocket.connect(
-                LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM)
-            )
-            localSocket.soTimeout = 3000
-
-            val reader = BufferedReader(InputStreamReader(localSocket.inputStream, StandardCharsets.UTF_8))
-            val writer = OutputStreamWriter(localSocket.outputStream, StandardCharsets.UTF_8)
-
-            val greeting = reader.readLine() ?: ""
-            if (!greeting.contains("QMP")) {
-                return@withContext QmpResponse(false, greeting, "Unexpected QMP greeting: $greeting")
-            }
-            writer.write("""{"execute":"qmp_capabilities"}""" + "\n")
-            writer.flush()
-            reader.readLine()
-
-            for (ch in capped) {
-                if (ch == '\r') continue
-                val qcodes = charToQcodes(ch)
-                if (qcodes == null) {
-                    skippedCount++
-                    continue
-                }
-                val cmd = buildSendKeyJson(qcodes, holdTimeMs)
-                writer.write(cmd + "\n")
-                writer.flush()
-
-                var replyLine = reader.readLine() ?: ""
-                var attempts = 0
-                while (replyLine.contains("\"event\"") && attempts < 5) {
-                    replyLine = reader.readLine() ?: ""
-                    attempts++
-                }
-                if (replyLine.contains("\"error\"")) {
-                    return@withContext QmpResponse(
-                        success = false,
-                        rawJson = replyLine,
-                        message = "QMP send-key failed after $typedCount chars: $replyLine"
-                    )
-                }
-                typedCount++
-                if (interKeyDelayMs > 0L) {
-                    Thread.sleep(interKeyDelayMs)
-                }
-            }
-
-            val suffix = if (skippedCount > 0) " ($skippedCount unsupported chars skipped)" else ""
-            QmpResponse(
-                success = true,
-                rawJson = """{"return":{"typed":$typedCount}}""",
-                message = "Typed $typedCount chars from clipboard via QMP send-key$suffix"
-            )
-        } catch (e: Exception) {
-            QmpResponse(
-                success = false,
-                rawJson = "",
-                message = "QMP Type Clipboard error after $typedCount chars: ${e.message ?: e.javaClass.simpleName}"
-            )
-        } finally {
+        qmpMutex.withLock {
+            val localSocket = LocalSocket()
+            var typedCount = 0
+            var skippedCount = 0
             try {
-                localSocket.close()
-            } catch (_: Exception) {
+                localSocket.connect(
+                    LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM)
+                )
+                localSocket.soTimeout = 3000
+
+                val reader = BufferedReader(InputStreamReader(localSocket.inputStream, StandardCharsets.UTF_8))
+                val writer = OutputStreamWriter(localSocket.outputStream, StandardCharsets.UTF_8)
+
+                val greeting = readQmpGreeting(reader)
+                if (!isQmpGreetingLine(greeting)) {
+                    return@withLock QmpResponse(false, greeting, "Unexpected QMP greeting: $greeting")
+                }
+                writer.write("""{"execute":"qmp_capabilities"}""" + "\n")
+                writer.flush()
+                readNonEventReply(reader)
+
+                for (ch in capped) {
+                    if (ch == '\r') continue
+                    val qcodes = charToQcodes(ch)
+                    if (qcodes == null) {
+                        skippedCount++
+                        continue
+                    }
+                    val cmd = buildSendKeyJson(qcodes, holdTimeMs)
+                    writer.write(cmd + "\n")
+                    writer.flush()
+
+                    val replyLine = readNonEventReply(reader)
+                    if (replyLine.contains("\"error\"")) {
+                        return@withLock QmpResponse(
+                            success = false,
+                            rawJson = replyLine,
+                            message = "QMP send-key failed after $typedCount chars: $replyLine"
+                        )
+                    }
+                    typedCount++
+                    if (interKeyDelayMs > 0L) {
+                        Thread.sleep(interKeyDelayMs)
+                    }
+                }
+
+                val suffix = if (skippedCount > 0) " ($skippedCount unsupported chars skipped)" else ""
+                QmpResponse(
+                    success = true,
+                    rawJson = """{"return":{"typed":$typedCount}}""",
+                    message = "Typed $typedCount chars from clipboard via QMP send-key$suffix"
+                )
+            } catch (e: Exception) {
+                QmpResponse(
+                    success = false,
+                    rawJson = "",
+                    message = "QMP Type Clipboard error after $typedCount chars: ${e.message ?: e.javaClass.simpleName}"
+                )
+            } finally {
+                try {
+                    localSocket.close()
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -461,6 +474,10 @@ class QmpClient {
     }
 
     companion object {
+        fun isQmpGreetingLine(line: String): Boolean = line.contains("\"QMP\"") || line.contains("QMP")
+
+        fun isQmpEventLine(line: String): Boolean = line.contains("\"event\"") && !line.contains("\"return\"") && !line.contains("\"error\"")
+
         fun buildSetLinkJson(netDeviceName: String = "net0", up: Boolean): String {
             val cleanName = netDeviceName.trim().replace("\"", "").ifBlank { "net0" }
             return """{"execute":"set_link","arguments":{"name":"$cleanName","up":$up}}"""
@@ -655,59 +672,54 @@ class QmpClient {
             )
         }
 
-        val localSocket = LocalSocket()
-        try {
-            localSocket.connect(
-                LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM)
-            )
-            localSocket.soTimeout = 3000
-
-            val reader = BufferedReader(InputStreamReader(localSocket.inputStream, StandardCharsets.UTF_8))
-            val writer = OutputStreamWriter(localSocket.outputStream, StandardCharsets.UTF_8)
-
-            // 1. Read QMP greeting banner: {"QMP": {"version": ...}}
-            val greeting = reader.readLine() ?: ""
-            if (!greeting.contains("QMP")) {
-                return@withContext QmpResponse(
-                    success = false,
-                    rawJson = greeting,
-                    message = "Unexpected QMP greeting: $greeting"
-                )
-            }
-
-            // 2. Negotiate qmp_capabilities
-            writer.write("""{"execute":"qmp_capabilities"}""" + "\n")
-            writer.flush()
-            reader.readLine() // {"return": {}}
-
-            // 3. Send requested QMP command
-            writer.write(jsonCommand + "\n")
-            writer.flush()
-
-            var replyLine = reader.readLine() ?: ""
-            // Skip asynchronous QMP timestamp events until we read the command return/error
-            var attempts = 0
-            while (replyLine.contains("\"event\"") && attempts < 5) {
-                replyLine = reader.readLine() ?: ""
-                attempts++
-            }
-
-            val isOk = replyLine.contains("\"return\"") && !replyLine.contains("\"error\"")
-            QmpResponse(
-                success = isOk,
-                rawJson = replyLine,
-                message = if (isOk) successLabel else "QMP Error: $replyLine"
-            )
-        } catch (e: Exception) {
-            QmpResponse(
-                success = false,
-                rawJson = "",
-                message = "QMP socket error: ${e.message ?: e.javaClass.simpleName}"
-            )
-        } finally {
+        qmpMutex.withLock {
+            val localSocket = LocalSocket()
             try {
-                localSocket.close()
-            } catch (_: Exception) {
+                localSocket.connect(
+                    LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM)
+                )
+                localSocket.soTimeout = 3000
+
+                val reader = BufferedReader(InputStreamReader(localSocket.inputStream, StandardCharsets.UTF_8))
+                val writer = OutputStreamWriter(localSocket.outputStream, StandardCharsets.UTF_8)
+
+                // 1. Read QMP greeting banner: {"QMP": {"version": ...}} (skipping any async events like VNC_CONNECTED)
+                val greeting = readQmpGreeting(reader)
+                if (!isQmpGreetingLine(greeting)) {
+                    return@withLock QmpResponse(
+                        success = false,
+                        rawJson = greeting,
+                        message = "Unexpected QMP greeting: $greeting"
+                    )
+                }
+
+                // 2. Negotiate qmp_capabilities
+                writer.write("""{"execute":"qmp_capabilities"}""" + "\n")
+                writer.flush()
+                readNonEventReply(reader) // {"return": {}}
+
+                // 3. Send requested QMP command
+                writer.write(jsonCommand + "\n")
+                writer.flush()
+
+                val replyLine = readNonEventReply(reader)
+                val isOk = replyLine.contains("\"return\"") && !replyLine.contains("\"error\"")
+                QmpResponse(
+                    success = isOk,
+                    rawJson = replyLine,
+                    message = if (isOk) successLabel else "QMP Error: $replyLine"
+                )
+            } catch (e: Exception) {
+                QmpResponse(
+                    success = false,
+                    rawJson = "",
+                    message = "QMP socket error: ${e.message ?: e.javaClass.simpleName}"
+                )
+            } finally {
+                try {
+                    localSocket.close()
+                } catch (_: Exception) {
+                }
             }
         }
     }

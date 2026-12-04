@@ -2342,4 +2342,152 @@ class ExampleUnitTest {
         assertTrue(curlSpec.contains(""""file.driver":"https""""))
         assertTrue(curlSpec.contains(""""file.force-range":true"""))
     }
+
+    @Test
+    fun `windows 11 arm64 overrides ahci to nvme deduplicates pauth and detects edk2 usb boot start`() {
+        val win11AhciVm = VirtualMachineEntity(
+            name = "Windows 11 ARM64 X2 Elite",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 4,
+            ramLimitMb = 3072,
+            primaryImageUri = "/data/files/disks/win11_arm64_turbo_disk.qcow2",
+            primaryImageName = "win11_arm64_turbo_disk.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 64_000_000_000L,
+            cpuModel = "SNAPDRAGON_X2_ELITE",
+            cpuExtraFlags = "pmu=off,pauth-impdef=on",
+            storageController = "ahci",
+            vgaCard = "ramfb",
+            nicModel = "e1000e"
+        )
+        val cmd = QemuCommandBuilder.buildCommand(
+            vm = win11AhciVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/data/files/disks/win11_arm64_turbo_disk.qcow2",
+            driverIsoPath = "/data/files/saf_cache/Windows11_Client_arm64_en-us_26300_9457.iso",
+            uefiBiosPath = "/data/files/qemu-share/edk2-aarch64-code.fd"
+        )
+        // ARM64 EDK2 lacks AHCI DXE driver -> must route to NVMe, never ich9-ahci
+        assertTrue(cmd.contains("nvme,drive=nvme0,serial=SNAPVM01"))
+        assertFalse(cmd.any { it.contains("ich9-ahci") })
+
+        // CPU arg must disable slow/hanging SVE/SME/LPA2 on Win11 ARM64 TCG and never duplicate pauth-impdef=on
+        val cpuIdx = cmd.indexOf("-cpu")
+        assertTrue(cpuIdx >= 0 && cpuIdx + 1 < cmd.size)
+        val cpuArg = cmd[cpuIdx + 1]
+        assertEquals("max,pauth-impdef=on,sve=off,sme=off,lpa2=off,pmu=off", cpuArg)
+
+        // EDK2 removable USB/CD-ROM start line detector catches Win11 ARM64 cdboot.efi 3s window
+        assertTrue(
+            com.example.engine.QemuProcessManager.isUefiRemovableBootStartLine(
+                """BdsDxe: starting Boot0001 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:01.0-1" from PciRoot(0x0)/Pci(0x1,0x0)/USB(0x0,0x0)"""
+            )
+        )
+        assertFalse(
+            com.example.engine.QemuProcessManager.isUefiRemovableBootStartLine(
+                """BdsDxe: starting Boot0002 "UEFI QEMU NVMe Ctrl SNAPVM01 1" from PciRoot(0x0)/Pci(0x3,0x0)/NVMe(0x1,00-00-00-00-00-00-00-00)"""
+            )
+        )
+        assertFalse(
+            com.example.engine.QemuProcessManager.isUefiRemovableBootStartLine(
+                """BdsDxe: failed to start Boot0001 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:01.0-1": Time out"""
+            )
+        )
+    }
+
+    @Test
+    fun `spice mode emits vdagent clipboard and usb redir once alongside pvpanic pci`() {
+        val spiceVm = VirtualMachineEntity(
+            name = "Ubuntu Desktop SPICE",
+            osFamily = "Linux",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            primaryImageUri = "/tmp/ubuntu.qcow2",
+            primaryImageName = "ubuntu.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 20_000_000_000L,
+            displayBackend = QemuCommandBuilder.DISPLAY_SPICE,
+            guestAgentEnabled = true,
+            vmcoreinfoEnabled = true
+        )
+        val cmd = QemuCommandBuilder.buildCommand(
+            vm = spiceVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/ubuntu.qcow2",
+            guestAgentSocketPath = "/tmp/qga.sock"
+        )
+        assertEquals(1, cmd.count { it == "virtio-serial-pci,id=vserial0" })
+        assertTrue(cmd.contains("spicevmc,id=vdagent,name=vdagent"))
+        assertTrue(cmd.contains("virtserialport,chardev=vdagent,name=com.redhat.spice.0"))
+        assertTrue(cmd.contains("spicevmc,name=usbredir,id=usbredirchardev1"))
+        assertTrue(cmd.contains("usb-redir,chardev=usbredirchardev1,id=usbredirdev1,bus=xhci.0"))
+        assertTrue(cmd.contains("vmcoreinfo"))
+        assertTrue(cmd.contains("pvpanic-pci"))
+    }
+
+    @Test
+    fun `qmp greeting parser skips async events and windows arm64 uses dual pflash nvram plus usb unattended iso`() {
+        val vncEvent = """{"timestamp": {"seconds": 1796425931, "microseconds": 471200}, "event": "VNC_CONNECTED", "data": {}}"""
+        val qmpGreeting = """{"QMP": {"version": {"qemu": {"micro": 4, "minor": 1, "major": 11}}, "capabilities": ["oob"]}}"""
+        assertTrue(com.example.engine.QmpClient.isQmpEventLine(vncEvent))
+        assertFalse(com.example.engine.QmpClient.isQmpGreetingLine(vncEvent))
+        assertTrue(com.example.engine.QmpClient.isQmpGreetingLine(qmpGreeting))
+        assertFalse(com.example.engine.QmpClient.isQmpEventLine(qmpGreeting))
+
+        val codeFile = java.io.File.createTempFile("edk2-aarch64-code", ".fd")
+        val varsFile = java.io.File.createTempFile("vm_test_aarch64_vars", ".fd")
+        try {
+            codeFile.writeBytes(ByteArray(16))
+            varsFile.writeBytes(ByteArray(16))
+            val winVm = VirtualMachineEntity(
+                name = "Windows 11 ARM64",
+                osFamily = "Windows",
+                engineType = VirtualizationEngineType.QEMU,
+                architecture = QemuCommandBuilder.ARCH_AARCH64,
+                cpuCores = 4,
+                ramLimitMb = 3072,
+                primaryImageUri = "/tmp/win11.qcow2",
+                primaryImageName = "win11.qcow2",
+                primaryImageFormat = "QCOW2",
+                primaryImageSizeBytes = 64_000_000_000L,
+                unattendedIsoPath = "/tmp/unattend_win11.iso"
+            )
+            val cmd = QemuCommandBuilder.buildCommand(
+                vm = winVm,
+                nativeLibraryDir = "/data/app/lib/arm64",
+                kvmAccessible = false,
+                primaryImagePath = "/tmp/win11.qcow2",
+                uefiBiosPath = codeFile.absolutePath,
+                uefiVarsPath = varsFile.absolutePath
+            )
+            assertTrue(cmd.any { it.contains("if=pflash,format=raw,readonly=on,file=${codeFile.absolutePath}") })
+            assertTrue(cmd.any { it.contains("if=pflash,format=raw,file=${varsFile.absolutePath}") })
+            assertFalse(cmd.contains("-bios"))
+            assertTrue(cmd.contains("usb-storage,bus=xhci.0,drive=unattend_cd0,removable=on"))
+        } finally {
+            codeFile.delete()
+            varsFile.delete()
+        }
+    }
+
+    @Test
+    fun `app update manager compares github release tags accurately and targets bradley3398 SnapVM`() {
+        assertEquals("https://github.com/bradley3398/SnapVM", com.example.engine.AppUpdateManager.GITHUB_REPO_URL)
+        assertEquals("https://bradley3398.github.io/SnapVM/", com.example.engine.AppUpdateManager.OFFICIAL_WEBSITE_URL)
+        assertTrue(com.example.engine.AppUpdateManager.isRemoteVersionNewer("v28.0", "27.0", 27))
+        assertTrue(com.example.engine.AppUpdateManager.isRemoteVersionNewer("27.1", "27.0", 27))
+        assertTrue(com.example.engine.AppUpdateManager.isRemoteVersionNewer("v27.0.1", "27.0", 27))
+        assertFalse(com.example.engine.AppUpdateManager.isRemoteVersionNewer("v27.0", "27.0", 27))
+        assertFalse(com.example.engine.AppUpdateManager.isRemoteVersionNewer("v26.9", "27.0", 27))
+        assertFalse(com.example.engine.AppUpdateManager.isRemoteVersionNewer(null, "27.0", 27))
+    }
 }
+
+
+
