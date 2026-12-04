@@ -559,7 +559,8 @@ class QemuProcessManager(
             val rawAudioBackend = vm.audioBackend.trim().lowercase()
             val isSpiceDisplay = vm.displayBackend.equals(QemuCommandBuilder.DISPLAY_SPICE, ignoreCase = true)
             val usesSpiceAudio = hasSoundCard && rawAudioBackend == "spice" && isSpiceDisplay
-            val usesPulseAudio = hasSoundCard && rawAudioBackend == "pa"
+            val hasPulseServer = !System.getenv("PULSE_SERVER").isNullOrBlank()
+            val usesPulseAudio = hasSoundCard && rawAudioBackend == "pa" && hasPulseServer
             val wantsLiveWavAudio = hasSoundCard && !rawAudioBackend.equals("none", ignoreCase = true) && !usesSpiceAudio && !usesPulseAudio
             val baseEffectiveVm = when {
                 !hasSoundCard || rawAudioBackend == "none" -> vm
@@ -1095,6 +1096,37 @@ class QemuProcessManager(
                             it.startsWith("sdl") || it.startsWith("egl-headless")
                         }
                         val lowTail = stderrTail.lowercase()
+                        val fullStderrLow = stderrBuffer.joinToString("\n").lowercase()
+                        val isMissingWarmSnapshotFailure = !bypassWarmBoot &&
+                            !effectiveLoadVmTag.isNullOrBlank() &&
+                            engine.engineId == VirtualizationEngineType.QEMU && (
+                            fullStderrLow.contains("does not exist in one or more devices") ||
+                                fullStderrLow.contains("could not load vm state") ||
+                                fullStderrLow.contains("error while loading state") ||
+                                (fullStderrLow.contains("snapshot") && (
+                                    fullStderrLow.contains("does not exist") ||
+                                        fullStderrLow.contains("not found") ||
+                                        fullStderrLow.contains("not supported") ||
+                                        fullStderrLow.contains("loadvm")
+                                    ))
+                            )
+                        if (isMissingWarmSnapshotFailure) {
+                            appendLog(
+                                "SYSTEM",
+                                "[WARM-BOOT] Saved state '$effectiveLoadVmTag' is missing or incompatible with an attached device/NVRAM — automatically falling back to normal Cold Boot..."
+                            )
+                            _lastError.value = null
+                            cleanupAfterExit()
+                            launchVmInternal(
+                                vm = vm,
+                                disableGlAndSdlFallback = disableGlAndSdlFallback,
+                                bypassWarmBoot = true,
+                                sandboxSnapshotMode = sandboxSnapshotMode,
+                                luksPassphrase = luksPassphrase,
+                                lanVncBindAll = lanVncBindAll
+                            )
+                            return@launch
+                        }
                         val isDisplayOrExperimentalFlagFailure = (launchedWithSdlOrEgl || effectiveVm.useCustomTurnipDriver || effectiveVm.nativeContextGpuEnabled || effectiveVm.storageController == "ufs") &&
                             elapsedMs < 8_000L && (
                             lowTail.contains("sdl") ||

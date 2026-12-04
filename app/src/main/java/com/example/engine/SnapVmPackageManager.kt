@@ -265,7 +265,7 @@ object SnapVmPackageManager {
             tpm2Enabled = obj.optBoolean("tpm2Enabled", false),
             cpuExtraFlags = obj.optString("cpuExtraFlags", "pmu=off"),
             customCliFlags = obj.optString("customCliFlags", ""),
-            warmBootSnapshotTag = obj.optString("warmBootSnapshotTag", "warm_boot_state"),
+            warmBootSnapshotTag = obj.optString("warmBootSnapshotTag", ""),
             autoWarmResumeEnabled = obj.optBoolean("autoWarmResumeEnabled", false),
             l2CacheSizeMb = obj.optInt("l2CacheSizeMb", 0),
             displayRenderScale = obj.optDouble("displayRenderScale", 1.0).toFloat().coerceIn(0.5f, 1.0f),

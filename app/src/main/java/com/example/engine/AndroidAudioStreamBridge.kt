@@ -17,14 +17,19 @@ import java.io.File
 import java.io.RandomAccessFile
 
 /**
- * Real-time low-latency Android AudioTrack bridge for QEMU's native `wav` audiodev
- * (`-audiodev wav,id=snd0,path=<file>,out.fixed-settings=on,out.frequency=44100,out.channels=2,out.format=s16`).
+ * Real-time Android AudioTrack bridge for QEMU's native `wav` audiodev
+ * (`-audiodev wav,id=snd0,path=<file>,out.fixed-settings=on,out.frequency=48000,out.channels=2,out.format=s16,out.mixing-engine=on`).
  *
- * Continuously tails the live 44.1 kHz 16-bit stereo PCM audio stream written by QEMU
- * (Windows 7, Windows 11, Ubuntu, YouTube browser playback, games) for the entire lifetime
- * of the running VM (no startup timeout) and streams it straight to Android's native audio
- * output (phone speakers, wired headphones, or Bluetooth) with automatic drift-catchup and
- * automatic file reopen on guest reboot or HDA codec reset.
+ * Key reliability guarantees on modern Android (including Samsung One UI / Pixel / Bluetooth):
+ * - Lazily creates & starts `AudioTrack` only once actual guest PCM bytes arrive (never starves
+ *   in AudioFlinger during 30–90s Windows/Linux boots).
+ * - Parses sample rate and channel count directly from QEMU's 44-byte RIFF WAV header (defaulting
+ *   to 48 kHz 16-bit stereo) so playback speed/pitch is always exact.
+ * - Automatically falls back from `PERFORMANCE_MODE_LOW_LATENCY` to `PERFORMANCE_MODE_NONE` if the
+ *   device rejects fast-track creation.
+ * - Detects `AudioTrack.write` errors (`ERROR_DEAD_OBJECT`, audio route switches) and transparently
+ *   rebuilds the `AudioTrack` without dropping audio permanently.
+ * - Pauses `AudioTrack` cleanly during extended guest silence and wakes immediately on new PCM data.
  */
 class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
 
@@ -33,9 +38,14 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
         const val CHANNELS = 2
         const val BYTES_PER_FRAME = CHANNELS * 2 // 16-bit stereo = 4 bytes/frame
         private const val WAV_HEADER_BYTES = 44L
-        // Keep max audio lag under ~350 ms so Windows 7 system sounds & YouTube stay in sync
-        private const val MAX_DRIFT_BYTES = (SAMPLE_RATE_HZ * BYTES_PER_FRAME) / 3L
+        private const val IDLE_PAUSE_MS = 2500L
     }
+
+    private data class WavFormatInfo(
+        val sampleRateHz: Int = SAMPLE_RATE_HZ,
+        val channels: Int = CHANNELS,
+        val bytesPerFrame: Int = BYTES_PER_FRAME
+    )
 
     private val _isStreaming = MutableStateFlow(false)
     val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
@@ -46,7 +56,7 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
     private val _volume = MutableStateFlow(1.0f)
     val volume: StateFlow<Float> = _volume.asStateFlow()
 
-    private val _latencyMode = MutableStateFlow(AudioLatencyMode.LOW_LATENCY)
+    private val _latencyMode = MutableStateFlow(AudioLatencyMode.SMOOTH_ANTI_CRACKLE)
     val latencyMode: StateFlow<AudioLatencyMode> = _latencyMode.asStateFlow()
 
     private val _pttMicActive = MutableStateFlow(false)
@@ -60,21 +70,20 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
 
     fun setMuted(muted: Boolean) {
         _isMuted.value = muted
+        applyCurrentGain(activeTrackRef)
     }
 
     fun toggleMute(): Boolean {
         val next = !_isMuted.value
         _isMuted.value = next
+        applyCurrentGain(activeTrackRef)
         return next
     }
 
     fun setVolume(gain: Float) {
         val clamped = gain.coerceIn(0f, 1f)
         _volume.value = clamped
-        try {
-            activeTrackRef?.setVolume(clamped)
-        } catch (_: Exception) {
-        }
+        applyCurrentGain(activeTrackRef)
     }
 
     fun setPttMicActive(active: Boolean) {
@@ -90,6 +99,126 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
         }
     }
 
+    private fun applyCurrentGain(track: AudioTrack?) {
+        val t = track ?: return
+        try {
+            val effective = if (_isMuted.value) 0f else (_volume.value * AudioTrack.getMaxVolume())
+            t.setVolume(effective)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun parseWavHeader(raf: RandomAccessFile): WavFormatInfo {
+        return try {
+            if (raf.length() < WAV_HEADER_BYTES) return WavFormatInfo()
+            val hdr = ByteArray(44)
+            raf.seek(0L)
+            val n = raf.read(hdr)
+            if (n < 44) return WavFormatInfo()
+            val isRiff = hdr[0] == 'R'.code.toByte() && hdr[1] == 'I'.code.toByte() &&
+                hdr[2] == 'F'.code.toByte() && hdr[3] == 'F'.code.toByte()
+            if (!isRiff) return WavFormatInfo()
+            val channels = ((hdr[23].toInt() and 0xFF) shl 8) or (hdr[22].toInt() and 0xFF)
+            val rate = ((hdr[27].toInt() and 0xFF) shl 24) or
+                ((hdr[26].toInt() and 0xFF) shl 16) or
+                ((hdr[25].toInt() and 0xFF) shl 8) or
+                (hdr[24].toInt() and 0xFF)
+            val bits = ((hdr[35].toInt() and 0xFF) shl 8) or (hdr[34].toInt() and 0xFF)
+            val safeChannels = if (channels in 1..2) channels else CHANNELS
+            val safeRate = if (rate in 8000..192000) rate else SAMPLE_RATE_HZ
+            val safeBytesPerSample = if (bits == 8 || bits == 16) bits / 8 else 2
+            WavFormatInfo(
+                sampleRateHz = safeRate,
+                channels = safeChannels,
+                bytesPerFrame = (safeChannels * safeBytesPerSample).coerceAtLeast(2)
+            )
+        } catch (_: Exception) {
+            WavFormatInfo()
+        }
+    }
+
+    private fun createAudioTrack(
+        fmt: WavFormatInfo,
+        isSmooth: Boolean
+    ): Pair<AudioTrack, Int> {
+        val channelMask = if (fmt.channels == 1) {
+            AudioFormat.CHANNEL_OUT_MONO
+        } else {
+            AudioFormat.CHANNEL_OUT_STEREO
+        }
+        val minBufBytes = AudioTrack.getMinBufferSize(
+            fmt.sampleRateHz,
+            channelMask,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+
+        val trackBufBytes = if (isSmooth) {
+            (minBufBytes * 6).coerceAtLeast(32768)
+        } else {
+            (minBufBytes * 3).coerceAtLeast(16384)
+        }
+
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+
+        val format = AudioFormat.Builder()
+            .setSampleRate(fmt.sampleRateHz)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setChannelMask(channelMask)
+            .build()
+
+        fun buildWithPerfMode(perfMode: Int): AudioTrack {
+            val builder = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(format)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(trackBufBytes)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                builder.setPerformanceMode(perfMode)
+            }
+            return builder.build()
+        }
+
+        val preferredMode = if (isSmooth) {
+            AudioTrack.PERFORMANCE_MODE_NONE
+        } else {
+            AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
+        }
+        var track = try {
+            buildWithPerfMode(preferredMode)
+        } catch (_: Exception) {
+            buildWithPerfMode(AudioTrack.PERFORMANCE_MODE_NONE)
+        }
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            try {
+                track.release()
+            } catch (_: Exception) {
+            }
+            track = buildWithPerfMode(AudioTrack.PERFORMANCE_MODE_NONE)
+        }
+        applyCurrentGain(track)
+        return track to trackBufBytes
+    }
+
+    private fun releaseTrackQuietly(track: AudioTrack?) {
+        if (track == null) return
+        if (activeTrackRef === track) activeTrackRef = null
+        try {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.pause()
+                track.flush()
+                track.stop()
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            track.release()
+        } catch (_: Exception) {
+        }
+    }
+
     fun startStreaming(wavFile: File, onLog: ((String) -> Unit)? = null) {
         stopStreamingInternal(deleteWav = false)
         currentWavFile = wavFile
@@ -100,69 +229,43 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
             var audioTrack: AudioTrack? = null
             var raf: RandomAccessFile? = null
             try {
-                val minBufBytes = AudioTrack.getMinBufferSize(
-                    SAMPLE_RATE_HZ,
-                    AudioFormat.CHANNEL_OUT_STEREO,
-                    AudioFormat.ENCODING_PCM_16BIT
-                ).coerceAtLeast(4096)
                 val isSmooth = selectedLatency == AudioLatencyMode.SMOOTH_ANTI_CRACKLE
-                val trackBufBytes = if (isSmooth) {
-                    (minBufBytes * 6).coerceAtLeast(32768)
-                } else {
-                    (minBufBytes * 2).coerceAtLeast(8192)
-                }
-                val maxDriftBytes = if (isSmooth) {
-                    (SAMPLE_RATE_HZ * BYTES_PER_FRAME).toLong()
-                } else {
-                    MAX_DRIFT_BYTES
-                }
-
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-
-                val format = AudioFormat.Builder()
-                    .setSampleRate(SAMPLE_RATE_HZ)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                    .build()
-
-                val builder = AudioTrack.Builder()
-                    .setAudioAttributes(attrs)
-                    .setAudioFormat(format)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .setBufferSizeInBytes(trackBufBytes)
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    builder.setPerformanceMode(
-                        if (isSmooth) AudioTrack.PERFORMANCE_MODE_NONE else AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
-                    )
-                }
-
-                audioTrack = builder.build()
-                activeTrackRef = audioTrack
-                audioTrack.setVolume(_volume.value)
-                audioTrack.play()
                 _isStreaming.value = true
-                onLog?.invoke("[AUDIO] Live 44.1kHz Stereo Android AudioTrack active (${selectedLatency.label}, buf=${trackBufBytes / 1024}KB)")
+                onLog?.invoke("[AUDIO] Live Android speaker bridge armed (${selectedLatency.label}) — waiting for guest audio stream...")
 
-                // Wait for QEMU to create and initialize the 44-byte RIFF WAV header.
-                while (isActive && (!wavFile.exists() || wavFile.length() < WAV_HEADER_BYTES)) {
+                // Wait for QEMU to create the WAV file and begin writing PCM audio frames.
+                while (isActive && (!wavFile.exists() || wavFile.length() <= WAV_HEADER_BYTES)) {
                     delay(80L)
                 }
                 if (!isActive) return@launch
 
                 raf = RandomAccessFile(wavFile, "r")
+                var fmt = parseWavHeader(raf)
+                val maxDriftBytes = if (isSmooth) {
+                    (fmt.sampleRateHz * fmt.bytesPerFrame).toLong()
+                } else {
+                    (fmt.sampleRateHz * fmt.bytesPerFrame) / 2L
+                }
+
                 var readOffset = WAV_HEADER_BYTES
                 val initialLen = raf.length()
                 if (initialLen > WAV_HEADER_BYTES + 16384L) {
-                    readOffset = alignFrameOffset(initialLen - 8192L)
+                    readOffset = alignFrameOffset(initialLen - 8192L, fmt.bytesPerFrame)
                 }
                 raf.seek(readOffset)
-                onLog?.invoke("[AUDIO] Connected to guest PCM output stream (${wavFile.name})")
+
+                val (createdTrack, bufBytes) = createAudioTrack(fmt, isSmooth)
+                audioTrack = createdTrack
+                activeTrackRef = createdTrack
+                audioTrack.play()
+                onLog?.invoke(
+                    "[AUDIO] Connected to guest PCM output (${fmt.sampleRateHz}Hz ${fmt.channels}ch, buf=${bufBytes / 1024}KB)"
+                )
 
                 val chunkBuf = ByteArray(if (isSmooth) 8192 else 4096)
+                var lastPcmWriteMs = System.currentTimeMillis()
+                var trackPausedForIdle = false
+
                 while (isActive) {
                     if (!wavFile.exists()) {
                         delay(80L)
@@ -175,6 +278,7 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                         0L
                     }
 
+                    // Reopen if QEMU recreated/truncated the WAV file (e.g. guest reboot or HDA reset)
                     if (raf == null || diskLen < readOffset || fileLen < readOffset) {
                         try {
                             raf?.close()
@@ -182,6 +286,15 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                         }
                         if (diskLen >= WAV_HEADER_BYTES) {
                             raf = RandomAccessFile(wavFile, "r")
+                            val refreshedFmt = parseWavHeader(raf)
+                            if (refreshedFmt != fmt) {
+                                fmt = refreshedFmt
+                                releaseTrackQuietly(audioTrack)
+                                val (rebuilt, _) = createAudioTrack(fmt, isSmooth)
+                                audioTrack = rebuilt
+                                activeTrackRef = rebuilt
+                                trackPausedForIdle = false
+                            }
                             fileLen = raf.length()
                             readOffset = WAV_HEADER_BYTES
                             raf.seek(readOffset)
@@ -193,28 +306,61 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
 
                     val activeRaf = raf
                     val available = fileLen - readOffset
-                    if (available >= BYTES_PER_FRAME) {
+                    if (available >= fmt.bytesPerFrame) {
                         if (available > maxDriftBytes) {
-                            val anchorTail = if (isSmooth) 16384L else 4096L
-                            readOffset = alignFrameOffset(fileLen - anchorTail)
+                            val anchorTail = if (isSmooth) 16384L else 8192L
+                            readOffset = alignFrameOffset(fileLen - anchorTail, fmt.bytesPerFrame)
                             activeRaf.seek(readOffset)
                         }
                         val toRead = minOf(chunkBuf.size.toLong(), fileLen - readOffset).toInt()
-                        val alignedToRead = toRead - (toRead % BYTES_PER_FRAME)
+                        val alignedToRead = toRead - (toRead % fmt.bytesPerFrame)
                         if (alignedToRead > 0) {
                             val read = activeRaf.read(chunkBuf, 0, alignedToRead)
                             if (read > 0) {
                                 readOffset += read
-                                val alignedWrite = read - (read % BYTES_PER_FRAME)
+                                val alignedWrite = read - (read % fmt.bytesPerFrame)
                                 if (!_isMuted.value && _volume.value > 0.01f && alignedWrite > 0) {
-                                    if (audioTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                                        audioTrack.play()
+                                    var track = audioTrack
+                                    if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
+                                        releaseTrackQuietly(track)
+                                        val (rebuilt, _) = createAudioTrack(fmt, isSmooth)
+                                        audioTrack = rebuilt
+                                        activeTrackRef = rebuilt
+                                        track = rebuilt
+                                        trackPausedForIdle = false
                                     }
-                                    audioTrack.write(chunkBuf, 0, alignedWrite, AudioTrack.WRITE_BLOCKING)
+                                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                        applyCurrentGain(track)
+                                        track.play()
+                                        trackPausedForIdle = false
+                                    }
+                                    val written = track.write(chunkBuf, 0, alignedWrite, AudioTrack.WRITE_BLOCKING)
+                                    if (written < 0) {
+                                        // Recover transparently from AudioTrack ERROR_DEAD_OBJECT / route change
+                                        onLog?.invoke("[AUDIO] AudioTrack reset (code=$written) — recreating output stream...")
+                                        releaseTrackQuietly(track)
+                                        val (rebuilt, _) = createAudioTrack(fmt, isSmooth)
+                                        audioTrack = rebuilt
+                                        activeTrackRef = rebuilt
+                                        rebuilt.play()
+                                        rebuilt.write(chunkBuf, 0, alignedWrite, AudioTrack.WRITE_BLOCKING)
+                                        trackPausedForIdle = false
+                                    }
+                                    lastPcmWriteMs = System.currentTimeMillis()
                                 }
                             }
                         }
                     } else {
+                        val idleMs = System.currentTimeMillis() - lastPcmWriteMs
+                        val track = audioTrack
+                        if (!trackPausedForIdle && idleMs > IDLE_PAUSE_MS && track != null && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                            try {
+                                track.pause()
+                                track.flush()
+                                trackPausedForIdle = true
+                            } catch (_: Exception) {
+                            }
+                        }
                         delay(if (isSmooth) 12L else 6L)
                     }
                 }
@@ -224,18 +370,11 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                 }
             } finally {
                 _isStreaming.value = false
-                if (activeTrackRef === audioTrack) activeTrackRef = null
                 try {
                     raf?.close()
                 } catch (_: Exception) {
                 }
-                try {
-                    audioTrack?.pause()
-                    audioTrack?.flush()
-                    audioTrack?.stop()
-                    audioTrack?.release()
-                } catch (_: Exception) {
-                }
+                releaseTrackQuietly(audioTrack)
             }
         }
     }
@@ -247,7 +386,7 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
     private fun stopStreamingInternal(deleteWav: Boolean) {
         streamJob?.cancel()
         streamJob = null
-        activeTrackRef = null
+        releaseTrackQuietly(activeTrackRef)
         _isStreaming.value = false
         if (deleteWav) {
             currentWavFile?.let { f ->
@@ -260,9 +399,10 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
         }
     }
 
-    private fun alignFrameOffset(offset: Long): Long {
+    private fun alignFrameOffset(offset: Long, bytesPerFrame: Int): Long {
+        val bpf = bytesPerFrame.coerceAtLeast(2)
         val clamped = offset.coerceAtLeast(WAV_HEADER_BYTES)
         val delta = clamped - WAV_HEADER_BYTES
-        return WAV_HEADER_BYTES + (delta - (delta % BYTES_PER_FRAME))
+        return WAV_HEADER_BYTES + (delta - (delta % bpf))
     }
 }

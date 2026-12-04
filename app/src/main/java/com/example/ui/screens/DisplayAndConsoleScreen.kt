@@ -27,6 +27,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -369,7 +371,9 @@ fun DisplayAndConsoleScreen(
     var showFunctionKeysRow by remember { mutableStateOf(false) }
     var showQuickMacrosMenu by remember { mutableStateOf(false) }
     var showHudMacrosMenu by remember { mutableStateOf(false) }
-    var hudExpanded by remember { mutableStateOf(true) }
+    var hudExpanded by remember { mutableStateOf(false) }
+    var perfHudFullContainer by remember { mutableStateOf(false) }
+    var edgeSliderOffsetY by remember { mutableFloatStateOf(0f) }
     var showLiveErrorWindow by remember(activeVm?.id) { mutableStateOf(false) }
     var dismissedErrorCount by remember(activeVm?.id) { mutableIntStateOf(0) }
 
@@ -433,7 +437,7 @@ fun DisplayAndConsoleScreen(
     LaunchedEffect(isImmersiveFullscreen) {
         if (isImmersiveFullscreen) {
             showProKeyboardToolbar = false
-            hudExpanded = true
+            hudExpanded = false
         }
     }
 
@@ -1679,7 +1683,7 @@ fun DisplayAndConsoleScreen(
                 }
             } // END OF VNC CANVAS BOX — Sibling overlay bars live OUTSIDE pointerInput(Unit) so horizontal toolbar slides never get stolen!
 
-            // Persistent Fullscreen Top HUD: independent sibling over the canvas, slides effortlessly with LazyRow + chevrons
+            // Persistent Fullscreen Edge Slider + Top HUD: independent sibling over the canvas
                 if (isImmersiveFullscreen) {
                     val statusDotColor = when {
                         hasActiveFrame -> Color(0xFF00E676)
@@ -1687,62 +1691,95 @@ fun DisplayAndConsoleScreen(
                         else -> Color(0xFFFFAB00)
                     }
                     val hudListState = rememberLazyListState()
-                    Box(
+
+                    // Screen-edge docked slider tab when HUD is collapsed: tap or swipe inward to open, drag vertically to reposition
+                    if (!hudExpanded) {
+                        var dragAccumX by remember { mutableFloatStateOf(0f) }
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .offset { androidx.compose.ui.unit.IntOffset(0, edgeSliderOffsetY.toInt()) }
+                                .clip(RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp))
+                                .background(Color(0xD90B101B))
+                                .border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
+                                )
+                                .pointerInput(Unit) {
+                                    detectDragGestures(
+                                        onDragStart = { dragAccumX = 0f },
+                                        onDragEnd = { dragAccumX = 0f },
+                                        onDragCancel = { dragAccumX = 0f },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragAccumX += dragAmount.x
+                                            if (dragAccumX < -28f) {
+                                                dragAccumX = 0f
+                                                hudExpanded = true
+                                            } else {
+                                                edgeSliderOffsetY = (edgeSliderOffsetY + dragAmount.y).coerceIn(-220f, 220f)
+                                            }
+                                        }
+                                    )
+                                }
+                                .clickable { hudExpanded = true }
+                                .padding(start = 10.dp, end = 6.dp, top = 12.dp, bottom = 12.dp)
+                                .testTag("fullscreen_hud_expand_button"),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronLeft,
+                                contentDescription = "Slide Open Controls",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(statusDotColor)
+                                )
+                                Text(
+                                    text = "${vncCurrentFps}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (thermalThrottleStatus.isThrottled) Color(0xFFFFC107) else Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.75f))
+                            )
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = hudExpanded,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .statusBarsPadding()
                             .padding(top = 6.dp, start = 8.dp, end = 8.dp)
                     ) {
-                        AnimatedContent(
-                            targetState = hudExpanded,
-                            transitionSpec = { fadeIn() togetherWith fadeOut() },
-                            label = "fullscreen_hud_manual_toggle"
-                        ) { expanded ->
-                            if (!expanded) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(Color(0xCC0B101B))
-                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
-                                        .clickable { hudExpanded = true }
-                                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                                        .testTag("fullscreen_hud_expand_button"),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(statusDotColor)
-                                    )
-                                    Text(
-                                        text = if (thermalThrottleStatus.isThrottled) {
-                                            "${vncCurrentFps} FPS • THERMAL • Menu"
-                                        } else {
-                                            "${vncCurrentFps} FPS • Menu"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (thermalThrottleStatus.isThrottled) Color(0xFFFFC107) else Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowDown,
-                                        contentDescription = "Show Top Controls",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(24.dp))
-                                        .background(Color(0xDE0B101B))
-                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(Color(0xDE0B101B))
+                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1796,6 +1833,16 @@ fun DisplayAndConsoleScreen(
                                         item { ProKeyButton("Mount Disk") { onMountDiskClick() } }
                                         item { ProKeyButton("Boot Key") { onSendBootAnyKey() } }
                                         item { ProKeyButton("${vncCurrentFps}/${vncTargetFps} FPS") { onCycleTargetFps() } }
+                                        item {
+                                            ProKeyButton(
+                                                if (perfHudFullContainer) "Hide Perf" else "Perf Tab",
+                                                testTag = "hud_perf_tab_button"
+                                            ) {
+                                                showPerfHud = true
+                                                perfHudFullContainer = !perfHudFullContainer
+                                                hudExpanded = false
+                                            }
+                                        }
                                         item { ProKeyButton(if (vncTurboVideoMode) "16b Video" else "32b HD") { onToggleTurboVideoMode() } }
                                         item { ProKeyButton(if (audioMuted) "Muted" else "Sound") { onToggleAudioMute() } }
                                         item {
@@ -1928,14 +1975,12 @@ fun DisplayAndConsoleScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.KeyboardArrowUp,
-                                            contentDescription = "Minimize Top Bar",
+                                            contentDescription = "Dock to Screen Edge",
                                             tint = Color.White,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
-                            }
-                        }
                     }
 
                     if (serialHasPrompt) {
@@ -2021,17 +2066,31 @@ fun DisplayAndConsoleScreen(
                         .testTag("vm_live_soft_keyboard_proxy")
                 )
 
-                // Isolated Corner Performance HUD (FPS / CPU / RAM / Thermal / Host Battery)
-                if (showPerfHud && hasActiveFrame) {
+                // Full-Width Performance HUD Bar that expands to cover the entire VM container screen
+                if (showPerfHud && (hasActiveFrame || perfHudFullContainer)) {
                     com.example.ui.components.CornerPerfHudOverlay(
                         activePid = activePid,
                         allocatedCores = activeVm?.cpuCores ?: 2,
                         vncFps = vncCurrentFps,
                         thermalTempC = thermalThrottleStatus.currentTempC,
                         batterySnapshot = batterySnapshot,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = if (isImmersiveFullscreen) 56.dp else 8.dp, end = 8.dp)
+                        vmName = activeVm?.name ?: "Virtual Machine",
+                        allocatedRamMb = activeVm?.ramLimitMb ?: 2048,
+                        targetFps = vncTargetFps,
+                        isThrottled = thermalThrottleStatus.isThrottled,
+                        expandedFullContainer = perfHudFullContainer,
+                        onExpandedChange = { perfHudFullContainer = it },
+                        onHideHud = {
+                            perfHudFullContainer = false
+                            showPerfHud = false
+                        },
+                        modifier = if (perfHudFullContainer) {
+                            Modifier.fillMaxSize()
+                        } else {
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .then(if (isImmersiveFullscreen && hudExpanded) Modifier.padding(top = 56.dp) else Modifier)
+                        }
                     )
                 }
 

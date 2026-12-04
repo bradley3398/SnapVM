@@ -442,7 +442,7 @@ private fun NativeWebsiteShowcaseTab(
                         OutlinedButton(
                             onClick = {
                                 val shareText = buildString {
-                                    appendLine("SnapVM Studio v14.0 — Native ARM64 & x86_64 QEMU 11.1.4 Virtualization Engine for Android")
+                                    appendLine("SnapVM Studio v27.0 — Native ARM64 & x86_64 QEMU 11.1.4 Virtualization Engine for Android")
                                     appendLine("Created by Lord Bradley Callison (GPL-2.0-only)")
                                     appendLine("Public GitHub Repository: $publicGitHubRepoUrl")
                                     appendLine("Official GitHub Pages Website: $publicWebsiteUrl")
@@ -655,18 +655,19 @@ private fun BinarySourceAndPublicGitHubTab(
 # 1. Push Full Source Code, Native Binaries & Screenshots to Public GitHub
 git init
 git add .
-git commit -m "Release SnapVM Studio v14.0 by Lord Bradley Callison (QEMU 11.1.4 + Aero 3D)"
+git commit -m "Release SnapVM Studio v27.0 by Lord Bradley Callison (QEMU 11.1.4 + Aero 3D + SEO)"
 git branch -M main
 git remote add origin https://github.com/bradley3398/SnapVM-Studio.git
 git push -u origin main
 
-# 2. Make GitHub Repository PUBLIC & Add Search Topics so Google Indexes It
+# 2. Make GitHub Repository PUBLIC, Set Official Homepage & Add Search Topics so Google Indexes It
 gh repo edit bradley3398/SnapVM-Studio --visibility public \
-  --description "SnapVM Studio by Lord Bradley Callison — Native ARM64 & x86_64 QEMU 11.1.4 Virtualization Engine for Android with Windows 7 Aero Glass 3D & Windows 11 ARM" \
-  --add-topic android,qemu,virtualization,windows-7,windows-11-arm,snapdragon,virgl,kvm,hypervisor,kotlin
+  --homepage "https://bradley3398.github.io/SnapVM-Studio/" \
+  --description "SnapVM Studio v27.0 by Lord Bradley Callison — Native ARM64 & x86_64 QEMU 11.1.4 Virtualization Engine for Android with Windows 7 Aero Glass 3D, Windows 11 ARM & Linux" \
+  --add-topic android,qemu,virtualization,windows-7,windows-11-arm,snapdragon,virgl,kvm,hypervisor,kotlin,jetpack-compose,android-16
 
 # 3. GitHub Pages Website Auto-Deploys from /docs via .github/workflows/pages.yml
-# Includes Schema.org SoftwareApplication JSON-LD, docs/sitemap.xml & docs/robots.txt
+# Includes 4x Schema.org JSON-LD schemas, docs/sitemap.xml (with Google Image Sitemap) & docs/robots.txt
         """.trimIndent()
     }
 

@@ -2269,6 +2269,42 @@ class ExampleUnitTest {
             exitCode = 1
         )
         assertEquals(com.example.engine.CrashDiagnosisCategory.STALE_UNIX_SOCKET, sockDiag?.category)
+
+        val snapDiag = com.example.engine.QemuCrashAnalyzer.analyze(
+            stderrLines = listOf("libqemu-system-x86_64.so: Snapshot 'warm_boot_state' does not exist in one or more devices"),
+            exitCode = 1
+        )
+        assertEquals(com.example.engine.CrashDiagnosisCategory.MISSING_WARM_SNAPSHOT, snapDiag?.category)
+        val brokenWarmVm = VirtualMachineEntity(
+            name = "Win10",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            primaryImageUri = "file:///tmp/win10.qcow2",
+            primaryImageName = "win10.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 1024L,
+            autoWarmResumeEnabled = true,
+            warmBootSnapshotTag = "warm_boot_state",
+            dynamicMonitorQmpObject = true
+        )
+        val fixedWarmVm = com.example.engine.QemuCrashAnalyzer.applyAutoFix(
+            brokenWarmVm,
+            com.example.engine.CrashDiagnosisCategory.MISSING_WARM_SNAPSHOT
+        )
+        assertFalse(fixedWarmVm.autoWarmResumeEnabled)
+        assertEquals("", fixedWarmVm.warmBootSnapshotTag)
+
+        val qmpObjCmd = QemuCommandBuilder.buildCommand(
+            vm = brokenWarmVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win10.qcow2",
+            qmpSocketPath = "/tmp/qmp.sock"
+        )
+        assertTrue(qmpObjCmd.contains("monitor-qmp,id=qmp0,chardev=qmpchar0"))
+        assertFalse(qmpObjCmd.contains("-mon"))
     }
 
     @Test

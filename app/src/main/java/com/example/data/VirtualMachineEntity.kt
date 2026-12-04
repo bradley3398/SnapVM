@@ -80,7 +80,7 @@ data class VirtualMachineEntity(
     val cpuExtraFlags: String = "pmu=off", // e.g. "pmu=off" on ARM64 or "+topoext,+invtsc" on x86_64
     val customCliFlags: String = "",
     // Speed Boost & Power-Tool Fields (Warm-Boot, QCOW2 L2 Cache, Render Scale, Unix VNC, Mic)
-    val warmBootSnapshotTag: String = "warm_boot_state",
+    val warmBootSnapshotTag: String = "",
     val autoWarmResumeEnabled: Boolean = false,
     val l2CacheSizeMb: Int = 0, // -1 = Auto dynamic (8/16/32M), 0 = Standard, 8/16/32 = Explicit MB
     val displayRenderScale: Float = 1.0f, // 0.75f (Perf) or 1.0f (Native)

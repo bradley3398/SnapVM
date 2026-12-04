@@ -42,23 +42,28 @@ import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -98,8 +103,12 @@ import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
 
 /**
- * Isolated lightweight corner HUD polling QEMU process telemetry once per second
+ * Isolated lightweight Performance HUD polling QEMU process telemetry once per second
  * without causing the underlying VM SurfaceView to recompose.
+ *
+ * - Compact mode: sleek edge-to-edge telemetry bar across the top of the VM container.
+ * - Expanded mode: covers the full VM container screen with live FPS, CPU, RAM, Thermal,
+ *   and Host Battery cards and 1-tap Minimize/Close controls.
  */
 @Composable
 fun CornerPerfHudOverlay(
@@ -108,12 +117,28 @@ fun CornerPerfHudOverlay(
     vncFps: Int,
     thermalTempC: Float,
     batterySnapshot: HostBatterySnapshot,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    vmName: String = "Virtual Machine",
+    allocatedRamMb: Int = 2048,
+    targetFps: Int = 60,
+    isThrottled: Boolean = false,
+    expandedFullContainer: Boolean = false,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
+    onHideHud: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val reader = remember(context) { ProcTelemetryReader(context) }
     var cpuPct by remember { mutableStateOf(0f) }
     var rssMb by remember { mutableStateOf(0) }
+    var localExpanded by remember { mutableStateOf(expandedFullContainer) }
+
+    LaunchedEffect(expandedFullContainer) {
+        localExpanded = expandedFullContainer
+    }
+    fun setExpanded(next: Boolean) {
+        localExpanded = next
+        onExpandedChange?.invoke(next)
+    }
 
     LaunchedEffect(activePid, allocatedCores) {
         var prevSnapshot = reader.sampleProcessTelemetry(activePid, allocatedCores, null)
@@ -127,50 +152,323 @@ fun CornerPerfHudOverlay(
         }
     }
 
+    val safeAllocatedRam = allocatedRamMb.coerceAtLeast(256)
+    val safeTargetFps = targetFps.coerceAtLeast(15)
+    val fpsProgress = (vncFps.toFloat() / safeTargetFps.toFloat()).coerceIn(0f, 1f)
+    val cpuProgress = (cpuPct / 100f).coerceIn(0f, 1f)
+    val ramProgress = (rssMb.toFloat() / safeAllocatedRam.toFloat()).coerceIn(0f, 1f)
+    val tempColor = when {
+        thermalTempC >= 43f -> Color(0xFFFF6B6B)
+        thermalTempC >= 38f -> Color(0xFFFBBF24)
+        else -> Color(0xFF10B981)
+    }
+
+    if (!localExpanded) {
+        Surface(
+            shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
+            color = Color(0xCC060A10),
+            border = BorderStroke(1.dp, Color(0x5500B4D8)),
+            modifier = modifier
+                .fillMaxWidth()
+                .clickable { setExpanded(true) }
+                .testTag("corner_perf_hud")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "FPS $vncFps",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = if (isThrottled) Color(0xFFFBBF24) else Color(0xFF10B981),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = "CPU ${cpuPct.roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = Color(0xFF38BDF8),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = "RAM ${rssMb}M",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = Color(0xFFE2E8F0),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (thermalTempC > 0f) {
+                        Text(
+                            text = "${thermalTempC.roundToInt()}°C",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = tempColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (batterySnapshot.isCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd,
+                        contentDescription = "Host Battery ${batterySnapshot.levelPercent}%",
+                        tint = if (batterySnapshot.isCharging) Color(0xFF10B981) else Color(0xFF94A3B8),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "${batterySnapshot.levelPercent}%",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = Color(0xFFCBD5E1),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Icon(
+                        imageVector = Icons.Default.OpenInFull,
+                        contentDescription = "Expand Performance Overlay",
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+    } else {
+        Surface(
+            color = Color(0xEA060B12),
+            modifier = modifier
+                .fillMaxSize()
+                .testTag("full_container_perf_overlay")
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+            ) {
+                val isWide = maxWidth >= 520.dp
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Top header bar
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = "Live Performance",
+                                tint = Color(0xFF00B4D8),
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Live Performance Monitor",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$vmName • PID ${activePid ?: "—"} • ${allocatedCores} vCPU",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = Color(0xFF94A3B8),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { setExpanded(false) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                border = BorderStroke(1.dp, Color(0x8838BDF8)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("perf_overlay_minimize_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloseFullscreen,
+                                    contentDescription = "Minimize Performance Tab",
+                                    tint = Color(0xFF38BDF8),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Bar", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (onHideHud != null) {
+                                IconButton(
+                                    onClick = {
+                                        setExpanded(false)
+                                        onHideHud()
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("perf_overlay_close_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Hide Performance Overlay",
+                                        tint = Color(0xFFCBD5E1)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Responsive 2x2 grid in landscape/wide containers, stacked in compact portrait
+                    if (isWide) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            PerfContainerMetricCard(
+                                title = "FRAME RATE",
+                                value = "$vncFps FPS",
+                                subtitle = if (isThrottled) "Eco Guard Throttled • Cap ${safeTargetFps} FPS" else "Target Cap ${safeTargetFps} FPS",
+                                progress = fpsProgress,
+                                accentColor = if (isThrottled) Color(0xFFFBBF24) else Color(0xFF10B981),
+                                modifier = Modifier.weight(1f)
+                            )
+                            PerfContainerMetricCard(
+                                title = "CPU UTILIZATION (/proc)",
+                                value = "${cpuPct.roundToInt()}%",
+                                subtitle = "$allocatedCores vCPU threads allocated",
+                                progress = cpuProgress,
+                                accentColor = Color(0xFF38BDF8),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            PerfContainerMetricCard(
+                                title = "GUEST MEMORY (RSS)",
+                                value = "${rssMb} MB",
+                                subtitle = "of ${safeAllocatedRam} MB allocated (${(ramProgress * 100).roundToInt()}%)",
+                                progress = ramProgress,
+                                accentColor = Color(0xFFA78BFA),
+                                modifier = Modifier.weight(1f)
+                            )
+                            PerfContainerMetricCard(
+                                title = "THERMAL & HOST POWER",
+                                value = if (thermalTempC > 0f) "${thermalTempC.roundToInt()}°C • ${batterySnapshot.levelPercent}%" else "${batterySnapshot.levelPercent}%",
+                                subtitle = if (batterySnapshot.isCharging) "Host Charging (${batterySnapshot.plugSourceLabel})" else "Running on Battery (${batterySnapshot.plugSourceLabel})",
+                                progress = (batterySnapshot.levelPercent / 100f).coerceIn(0f, 1f),
+                                accentColor = tempColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    } else {
+                        PerfContainerMetricCard(
+                            title = "FRAME RATE",
+                            value = "$vncFps FPS",
+                            subtitle = if (isThrottled) "Eco Guard Throttled • Cap ${safeTargetFps} FPS" else "Target Cap ${safeTargetFps} FPS",
+                            progress = fpsProgress,
+                            accentColor = if (isThrottled) Color(0xFFFBBF24) else Color(0xFF10B981),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        PerfContainerMetricCard(
+                            title = "CPU UTILIZATION (/proc)",
+                            value = "${cpuPct.roundToInt()}%",
+                            subtitle = "$allocatedCores vCPU threads allocated",
+                            progress = cpuProgress,
+                            accentColor = Color(0xFF38BDF8),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        PerfContainerMetricCard(
+                            title = "GUEST MEMORY (RSS)",
+                            value = "${rssMb} MB",
+                            subtitle = "of ${safeAllocatedRam} MB allocated (${(ramProgress * 100).roundToInt()}%)",
+                            progress = ramProgress,
+                            accentColor = Color(0xFFA78BFA),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        PerfContainerMetricCard(
+                            title = "THERMAL & HOST POWER",
+                            value = if (thermalTempC > 0f) "${thermalTempC.roundToInt()}°C • ${batterySnapshot.levelPercent}%" else "${batterySnapshot.levelPercent}%",
+                            subtitle = if (batterySnapshot.isCharging) "Host Charging (${batterySnapshot.plugSourceLabel})" else "Running on Battery (${batterySnapshot.plugSourceLabel})",
+                            progress = (batterySnapshot.levelPercent / 100f).coerceIn(0f, 1f),
+                            accentColor = tempColor,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PerfContainerMetricCard(
+    title: String,
+    value: String,
+    subtitle: String,
+    progress: Float,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = Color(0xBD060A10),
-        border = BorderStroke(1.dp, Color(0x6600B4D8)),
-        modifier = modifier.testTag("corner_perf_hud")
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xCC0F172A),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+        modifier = modifier
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "FPS $vncFps",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                color = Color(0xFF10B981),
-                fontWeight = FontWeight.Bold
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF94A3B8),
+                fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "CPU ${cpuPct.roundToInt()}%",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                color = Color(0xFF38BDF8)
+                text = value,
+                style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Monospace),
+                color = accentColor,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            LinearProgressIndicator(
+                progress = { progress },
+                color = accentColor,
+                trackColor = Color(0x33FFFFFF),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
             )
             Text(
-                text = "RAM ${rssMb}M",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                color = Color(0xFFE2E8F0)
-            )
-            if (thermalTempC > 0f) {
-                Text(
-                    text = "${thermalTempC.roundToInt()}°C",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = if (thermalTempC >= 42f) Color(0xFFFF6B6B) else Color(0xFFFBBF24)
-                )
-            }
-            Icon(
-                imageVector = if (batterySnapshot.isCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd,
-                contentDescription = "Host Battery ${batterySnapshot.levelPercent}%",
-                tint = if (batterySnapshot.isCharging) Color(0xFF10B981) else Color(0xFF94A3B8),
-                modifier = Modifier.size(13.dp)
-            )
-            Text(
-                text = "${batterySnapshot.levelPercent}%",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                color = Color(0xFFCBD5E1)
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFFCBD5E1),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

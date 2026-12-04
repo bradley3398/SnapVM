@@ -90,6 +90,7 @@ class VncClient(private val scope: CoroutineScope) {
     private val outputWriteLock = Any()
     private var readerJob: Job? = null
     private var writerJob: Job? = null
+    private val sessionGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile
     private var writeChannel: Channel<suspend (DataOutputStream) -> Unit>? = null
 
@@ -244,12 +245,14 @@ class VncClient(private val scope: CoroutineScope) {
         }
         _connectionState.value = VncConnectionState.Connecting(displayEndpoint, port)
 
+        val myGeneration = sessionGeneration.incrementAndGet()
         val useRgb565 = _turboVideoMode.value
         val sessionWriteChannel = Channel<suspend (DataOutputStream) -> Unit>(Channel.UNLIMITED)
         writeChannel = sessionWriteChannel
 
         readerJob = scope.launch(Dispatchers.IO) {
             val inflater = Inflater()
+            var sessionWriterJob: Job? = null
             try {
                 val startTimeMs = System.currentTimeMillis()
                 var tcpSock: Socket? = null
@@ -503,16 +506,18 @@ class VncClient(private val scope: CoroutineScope) {
                 setTimeoutMs(2500)
 
                 // Single ordered writer coroutine for pointer/key/clipboard events (synchronized with outputWriteLock)
-                writerJob?.cancel()
-                writerJob = launch(Dispatchers.IO) {
+                sessionWriterJob?.cancel()
+                val launchedWriter = launch(Dispatchers.IO) {
                     try {
                         for (task in sessionWriteChannel) {
-                            if (!isActive || isTransportClosed()) break
+                            if (!isActive || isTransportClosed() || sessionGeneration.get() != myGeneration) break
                             task(output)
                         }
                     } catch (_: Exception) {
                     }
                 }
+                sessionWriterJob = launchedWriter
+                writerJob = launchedWriter
 
                 var framesInWindow = 0
                 var windowStartMs = System.currentTimeMillis()
@@ -853,14 +858,20 @@ class VncClient(private val scope: CoroutineScope) {
                         }
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                val msg = e.message ?: e.javaClass.simpleName
-                _connectionState.value = VncConnectionState.Error("VNC $host:$port -> $msg")
+                if (isActive && sessionGeneration.get() == myGeneration) {
+                    val msg = e.message ?: e.javaClass.simpleName
+                    _connectionState.value = VncConnectionState.Error("VNC $host:$port -> $msg")
+                }
             } finally {
                 sessionWriteChannel.close()
-                writerJob?.cancel()
+                sessionWriterJob?.cancel()
                 inflater.end()
-                _currentFps.value = 0
+                if (sessionGeneration.get() == myGeneration) {
+                    _currentFps.value = 0
+                }
             }
         }
     }
@@ -1033,6 +1044,7 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     fun disconnect(clearFramebuffer: Boolean = true) {
+        sessionGeneration.incrementAndGet()
         latestMovePointer.set(null)
         moveFlushScheduled.set(false)
         lastSentButtonMask = 0

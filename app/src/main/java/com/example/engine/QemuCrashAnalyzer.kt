@@ -22,6 +22,10 @@ enum class CrashDiagnosisCategory(val title: String, val autoFixLabel: String) {
     UNSUPPORTED_STORAGE_OR_HTTP_ISO(
         title = "Unsupported UFS Bus / Remote HTTP ISO Driver",
         autoFixLabel = "Fallback Standard Storage & Relaunch"
+    ),
+    MISSING_WARM_SNAPSHOT(
+        title = "Warm-Boot Snapshot Missing on Disk or NVRAM",
+        autoFixLabel = "Cold Boot Without Snapshot & Relaunch"
     )
 }
 
@@ -116,6 +120,18 @@ object QemuCrashAnalyzer {
                 )
             }
 
+            low.contains("does not exist in one or more devices") ||
+                low.contains("could not load vm state") ||
+                low.contains("error while loading state") ||
+                (low.contains("snapshot") && (low.contains("does not exist") || low.contains("not found"))) -> {
+                QemuCrashDiagnosis(
+                    category = CrashDiagnosisCategory.MISSING_WARM_SNAPSHOT,
+                    summary = "The saved Warm-Boot snapshot tag was not found on one or more attached disks/UEFI NVRAM.",
+                    rootCauseLine = tailLine,
+                    exitCode = exitCode
+                )
+            }
+
             else -> null
         }
     }
@@ -170,6 +186,13 @@ object QemuCrashAnalyzer {
                     storageController = safeCtrl,
                     ufsWriteBoosterEnabled = false,
                     remoteIsoUrl = clearRemoteIso
+                )
+            }
+
+            CrashDiagnosisCategory.MISSING_WARM_SNAPSHOT -> {
+                vm.copy(
+                    autoWarmResumeEnabled = false,
+                    warmBootSnapshotTag = ""
                 )
             }
         }

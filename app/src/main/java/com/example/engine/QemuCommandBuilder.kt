@@ -2682,8 +2682,8 @@ object QemuCommandBuilder {
             if (vm.dynamicMonitorQmpObject) {
                 args.add("-chardev")
                 args.add("socket,id=qmpchar0,path=$qmpSocketPath,server=on,wait=off")
-                args.add("-mon")
-                args.add("chardev=qmpchar0,mode=control")
+                args.add("-object")
+                args.add("monitor-qmp,id=qmp0,chardev=qmpchar0")
             } else {
                 args.add("-qmp")
                 args.add("unix:$qmpSocketPath,server,nowait")

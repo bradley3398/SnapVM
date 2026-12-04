@@ -59,7 +59,7 @@ jobs:
             TAG="${GITHUB_REF#refs/tags/}"
           else
             VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-            TAG="v${VER:-21.0}"
+            TAG="v${VER:-27.0}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved release tag: ${TAG}"
@@ -133,17 +133,16 @@ jobs:
           body: |
             ## SnapVM Studio ${{ steps.version.outputs.tag }}
 
-            Native ARM64 & x86_64 virtualization studio for Android powered by **full Termux X11 QEMU 11.1.4** (zero `proot`).
+            Native ARM64 & x86_64 virtualization studio for Android powered by **full Termux X11 QEMU 11.1.4** (zero `proot`, zero root required), architected by **Lord Bradley Callison**.
 
             ### Highlights
-            - **Full QEMU 11.1.4 (`aarch64`, `x86_64`, `i386`, `qemu-img`)** with auto-detected `-display sdl,gl=on` & automatic triple-buffered VNC / SPICE fallback
-            - **16 KB Page-Size Compliant**: 137/137 bundled `arm64-v8a` `.so` libraries verified `>= 0x4000` ELF LOAD aligned, targeting Android 16 (API 36)
-            - **Guest Audio Engine**: Per-VM Audio Output toggle (`ich9-intel-hda` + `hda-duplex`) via SPICE, PulseAudio, or Android PCM
-            - **One-Tap Performance Profiles**: Eco (2 vCPU / 30 FPS), Balanced (4 vCPU / 60 FPS), and Max Turbo (6 vCPU / 120 FPS + RGB565)
-            - **Per-Architecture Hardware Filtering & 14+ Bootloaders**: EDK2 UEFI + per-VM `vars.fd` NVRAM, Secure Boot, SeaBIOS, LinuxBoot DMA, Multiboot DMA, PVH Direct, and iPXE
-            - **Portable `.snapvm` & `.cvbi` Import/Export**: Export VM configs + NVRAM to `/Download/SnapVM_Exports`
+            - **Full QEMU 11.1.4 (`aarch64`, `x86_64`, `i386`, `qemu-img`)**: Native `-object monitor-qmp`, UFS 4.1 Write Booster, VirtIO-GPU Native Context, Multi-Monitor (`max_outputs=2`), 32-bit ARM compatibility (`aarch64=off`), and ARM64 SVE/SME vector modes
+            - **Display & Android 16 Superpowers**: 6 True OS Themes (SnapVM Dark, Windows 95, Windows XP Luna, Windows 7 Aero, Windows 11 Mica, macOS Dark), AGSL CRT/Retro Shaders, Adaptive Refresh Rate (ARR) Sync, External Display + Trackpad mode, PiP, right-edge draggable HUD slider, and full-container Live Performance Monitor
+            - **Storage, Snapshots & Security**: 6 virtual disk formats (`QCOW2`, `RAW`, `VMDK`, `VHDX`, `VHD`, `VDI`), Zero-Space Linked Clones, Snapshot Tree & Auto-Checkpoint, AES-256 LUKS disk encryption, Auto-Trim (`discard=unmap`), Linux Cloud-Init ISO generator, and HTTP/HTTPS remote ISO streaming
+            - **Pro Controls & Diagnostics**: LAN QR-Code Remote VNC with one-time password, Live MP4 VM Recorder, Smart Crash Analyzer with 1-tap Auto-Fix & automatic Cold-Boot snapshot fallback, QMP Hardware Tree Inspector, and live guest stereo audio
+            - **16 KB Page-Size Compliant**: All bundled `arm64-v8a` `.so` libraries verified `>= 0x4000` ELF LOAD aligned, targeting Android 16 (API 36)
 
             ### Install Instructions
             1. Download **`SnapVM-Studio-${{ steps.version.outputs.tag }}-arm64-v8a.apk`** below.
             2. Open the APK on your ARM64 Android 10–17 device and tap **Install**.
-            3. Visit the [SnapVM Studio Website](https://bradley3398.github.io/SnapVM-Studio/) for screenshots, hardware matrix, and setup guides.
+            3. Visit the **[Official SnapVM Studio Website](https://bradley3398.github.io/SnapVM-Studio/)** for live screenshots, interactive theme previews, hardware matrix, and source inspection.
