@@ -81,7 +81,12 @@ interface VirtualizationEngine {
         dtbPath: String? = null,
         guestAgentSocketPath: String? = null,
         audioStreamWavPath: String? = null,
-        qemuCapabilities: QemuCapabilities = QemuCapabilities()
+        qemuCapabilities: QemuCapabilities = QemuCapabilities(),
+        vncUnixSocketPath: String? = null,
+        loadVmTag: String? = null,
+        sandboxSnapshotMode: Boolean = false,
+        luksPassphrase: String? = null,
+        lanVncBindAll: Boolean = false
     ): EngineLaunchPlan
 }
 
@@ -110,20 +115,32 @@ object NativeProcessEnvironment {
     fun applyGpuAndVulkanEnv(
         env: MutableMap<String, String>,
         vm: VirtualMachineEntity,
-        nativeLibraryDir: String
+        nativeLibraryDir: String,
+        cacheDir: File? = null,
+        context: Context? = null
     ) {
         val gpuMode = vm.gpuAccelMode
         val renderServerPath = File(nativeLibraryDir, "libvirgl_render_server.so").absolutePath
         env["LD_LIBRARY_PATH"] = nativeLibraryDir
         env["VIRGL_RENDER_SERVER_PATH"] = renderServerPath
 
-        if (gpuMode == "ZINK_TURNIP" || vm.turnipZinkEnabled) {
+        val shaderRoot = cacheDir ?: env["TMPDIR"]?.takeIf { it.isNotBlank() }?.let { File(it) }
+        if (shaderRoot != null) {
+            val mesaCacheDir = File(shaderRoot, "mesa_shaders").apply { mkdirs() }
+            env["MESA_SHADER_CACHE_DIR"] = mesaCacheDir.absolutePath
+        }
+        env["MESA_SHADER_CACHE_DISABLE"] = "0"
+        env["MESA_GLSL_CACHE_ENABLE"] = "1"
+        env["MESA_DISK_CACHE_SINGLE_FILE"] = "1"
+        env["MESA_SHADER_CACHE_MAX_SIZE"] = "256M"
+
+        if (gpuMode == "ZINK_TURNIP" || vm.turnipZinkEnabled || vm.useCustomTurnipDriver) {
             env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
             env["GALLIUM_DRIVER"] = "zink"
             env["ZINK_DESCRIPTORS"] = "lazy"
             env["TU_DEBUG"] = "noconform"
         }
-        if (gpuMode == "VULKAN_VENUS" || gpuMode == "RUTABAGA_VULKAN" || gpuMode == "ZINK_TURNIP") {
+        if (gpuMode == "VULKAN_VENUS" || gpuMode == "RUTABAGA_VULKAN" || gpuMode == "ZINK_TURNIP" || vm.useCustomTurnipDriver) {
             env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
             val freedrenoIcd = File(nativeLibraryDir, "freedreno_icd.aarch64.json")
             val vendorAdrenoJson = File("/vendor/etc/vulkan/icd.d/adreno_icd.json")
@@ -139,13 +156,21 @@ object NativeProcessEnvironment {
                 }
             }
         }
-        if (gpuMode == "VIRGL_OPENGL_ES" || gpuMode == "VULKAN_VENUS" || gpuMode == "ZINK_TURNIP" ||
+        if (gpuMode == "VIRGL_OPENGL_ES" || gpuMode == "VIRGL_HOST_BLOBS" || gpuMode == "VULKAN_VENUS" || gpuMode == "ZINK_TURNIP" ||
             vm.virglOpenGlEs || vm.vgaCard == "virtio-gpu-gl-pci" || vm.vgaCard == "virtio-vga-gl"
         ) {
-            env["MESA_GL_VERSION_OVERRIDE"] = "4.5"
+            env["MESA_GL_VERSION_OVERRIDE"] = "4.6"
             env["MESA_GLES_VERSION_OVERRIDE"] = "3.2"
             env["LIBGL_ALWAYS_SOFTWARE"] = "0"
             env["VIRGL_DEBUG"] = "verbose"
+        }
+        if (context != null && vm.useCustomTurnipDriver) {
+            val turnipEnv = VulkanDriverManager.buildCustomDriverLaunchEnv(
+                context = context,
+                nativeLibraryDir = nativeLibraryDir,
+                useCustomTurnip = true
+            )
+            env.putAll(turnipEnv)
         }
     }
 }
@@ -277,7 +302,12 @@ class QemuVirtualizationEngine : VirtualizationEngine {
         dtbPath: String?,
         guestAgentSocketPath: String?,
         audioStreamWavPath: String?,
-        qemuCapabilities: QemuCapabilities
+        qemuCapabilities: QemuCapabilities,
+        vncUnixSocketPath: String?,
+        loadVmTag: String?,
+        sandboxSnapshotMode: Boolean,
+        luksPassphrase: String?,
+        lanVncBindAll: Boolean
     ): EngineLaunchPlan {
         val qemuShareDir = QemuFirmwareManager.ensureFirmwareExtracted(context)
         val resolvedFirmwarePath = QemuFirmwareManager.resolveFirmwarePath(
@@ -304,6 +334,12 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             null
         }
 
+        val pcapPath = if (vm.pcapCaptureEnabled) {
+            File(File(context.filesDir, "pcap").apply { mkdirs() }, "vm_${vm.id}_capture.pcap").absolutePath
+        } else {
+            null
+        }
+
         val args = QemuCommandBuilder.buildCommand(
             vm = vm,
             nativeLibraryDir = nativeLibraryDir,
@@ -322,14 +358,20 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             availableHostRamMb = availableHostRamMb,
             qemuBinarySupportsEglGl = qemuCapabilities.supportsEglHeadless,
             audioStreamWavPath = audioStreamWavPath,
-            qemuCapabilities = qemuCapabilities
+            qemuCapabilities = qemuCapabilities,
+            vncUnixSocketPath = vncUnixSocketPath,
+            loadVmTag = loadVmTag,
+            sandboxSnapshotMode = sandboxSnapshotMode,
+            luksPassphrase = luksPassphrase,
+            lanVncBindAll = lanVncBindAll,
+            pcapOutputPath = pcapPath
         )
         val env = NativeProcessEnvironment.buildBaseEnvironment(
             nativeLibraryDir = nativeLibraryDir,
             cacheDir = context.cacheDir,
             filesDir = context.filesDir
         )
-        NativeProcessEnvironment.applyGpuAndVulkanEnv(env, vm, nativeLibraryDir)
+        NativeProcessEnvironment.applyGpuAndVulkanEnv(env, vm, nativeLibraryDir, context.cacheDir, context)
         if (args.any { it.startsWith("sdl") && it.contains("gl=on") }) {
             env.putIfAbsent("DISPLAY", ":0")
             env.putIfAbsent("XDG_RUNTIME_DIR", context.cacheDir.absolutePath)
@@ -480,7 +522,12 @@ class AvfCrosvmVirtualizationEngine : VirtualizationEngine {
         dtbPath: String?,
         guestAgentSocketPath: String?,
         audioStreamWavPath: String?,
-        qemuCapabilities: QemuCapabilities
+        qemuCapabilities: QemuCapabilities,
+        vncUnixSocketPath: String?,
+        loadVmTag: String?,
+        sandboxSnapshotMode: Boolean,
+        luksPassphrase: String?,
+        lanVncBindAll: Boolean
     ): EngineLaunchPlan {
         val bundledCrosvm = File(nativeLibraryDir, "libcrosvm.so")
         val apexCrosvm = File("/apex/com.android.virt/bin/crosvm")
@@ -642,7 +689,12 @@ class BochsVirtualizationEngine : VirtualizationEngine {
         dtbPath: String?,
         guestAgentSocketPath: String?,
         audioStreamWavPath: String?,
-        qemuCapabilities: QemuCapabilities
+        qemuCapabilities: QemuCapabilities,
+        vncUnixSocketPath: String?,
+        loadVmTag: String?,
+        sandboxSnapshotMode: Boolean,
+        luksPassphrase: String?,
+        lanVncBindAll: Boolean
     ): EngineLaunchPlan {
         val binaryPath = File(nativeLibraryDir, "libbochs.so").absolutePath
         val configDir = File(context.filesDir, "bochs").apply { mkdirs() }
@@ -766,7 +818,12 @@ class TinyEmuVirtualizationEngine : VirtualizationEngine {
         dtbPath: String?,
         guestAgentSocketPath: String?,
         audioStreamWavPath: String?,
-        qemuCapabilities: QemuCapabilities
+        qemuCapabilities: QemuCapabilities,
+        vncUnixSocketPath: String?,
+        loadVmTag: String?,
+        sandboxSnapshotMode: Boolean,
+        luksPassphrase: String?,
+        lanVncBindAll: Boolean
     ): EngineLaunchPlan {
         val binaryPath = File(nativeLibraryDir, "libtemu.so").absolutePath
         val cfgDir = File(context.filesDir, "tinyemu").apply { mkdirs() }
@@ -883,13 +940,24 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         env["QEMU_CPU"] = "max"
         env["QEMU_STRACE"] = "0"
         env["BOX64_DYNAREC"] = "1"
+        env["BOX64_MMAP32"] = "1"
         env["BOX64_DYNAREC_BIGBLOCK"] = "2"
         env["BOX64_DYNAREC_STRONGMEM"] = "1"
         env["BOX64_DYNAREC_FASTNAN"] = "1"
         env["BOX64_DYNAREC_FASTROUND"] = "1"
         env["BOX64_DYNAREC_SAFEFLAGS"] = "1"
+        env["BOX64_DYNAREC_FORWARD"] = "512"
+        env["BOX64_DYNAREC_CALLRET"] = "1"
+        env["BOX64_DYNAREC_ALIGNED_ATOMICS"] = "0"
         env["BOX64_LOG"] = "1"
         env["BOX64_NOBANNER"] = "0"
+
+        val mesaCacheDir = File(cacheDir, "mesa_shaders").apply { mkdirs() }
+        env["MESA_SHADER_CACHE_DIR"] = mesaCacheDir.absolutePath
+        env["MESA_SHADER_CACHE_DISABLE"] = "0"
+        env["MESA_GLSL_CACHE_ENABLE"] = "1"
+        env["MESA_DISK_CACHE_SINGLE_FILE"] = "1"
+        env["MESA_SHADER_CACHE_MAX_SIZE"] = "256M"
 
         if (enableTurnipZink) {
             // Mesa Turnip Vulkan + Zink OpenGL-over-Vulkan for Qualcomm Snapdragon Adreno GPUs
@@ -921,7 +989,12 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         dtbPath: String?,
         guestAgentSocketPath: String?,
         audioStreamWavPath: String?,
-        qemuCapabilities: QemuCapabilities
+        qemuCapabilities: QemuCapabilities,
+        vncUnixSocketPath: String?,
+        loadVmTag: String?,
+        sandboxSnapshotMode: Boolean,
+        luksPassphrase: String?,
+        lanVncBindAll: Boolean
     ): EngineLaunchPlan {
         val isI386 = vm.architecture.equals(QemuCommandBuilder.ARCH_I386, ignoreCase = true)
         val qemuUserX64 = File(nativeLibraryDir, "libqemu-x86_64.so")

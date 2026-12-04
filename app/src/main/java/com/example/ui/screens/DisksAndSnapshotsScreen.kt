@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.example.data.VirtualMachineEntity
 import com.example.data.VmSnapshotEntity
 import com.example.engine.DiskImageInfo
@@ -85,7 +86,9 @@ fun DisksAndSnapshotsScreen(
         sizeGb: Int,
         clusterSizeKb: Int,
         preallocation: String,
-        lazyRefcounts: Boolean
+        lazyRefcounts: Boolean,
+        encryptedLuks: Boolean,
+        luksPassphrase: String
     ) -> Unit,
     onDeleteLocalDisk: (String) -> Unit,
     onResizeLocalDisk: (String, Int) -> Unit,
@@ -93,6 +96,7 @@ fun DisksAndSnapshotsScreen(
     onCheckLocalDisk: (String) -> Unit,
     onCompactLocalDisk: (String) -> Unit = {},
     onRepairLocalDisk: (String) -> Unit = {},
+    onLinkedCloneLocalDisk: (String) -> Unit = {},
     onInspectSafDiskClick: () -> Unit,
     onHotSwapIsoClick: () -> Unit,
     onCreateSnapshot: (vmId: Int, tag: String, description: String) -> Unit,
@@ -103,9 +107,11 @@ fun DisksAndSnapshotsScreen(
     var diskName by remember { mutableStateOf("guest_root_disk") }
     var diskFormat by remember { mutableStateOf("qcow2") }
     var diskSizeGbSlider by remember { mutableFloatStateOf(32f) }
-    var clusterSizeKb by remember { mutableIntStateOf(64) }
+    var clusterSizeKb by remember { mutableIntStateOf(128) }
     var preallocation by remember { mutableStateOf("off") }
-    var lazyRefcounts by remember { mutableStateOf(false) }
+    var lazyRefcounts by remember { mutableStateOf(true) }
+    var encryptLuks by remember { mutableStateOf(false) }
+    var luksPassphrase by remember { mutableStateOf("") }
 
     var selectedVmIdForSnap by remember(virtualMachines) {
         mutableIntStateOf(virtualMachines.firstOrNull()?.id ?: -1)
@@ -314,6 +320,45 @@ fun DisksAndSnapshotsScreen(
                             colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.secondary)
                         )
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Encrypt Disk (AES-256 LUKS)",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Uses qemu-img encrypt.format=luks; prompts passphrase/Biometric at VM boot",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = encryptLuks,
+                            onCheckedChange = { encryptLuks = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.testTag("toggle_encrypt_luks_disk")
+                        )
+                    }
+
+                    if (encryptLuks) {
+                        OutlinedTextField(
+                            value = luksPassphrase,
+                            onValueChange = { luksPassphrase = it },
+                            label = { Text("AES-256 LUKS Passphrase") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("input_luks_passphrase")
+                        )
+                    }
                 }
 
                 Column {
@@ -352,9 +397,12 @@ fun DisksAndSnapshotsScreen(
                                 diskSizeGbSlider.roundToInt(),
                                 clusterSizeKb,
                                 preallocation,
-                                lazyRefcounts
+                                lazyRefcounts,
+                                encryptLuks && diskFormat == "qcow2",
+                                luksPassphrase
                             )
                         },
+                        enabled = !encryptLuks || diskFormat != "qcow2" || luksPassphrase.isNotBlank(),
                         colors = snapVmPrimaryButtonColors(tokens),
                         shape = tokens.buttonShape(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -424,6 +472,7 @@ fun DisksAndSnapshotsScreen(
                     onCheckIntegrity = { onCheckLocalDisk(info.uriOrPath) },
                     onCompactQcow2 = { onCompactLocalDisk(info.uriOrPath) },
                     onRepairQcow2 = { onRepairLocalDisk(info.uriOrPath) },
+                    onLinkedCloneQcow2 = { onLinkedCloneLocalDisk(info.uriOrPath) },
                     onDelete = { onDeleteLocalDisk(info.uriOrPath) }
                 )
             }
@@ -437,6 +486,7 @@ fun DisksAndSnapshotsScreen(
                     onCheckIntegrity = {},
                     onCompactQcow2 = {},
                     onRepairQcow2 = {},
+                    onLinkedCloneQcow2 = {},
                     onDelete = {}
                 )
             }
@@ -600,6 +650,7 @@ private fun DiskInfoRowCard(
     onCheckIntegrity: () -> Unit,
     onCompactQcow2: () -> Unit,
     onRepairQcow2: () -> Unit,
+    onLinkedCloneQcow2: () -> Unit,
     onDelete: () -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
@@ -697,6 +748,13 @@ private fun DiskInfoRowCard(
                 if (info.detectedFormat.equals("QCOW2", ignoreCase = true) ||
                     info.displayName.endsWith(".qcow2", ignoreCase = true)
                 ) {
+                    OutlinedButton(
+                        onClick = onLinkedCloneQcow2,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.testTag("linked_clone_disk_${info.displayName}")
+                    ) {
+                        Text("Linked Clone (Instant)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                    }
                     OutlinedButton(
                         onClick = onCompactQcow2,
                         shape = RoundedCornerShape(8.dp),

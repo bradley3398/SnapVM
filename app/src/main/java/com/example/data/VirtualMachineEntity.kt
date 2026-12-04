@@ -79,6 +79,50 @@ data class VirtualMachineEntity(
     val tpm2Enabled: Boolean = false, // Optional TPM 2.0 TIS device for Windows 11
     val cpuExtraFlags: String = "pmu=off", // e.g. "pmu=off" on ARM64 or "+topoext,+invtsc" on x86_64
     val customCliFlags: String = "",
+    // Speed Boost & Power-Tool Fields (Warm-Boot, QCOW2 L2 Cache, Render Scale, Unix VNC, Mic)
+    val warmBootSnapshotTag: String = "warm_boot_state",
+    val autoWarmResumeEnabled: Boolean = false,
+    val l2CacheSizeMb: Int = 0, // -1 = Auto dynamic (8/16/32M), 0 = Standard, 8/16/32 = Explicit MB
+    val displayRenderScale: Float = 1.0f, // 0.75f (Perf) or 1.0f (Native)
+    val useUnixSocketVnc: Boolean = true,
+    val micPassthroughEnabled: Boolean = false,
+    // Ultra / Apex / Auto-Turnip / Titan / Omega Pack v2.0 Fields
+    val gamepadLayoutJson: String? = null,
+    val useCustomTurnipDriver: Boolean = false,
+    val useMemfdBackend: Boolean = false,
+    val arm64Aarch64Off: Boolean = false,
+    val virtualDisplayCount: Int = 1,
+    val ufsWriteBoosterEnabled: Boolean = false,
+    val nativeContextGpuEnabled: Boolean = false,
+    val autoCheckpointOnBoot: Boolean = false,
+    val unattendedIsoPath: String? = null,
+    val cloudInitIsoPath: String? = null,
+    val luksEncrypted: Boolean = false,
+    val scheduleEnabled: Boolean = false,
+    val scheduledBootHour: Int = 8,
+    val scheduledBootMinute: Int = 0,
+    val scheduledStopHour: Int = 22,
+    val scheduledStopMinute: Int = 0,
+    val chargerOnlyMode: Boolean = false,
+    val remoteIsoUrl: String? = null,
+    val arm64ShimPath: String? = null,
+    val audioLatencyMode: String = "LOW_LATENCY",
+    val pinnedForWidget: Boolean = false,
+    // v11 Final Master Upgrade & QEMU 11.1 Advanced Flags
+    val arm64VectorMode: String = "OFF", // "OFF", "SVE_128", "SVE_256", "SME_FP8"
+    val experimentalGicV5: Boolean = false,
+    val ufsHidEnabled: Boolean = false,
+    val rtcDriftfixSlew: Boolean = false,
+    val dynamicMonitorQmpObject: Boolean = false,
+    val nfsDiskUrl: String? = null,
+    val bootSplashImagePath: String? = null,
+    val networkProfile: String = "SLIRP_NAT", // "SLIRP_NAT", "AIR_GAPPED", "VM_TO_VM_LAN"
+    val adBlockDnsEnabled: Boolean = false,
+    val pcapCaptureEnabled: Boolean = false,
+    val vmcoreinfoEnabled: Boolean = false,
+    val vmFolderTag: String = "",
+    val startupChimeId: String = "NONE",
+    val biometricLocked: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )
 

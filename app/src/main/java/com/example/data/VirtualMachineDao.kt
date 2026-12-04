@@ -12,6 +12,9 @@ interface VirtualMachineDao {
     @Query("SELECT * FROM virtual_machines ORDER BY createdAt DESC")
     fun getAllVirtualMachines(): Flow<List<VirtualMachineEntity>>
 
+    @Query("SELECT * FROM virtual_machines WHERE id = :id LIMIT 1")
+    suspend fun getVmById(id: Int): VirtualMachineEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertVm(vm: VirtualMachineEntity): Long
 

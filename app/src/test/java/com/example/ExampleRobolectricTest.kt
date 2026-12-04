@@ -110,5 +110,43 @@ class ExampleRobolectricTest {
         assertEquals("cd0", blocks[1].device)
         org.junit.Assert.assertTrue(blocks[1].trayOpen)
     }
+
+    @Test
+    fun `gamepad overlay layout json and multi-vm cloud config backup round-trip preserve v2 fields`() {
+        val gpCfg = com.example.engine.GamepadOverlayConfig(
+            opacity = 0.85f,
+            dpadAsWasd = false,
+            dpadXFraction = 0.22f
+        )
+        val gpRoundTrip = com.example.engine.GamepadOverlayConfig.fromJson(gpCfg.toJson())
+        assertEquals(0.85f, gpRoundTrip.opacity, 0.01f)
+        assertFalse(gpRoundTrip.dpadAsWasd)
+        assertEquals(0.22f, gpRoundTrip.dpadXFraction, 0.01f)
+
+        val vm = com.example.data.VirtualMachineEntity(
+            name = "Backup Test VM",
+            osFamily = "Linux",
+            engineType = com.example.engine.VirtualizationEngineType.QEMU,
+            architecture = com.example.engine.QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 4,
+            ramLimitMb = 2048,
+            primaryImageUri = "/tmp/a.qcow2",
+            primaryImageName = "a.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 1024L,
+            vmFolderTag = "Work",
+            biometricLocked = true,
+            adBlockDnsEnabled = true,
+            networkProfile = "AIR_GAPPED"
+        )
+        val backupJson = com.example.engine.SnapVmPackageManager.exportAllVmsConfigBackupJson(listOf(vm))
+        val parsed = com.example.engine.SnapVmPackageManager.importAllVmsConfigBackupJson(backupJson)
+        assertEquals(1, parsed.size)
+        assertEquals("Backup Test VM", parsed[0].name)
+        assertEquals("Work", parsed[0].vmFolderTag)
+        org.junit.Assert.assertTrue(parsed[0].biometricLocked)
+        org.junit.Assert.assertTrue(parsed[0].adBlockDnsEnabled)
+        assertEquals("AIR_GAPPED", parsed[0].networkProfile)
+    }
 }
 

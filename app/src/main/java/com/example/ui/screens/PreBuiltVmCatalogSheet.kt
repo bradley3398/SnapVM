@@ -67,6 +67,7 @@ fun PreBuiltVmCatalogContent(
     managedAssets: Map<VmAssetId, ManagedVmAssetState>,
     onUpdateUrlOrHash: (VmAssetId, String, String) -> Unit,
     onDownloadAsset: (VmAssetId) -> Unit,
+    onPauseAssetDownload: (VmAssetId) -> Unit = {},
     onCancelAssetDownload: (VmAssetId) -> Unit,
     onDeleteAsset: (VmAssetId) -> Unit,
     onCreateVmFromAsset: (VmAssetId, Boolean) -> Unit,
@@ -206,6 +207,7 @@ fun PreBuiltVmCatalogContent(
                         managedAssets = managedAssets,
                         onUpdateUrlOrHash = onUpdateUrlOrHash,
                         onDownloadAsset = onDownloadAsset,
+                        onPauseAssetDownload = onPauseAssetDownload,
                         onCancelAssetDownload = onCancelAssetDownload,
                         onDeleteAsset = onDeleteAsset,
                         onCreateVmFromAsset = onCreateVmFromAsset
@@ -225,6 +227,7 @@ fun PreBuiltVmCatalogContent(
                         managedAssets = managedAssets,
                         onUpdateUrlOrHash = onUpdateUrlOrHash,
                         onDownloadAsset = onDownloadAsset,
+                        onPauseAssetDownload = onPauseAssetDownload,
                         onCancelAssetDownload = onCancelAssetDownload,
                         onDeleteAsset = onDeleteAsset,
                         onCreateVmFromAsset = onCreateVmFromAsset
@@ -302,6 +305,7 @@ private fun CatalogVmCard(
     managedAssets: Map<VmAssetId, ManagedVmAssetState>,
     onUpdateUrlOrHash: (VmAssetId, String, String) -> Unit,
     onDownloadAsset: (VmAssetId) -> Unit,
+    onPauseAssetDownload: (VmAssetId) -> Unit,
     onCancelAssetDownload: (VmAssetId) -> Unit,
     onDeleteAsset: (VmAssetId) -> Unit,
     onCreateVmFromAsset: (VmAssetId, Boolean) -> Unit
@@ -389,6 +393,7 @@ private fun CatalogVmCard(
             state = state,
             onUpdateUrlOrHash = { url, sha -> onUpdateUrlOrHash(assetId, url, sha) },
             onDownload = { onDownloadAsset(assetId) },
+            onPause = { onPauseAssetDownload(assetId) },
             onCancel = { onCancelAssetDownload(assetId) },
             onDelete = { onDeleteAsset(assetId) },
             onCreateVmFromAsset = { onCreateVmFromAsset(assetId, false) },
@@ -402,6 +407,7 @@ fun PreBuiltVmCatalogSheet(
     managedAssets: Map<VmAssetId, ManagedVmAssetState>,
     onUpdateUrlOrHash: (VmAssetId, String, String) -> Unit,
     onDownloadAsset: (VmAssetId) -> Unit,
+    onPauseAssetDownload: (VmAssetId) -> Unit = {},
     onCancelAssetDownload: (VmAssetId) -> Unit,
     onDeleteAsset: (VmAssetId) -> Unit,
     onCreateVmFromAsset: (VmAssetId, Boolean) -> Unit,
@@ -477,6 +483,7 @@ fun PreBuiltVmCatalogSheet(
                         managedAssets = managedAssets,
                         onUpdateUrlOrHash = onUpdateUrlOrHash,
                         onDownloadAsset = onDownloadAsset,
+                        onPauseAssetDownload = onPauseAssetDownload,
                         onCancelAssetDownload = onCancelAssetDownload,
                         onDeleteAsset = onDeleteAsset,
                         onCreateVmFromAsset = { id, launch ->

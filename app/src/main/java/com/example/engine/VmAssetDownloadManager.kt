@@ -626,6 +626,7 @@ enum class VmAssetId(
 enum class AssetDownloadPhase {
     NOT_DOWNLOADED,
     DOWNLOADING,
+    PAUSED,
     VERIFYING_SHA256,
     VERIFIED_READY,
     HASH_MISMATCH,
@@ -694,15 +695,18 @@ class VmAssetDownloadManager(
         .followSslRedirects(false)
         .build()
 
-    private fun executeHttpsSafe(rawUrl: String): okhttp3.Response {
+    private fun executeHttpsSafe(rawUrl: String, rangeStartBytes: Long = 0L): okhttp3.Response {
         var currentUrl = forceHttpsUrl(rawUrl)
         var hops = 0
         while (hops < 10) {
-            val request = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(currentUrl)
                 .header("User-Agent", "SnapVM-Studio-Android/2.0 (OpenSource-QEMU-Frontend)")
                 .get()
-                .build()
+            if (rangeStartBytes > 0L) {
+                reqBuilder.header("Range", "bytes=$rangeStartBytes-")
+            }
+            val request = reqBuilder.build()
             val response = okHttpClient.newCall(request).execute()
             val code = response.code
             if (code in listOf(301, 302, 303, 307, 308)) {
@@ -733,6 +737,7 @@ class VmAssetDownloadManager(
     val assetsDir: File = File(context.filesDir, "assets").apply { mkdirs() }
 
     private val activeDownloadJobs = mutableMapOf<VmAssetId, Job>()
+    private val pausedAssetIds = java.util.Collections.synchronizedSet(mutableSetOf<VmAssetId>())
 
     private val _assetsState = MutableStateFlow<Map<VmAssetId, ManagedVmAssetState>>(emptyMap())
     val assetsState: StateFlow<Map<VmAssetId, ManagedVmAssetState>> = _assetsState.asStateFlow()
@@ -775,16 +780,31 @@ class VmAssetDownloadManager(
                     errorMessage = if (hashMatches) null else "SHA-256 mismatch (expected $expected, got $sha256)"
                 )
             } else {
-                updated[asset] = ManagedVmAssetState(
-                    assetId = asset,
-                    localFilePath = file.absolutePath,
-                    downloadUrl = existingState?.downloadUrl ?: asset.defaultUrl,
-                    expectedSha256 = existingState?.expectedSha256 ?: asset.expectedSha256,
-                    computedSha256 = null,
-                    downloadedBytes = 0L,
-                    totalBytes = -1L,
-                    phase = AssetDownloadPhase.NOT_DOWNLOADED
-                )
+                val partFile = File(assetsDir, "${asset.fileName}.part")
+                if (partFile.exists() && partFile.length() > 0L) {
+                    updated[asset] = ManagedVmAssetState(
+                        assetId = asset,
+                        localFilePath = file.absolutePath,
+                        downloadUrl = existingState?.downloadUrl ?: asset.defaultUrl,
+                        expectedSha256 = existingState?.expectedSha256 ?: asset.expectedSha256,
+                        computedSha256 = null,
+                        downloadedBytes = partFile.length(),
+                        totalBytes = existingState?.totalBytes ?: -1L,
+                        phase = AssetDownloadPhase.PAUSED,
+                        errorMessage = null
+                    )
+                } else {
+                    updated[asset] = ManagedVmAssetState(
+                        assetId = asset,
+                        localFilePath = file.absolutePath,
+                        downloadUrl = existingState?.downloadUrl ?: asset.defaultUrl,
+                        expectedSha256 = existingState?.expectedSha256 ?: asset.expectedSha256,
+                        computedSha256 = null,
+                        downloadedBytes = 0L,
+                        totalBytes = -1L,
+                        phase = AssetDownloadPhase.NOT_DOWNLOADED
+                    )
+                }
             }
         }
         _assetsState.value = updated
@@ -806,8 +826,10 @@ class VmAssetDownloadManager(
      */
     fun downloadAsset(
         assetId: VmAssetId,
+        resumeIfPossible: Boolean = true,
         onComplete: ((ManagedVmAssetState) -> Unit)? = null
     ) {
+        pausedAssetIds.remove(assetId)
         activeDownloadJobs[assetId]?.cancel()
 
         val job = scope.launch(Dispatchers.IO) {
@@ -819,13 +841,18 @@ class VmAssetDownloadManager(
             )
             val targetFile = File(assetsDir, assetId.fileName)
             val tempFile = File(assetsDir, "${assetId.fileName}.part")
-            if (tempFile.exists()) tempFile.delete()
+            val existingPartialBytes = if (resumeIfPossible && tempFile.exists() && tempFile.length() > 0L) {
+                tempFile.length()
+            } else {
+                if (tempFile.exists()) tempFile.delete()
+                0L
+            }
 
             updateState(
                 assetId,
                 current.copy(
-                    downloadedBytes = 0L,
-                    totalBytes = -1L,
+                    downloadedBytes = existingPartialBytes,
+                    totalBytes = current.totalBytes,
                     computedSha256 = null,
                     phase = AssetDownloadPhase.DOWNLOADING,
                     errorMessage = null
@@ -833,12 +860,19 @@ class VmAssetDownloadManager(
             )
 
             try {
-                var response = executeHttpsSafe(current.downloadUrl)
-                if (!response.isSuccessful && !assetId.fallbackUrl.isNullOrBlank() &&
+                var response = executeHttpsSafe(current.downloadUrl, rangeStartBytes = existingPartialBytes)
+                if (!response.isSuccessful && response.code != 416 && !assetId.fallbackUrl.isNullOrBlank() &&
                     current.downloadUrl == assetId.defaultUrl
                 ) {
                     response.close()
-                    response = executeHttpsSafe(assetId.fallbackUrl)
+                    response = executeHttpsSafe(assetId.fallbackUrl, rangeStartBytes = existingPartialBytes)
+                }
+
+                // If server rejected Range with 416 or sent full 200 without partial content, start cleanly from 0
+                if (response.code == 416) {
+                    response.close()
+                    if (tempFile.exists()) tempFile.delete()
+                    response = executeHttpsSafe(current.downloadUrl, rangeStartBytes = 0L)
                 }
 
                 response.use { res ->
@@ -863,19 +897,23 @@ class VmAssetDownloadManager(
                         return@use
                     }
 
-                    val contentLength = body.contentLength()
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    var bytesReadTotal = 0L
+                    val isResumed206 = res.code == 206 && existingPartialBytes > 0L
+                    if (!isResumed206 && tempFile.exists() && existingPartialBytes > 0L) {
+                        tempFile.delete()
+                    }
+                    val baseOffset = if (isResumed206) existingPartialBytes else 0L
+                    val bodyLen = body.contentLength()
+                    val totalExpectedBytes = if (bodyLen > 0L) baseOffset + bodyLen else -1L
+                    var bytesReadTotal = baseOffset
                     var lastEmitTime = 0L
 
                     body.byteStream().use { input ->
-                        FileOutputStream(tempFile).use { output ->
+                        FileOutputStream(tempFile, isResumed206).use { output ->
                             val buffer = ByteArray(32 * 1024)
                             var read: Int
                             while (input.read(buffer).also { read = it } != -1) {
                                 if (!isActive) throw CancellationException("Download cancelled")
                                 output.write(buffer, 0, read)
-                                digest.update(buffer, 0, read)
                                 bytesReadTotal += read
 
                                 val now = System.currentTimeMillis()
@@ -885,7 +923,7 @@ class VmAssetDownloadManager(
                                         assetId,
                                         current.copy(
                                             downloadedBytes = bytesReadTotal,
-                                            totalBytes = contentLength,
+                                            totalBytes = totalExpectedBytes,
                                             phase = AssetDownloadPhase.DOWNLOADING,
                                             errorMessage = null
                                         )
@@ -900,12 +938,12 @@ class VmAssetDownloadManager(
                         assetId,
                         current.copy(
                             downloadedBytes = bytesReadTotal,
-                            totalBytes = if (contentLength > 0) contentLength else bytesReadTotal,
+                            totalBytes = if (totalExpectedBytes > 0) totalExpectedBytes else bytesReadTotal,
                             phase = AssetDownloadPhase.VERIFYING_SHA256
                         )
                     )
 
-                    val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                    val actualSha256 = computeFileSha256(tempFile)
                     val expectedSha = (_assetsState.value[assetId]?.expectedSha256 ?: "").trim().lowercase()
 
                     if (expectedSha.isNotEmpty() && !expectedSha.equals(actualSha256, ignoreCase = true)) {
@@ -946,18 +984,32 @@ class VmAssetDownloadManager(
                     onComplete?.invoke(verifiedState)
                 }
             } catch (ce: CancellationException) {
-                tempFile.delete()
-                updateState(
-                    assetId,
-                    current.copy(
-                        downloadedBytes = 0L,
-                        phase = AssetDownloadPhase.NOT_DOWNLOADED,
-                        errorMessage = "Download cancelled"
+                if (pausedAssetIds.remove(assetId) && tempFile.exists()) {
+                    val savedBytes = tempFile.length()
+                    val prevTotal = _assetsState.value[assetId]?.totalBytes ?: current.totalBytes
+                    updateState(
+                        assetId,
+                        current.copy(
+                            downloadedBytes = savedBytes,
+                            totalBytes = prevTotal,
+                            phase = AssetDownloadPhase.PAUSED,
+                            errorMessage = null
+                        )
                     )
-                )
+                } else {
+                    tempFile.delete()
+                    updateState(
+                        assetId,
+                        current.copy(
+                            downloadedBytes = 0L,
+                            phase = AssetDownloadPhase.NOT_DOWNLOADED,
+                            errorMessage = "Download cancelled"
+                        )
+                    )
+                }
             } catch (e: Exception) {
-                tempFile.delete()
                 val errState = current.copy(
+                    downloadedBytes = if (tempFile.exists()) tempFile.length() else 0L,
                     phase = AssetDownloadPhase.ERROR,
                     errorMessage = e.message ?: e.javaClass.simpleName
                 )
@@ -968,9 +1020,19 @@ class VmAssetDownloadManager(
         activeDownloadJobs[assetId] = job
     }
 
-    fun cancelDownload(assetId: VmAssetId) {
+    fun pauseDownload(assetId: VmAssetId) {
+        pausedAssetIds.add(assetId)
         activeDownloadJobs[assetId]?.cancel()
         activeDownloadJobs.remove(assetId)
+    }
+
+    fun cancelDownload(assetId: VmAssetId) {
+        pausedAssetIds.remove(assetId)
+        activeDownloadJobs[assetId]?.cancel()
+        activeDownloadJobs.remove(assetId)
+        val partFile = File(assetsDir, "${assetId.fileName}.part")
+        if (partFile.exists()) partFile.delete()
+        refreshLocalAssetInventory()
     }
 
     fun deleteDownloadedAsset(assetId: VmAssetId) {

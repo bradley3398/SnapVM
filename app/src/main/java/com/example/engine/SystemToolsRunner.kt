@@ -22,10 +22,14 @@ data class AppStorageBreakdown(
     val qemuShareBytes: Long,
     val qemuShareFileCount: Int,
     val assetsBytes: Long,
-    val tempAudioAndScreenshotsBytes: Long
+    val tempAudioAndScreenshotsBytes: Long,
+    val snapshotsBytes: Long = 0L,
+    val driversBytes: Long = 0L,
+    val cacheAndSocketsBytes: Long = 0L
 ) {
     val totalManagedBytes: Long
-        get() = disksBytes + safCacheBytes + qemuShareBytes + assetsBytes + tempAudioAndScreenshotsBytes
+        get() = disksBytes + safCacheBytes + qemuShareBytes + assetsBytes +
+            tempAudioAndScreenshotsBytes + snapshotsBytes + driversBytes + cacheAndSocketsBytes
 }
 
 data class LocalPortProbeResult(
@@ -130,6 +134,78 @@ object SystemToolsRunner {
             }
         } catch (e: Exception) {
             "Failed to run qemu-img info: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    /**
+     * Executes an x86_64/i386 Linux ELF binary directly via bundled `libbox64.so` or
+     * `libqemu-x86_64.so` / `libqemu-i386.so` with Turnip/Zink + Dynarec env vars active,
+     * or runs a translator capability & Turnip/Zink shader cache probe when [targetElfPath] is blank.
+     */
+    fun runBox64OrQemuUserBinary(
+        context: Context,
+        preferBox64: Boolean = true,
+        targetElfPath: String? = null,
+        extraArgs: String = ""
+    ): String {
+        val nativeDir = context.applicationInfo.nativeLibraryDir ?: ""
+        val box64File = File(nativeDir, "libbox64.so")
+        val qemuX64File = File(nativeDir, "libqemu-x86_64.so")
+        val qemuI386File = File(nativeDir, "libqemu-i386.so")
+
+        val runnerFile = when {
+            preferBox64 && QemuVirtualizationEngine.isValidElfBinary(box64File) -> box64File
+            QemuVirtualizationEngine.isValidElfBinary(qemuX64File) -> qemuX64File
+            QemuVirtualizationEngine.isValidElfBinary(qemuI386File) -> qemuI386File
+            QemuVirtualizationEngine.isValidElfBinary(box64File) -> box64File
+            else -> return "No translator ELF found (checked libbox64.so, libqemu-x86_64.so, libqemu-i386.so in $nativeDir)."
+        }
+
+        val env = Box64FexTranslationEngine().buildTurnipZinkBox64Env(
+            nativeLibraryDir = nativeDir,
+            cacheDir = context.cacheDir,
+            filesDir = context.filesDir,
+            enableTurnipZink = true
+        )
+        val cmd = mutableListOf(runnerFile.absolutePath)
+        if (!targetElfPath.isNullOrBlank()) {
+            if (runnerFile.name.startsWith("libqemu-")) {
+                cmd.add("-cpu")
+                cmd.add("max")
+            }
+            cmd.add(targetElfPath)
+            if (extraArgs.isNotBlank()) {
+                cmd.addAll(QemuCommandBuilder.tokenizeCustomFlags(extraArgs))
+            }
+        } else {
+            cmd.add("--version")
+        }
+
+        return try {
+            val pb = ProcessBuilder(cmd)
+            pb.redirectErrorStream(true)
+            pb.environment().putAll(env)
+            val startNs = System.nanoTime()
+            val proc = pb.start()
+            val finished = proc.waitFor(8, TimeUnit.SECONDS)
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            if (!finished) {
+                proc.destroyForcibly()
+                "${runnerFile.name} timed out after 8000 ms."
+            } else {
+                val out = proc.inputStream.bufferedReader().readText().trim().take(2000)
+                buildString {
+                    appendLine("Binary: ${runnerFile.name} (${elapsedMs} ms, exit=${proc.exitValue()})")
+                    appendLine("Dynarec: BOX64_DYNAREC=1, MMAP32=1, FORWARD=512, CALLRET=1")
+                    appendLine("Mesa Cache: ${env["MESA_SHADER_CACHE_DIR"]} (${env["MESA_SHADER_CACHE_MAX_SIZE"]})")
+                    if (out.isNotEmpty()) {
+                        appendLine("---")
+                        append(out)
+                    }
+                }.trim()
+            }
+        } catch (e: Exception) {
+            "Translator launch failed: ${e.message ?: e.javaClass.simpleName}"
         }
     }
 
@@ -268,9 +344,15 @@ object SystemToolsRunner {
         val assetsDir = File(context.filesDir, "assets")
         val audioDir = File(context.filesDir, "audio")
         val shotsDir = File(context.filesDir, "screenshots")
+        val nvramDir = File(context.filesDir, "nvram")
+        val snapshotsDir = File(context.filesDir, "snapshots")
+        val driversDir = File(context.filesDir, "drivers")
+        val socketDirs = listOf("qmp", "vnc", "virgl", "tpm", "serial").map { File(context.filesDir, it) }
 
         val safFiles = if (safDir.exists()) safDir.walkTopDown().filter { it.isFile }.toList() else emptyList()
         val shareFiles = if (shareDir.exists()) shareDir.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.toList() else emptyList()
+        val socketsBytes = socketDirs.sumOf { dirSizeBytes(it) }
+        val cacheBytes = dirSizeBytes(context.cacheDir)
 
         return AppStorageBreakdown(
             disksBytes = dirSizeBytes(disksDir),
@@ -279,7 +361,10 @@ object SystemToolsRunner {
             qemuShareBytes = shareFiles.sumOf { it.length() },
             qemuShareFileCount = shareFiles.size,
             assetsBytes = dirSizeBytes(assetsDir),
-            tempAudioAndScreenshotsBytes = dirSizeBytes(audioDir) + dirSizeBytes(shotsDir)
+            tempAudioAndScreenshotsBytes = dirSizeBytes(audioDir) + dirSizeBytes(shotsDir),
+            snapshotsBytes = dirSizeBytes(nvramDir) + dirSizeBytes(snapshotsDir),
+            driversBytes = dirSizeBytes(driversDir),
+            cacheAndSocketsBytes = cacheBytes + socketsBytes
         )
     }
 
@@ -290,6 +375,41 @@ object SystemToolsRunner {
             if (dir.exists()) {
                 dir.listFiles()?.forEach { f ->
                     if (f.isFile) {
+                        val sz = f.length()
+                        if (f.delete()) {
+                            deleted++
+                            freed += sz
+                        }
+                    }
+                }
+            }
+        }
+        return deleted to freed
+    }
+
+    fun clearCacheAndTempSockets(context: Context): Pair<Int, Long> {
+        var deleted = 0
+        var freed = 0L
+        val (tempDel, tempFreed) = clearTempAudioAndScreenshots(context)
+        deleted += tempDel
+        freed += tempFreed
+
+        if (context.cacheDir.exists()) {
+            context.cacheDir.walkBottomUp().forEach { f ->
+                if (f != context.cacheDir && f.isFile) {
+                    val sz = f.length()
+                    if (f.delete()) {
+                        deleted++
+                        freed += sz
+                    }
+                }
+            }
+        }
+        listOf("qmp", "vnc", "virgl", "tpm", "serial").forEach { name ->
+            val dir = File(context.filesDir, name)
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.endsWith(".sock", ignoreCase = true)) {
                         val sz = f.length()
                         if (f.delete()) {
                             deleted++

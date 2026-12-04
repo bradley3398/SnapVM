@@ -50,6 +50,7 @@ import com.example.engine.DiskImageParser
 import com.example.engine.HostSystemSpecs
 import com.example.engine.ProcessTelemetrySnapshot
 import com.example.engine.QemuProcessState
+import com.example.engine.ThermalThrottleStatus
 import com.example.ui.components.CircularResourceGauge
 import com.example.ui.components.RealTimeWaveformChart
 import com.example.ui.theme.LocalSnapVmThemeTokens
@@ -66,6 +67,7 @@ fun TelemetryDashboardScreen(
     hostSpecs: HostSystemSpecs,
     showNetworkStatus: Boolean,
     onToggleShowNetworkStatus: (Boolean) -> Unit,
+    thermalThrottleStatus: ThermalThrottleStatus = ThermalThrottleStatus(),
     modifier: Modifier = Modifier
 ) {
     val allocatedRamMb = activeVm?.ramLimitMb?.coerceAtLeast(256) ?: hostSpecs.totalRamMb
@@ -529,14 +531,33 @@ fun TelemetryDashboardScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .background(
+                            if (thermalThrottleStatus.isThrottled) {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            }
+                        )
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Thermostat, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Icon(
+                        Icons.Default.Thermostat,
+                        contentDescription = null,
+                        tint = if (thermalThrottleStatus.isThrottled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Sustained QEMU workloads run coolest with 16-bit Turbo Video + MTTCG pinned to big cores (${hostSpecs.bigCoreMaskHex}).",
+                        text = when {
+                            thermalThrottleStatus.isThrottled ->
+                                "AUTO THERMAL THROTTLE ACTIVE (${String.format(Locale.US, "%.1f", thermalThrottleStatus.currentTempC)}°C): " +
+                                    "Mode ${thermalThrottleStatus.actionMode.label} • ${thermalThrottleStatus.effectiveFps} FPS cap • ${thermalThrottleStatus.throttledVcpuCap} vCPU cap"
+                            thermalThrottleStatus.enabled ->
+                                "Auto Thermal Governor Armed (${thermalThrottleStatus.thresholdC.toInt()}°C threshold -> ${thermalThrottleStatus.actionMode.label})."
+                            else ->
+                                "Sustained QEMU workloads run coolest with 16-bit Turbo Video + MTTCG pinned to big cores (${hostSpecs.bigCoreMaskHex})."
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.example.data.VirtualMachineEntity
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -16,6 +17,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -25,6 +27,7 @@ data class SnapVmExportResult(
     val fileName: String,
     val displayPath: String,
     val includedNvram: Boolean,
+    val includedDisk: Boolean = false,
     val localShareFile: File? = null,
     val mediaStoreUri: Uri? = null,
     val error: String? = null
@@ -34,22 +37,24 @@ data class SnapVmImportResult(
     val success: Boolean,
     val vm: VirtualMachineEntity? = null,
     val restoredNvramTempFile: File? = null,
+    val restoredDiskFile: File? = null,
     val error: String? = null
 )
 
 /**
  * Exports and imports portable `.snapvm` VM configuration archives containing:
- * - `vm_config.json`: Complete [VirtualMachineEntity] hardware/boot/display/audio profile
+ * - `vm_config.json`: Complete [VirtualMachineEntity] hardware/boot/display/audio/gamepad/schedule profile
  * - `vars.fd` (optional): Per-VM UEFI NVRAM variable store from `filesDir/nvram/`
+ * - `disk.qcow2` (optional): Full virtual disk image when "Include Virtual Disk" is checked
  *
- * Exports are written to `/Download/SnapVM_Exports/` via Android's zero-permission
- * `MediaStore.Downloads` API (API 29+) with a local copy in `filesDir/exports/` for sharing.
+ * Exports are written to `/Download/SnapVM_Exports/` or a user-chosen SAF destination URI.
  */
 object SnapVmPackageManager {
 
-    const val FORMAT_VERSION = 1
+    const val FORMAT_VERSION = 2
     const val ENTRY_CONFIG_JSON = "vm_config.json"
     const val ENTRY_NVRAM_VARS = "vars.fd"
+    const val ENTRY_DISK_IMAGE = "disk.qcow2"
     const val EXPORTS_SUBDIR = "SnapVM_Exports"
 
     fun sanitizeExportFileName(vmName: String): String {
@@ -136,6 +141,47 @@ object SnapVmPackageManager {
         obj.put("tpm2Enabled", vm.tpm2Enabled)
         obj.put("cpuExtraFlags", vm.cpuExtraFlags)
         obj.put("customCliFlags", vm.customCliFlags)
+        // Extended fields (Warm-boot, L2, Turnip, Titan & Omega)
+        obj.put("warmBootSnapshotTag", vm.warmBootSnapshotTag)
+        obj.put("autoWarmResumeEnabled", vm.autoWarmResumeEnabled)
+        obj.put("l2CacheSizeMb", vm.l2CacheSizeMb)
+        obj.put("displayRenderScale", vm.displayRenderScale.toDouble())
+        obj.put("useUnixSocketVnc", vm.useUnixSocketVnc)
+        obj.put("micPassthroughEnabled", vm.micPassthroughEnabled)
+        obj.put("gamepadLayoutJson", vm.gamepadLayoutJson ?: JSONObject.NULL)
+        obj.put("useCustomTurnipDriver", vm.useCustomTurnipDriver)
+        obj.put("useMemfdBackend", vm.useMemfdBackend)
+        obj.put("arm64Aarch64Off", vm.arm64Aarch64Off)
+        obj.put("virtualDisplayCount", vm.virtualDisplayCount)
+        obj.put("ufsWriteBoosterEnabled", vm.ufsWriteBoosterEnabled)
+        obj.put("nativeContextGpuEnabled", vm.nativeContextGpuEnabled)
+        obj.put("autoCheckpointOnBoot", vm.autoCheckpointOnBoot)
+        obj.put("unattendedIsoPath", vm.unattendedIsoPath ?: JSONObject.NULL)
+        obj.put("cloudInitIsoPath", vm.cloudInitIsoPath ?: JSONObject.NULL)
+        obj.put("luksEncrypted", vm.luksEncrypted)
+        obj.put("scheduleEnabled", vm.scheduleEnabled)
+        obj.put("scheduledBootHour", vm.scheduledBootHour)
+        obj.put("scheduledBootMinute", vm.scheduledBootMinute)
+        obj.put("scheduledStopHour", vm.scheduledStopHour)
+        obj.put("scheduledStopMinute", vm.scheduledStopMinute)
+        obj.put("chargerOnlyMode", vm.chargerOnlyMode)
+        obj.put("remoteIsoUrl", vm.remoteIsoUrl ?: JSONObject.NULL)
+        obj.put("arm64ShimPath", vm.arm64ShimPath ?: JSONObject.NULL)
+        obj.put("audioLatencyMode", vm.audioLatencyMode)
+        obj.put("arm64VectorMode", vm.arm64VectorMode)
+        obj.put("experimentalGicV5", vm.experimentalGicV5)
+        obj.put("ufsHidEnabled", vm.ufsHidEnabled)
+        obj.put("rtcDriftfixSlew", vm.rtcDriftfixSlew)
+        obj.put("dynamicMonitorQmpObject", vm.dynamicMonitorQmpObject)
+        obj.put("nfsDiskUrl", vm.nfsDiskUrl ?: JSONObject.NULL)
+        obj.put("bootSplashImagePath", vm.bootSplashImagePath ?: JSONObject.NULL)
+        obj.put("networkProfile", vm.networkProfile)
+        obj.put("adBlockDnsEnabled", vm.adBlockDnsEnabled)
+        obj.put("pcapCaptureEnabled", vm.pcapCaptureEnabled)
+        obj.put("vmcoreinfoEnabled", vm.vmcoreinfoEnabled)
+        obj.put("vmFolderTag", vm.vmFolderTag)
+        obj.put("startupChimeId", vm.startupChimeId)
+        obj.put("biometricLocked", vm.biometricLocked)
         return obj.toString(2)
     }
 
@@ -219,27 +265,94 @@ object SnapVmPackageManager {
             tpm2Enabled = obj.optBoolean("tpm2Enabled", false),
             cpuExtraFlags = obj.optString("cpuExtraFlags", "pmu=off"),
             customCliFlags = obj.optString("customCliFlags", ""),
+            warmBootSnapshotTag = obj.optString("warmBootSnapshotTag", "warm_boot_state"),
+            autoWarmResumeEnabled = obj.optBoolean("autoWarmResumeEnabled", false),
+            l2CacheSizeMb = obj.optInt("l2CacheSizeMb", 0),
+            displayRenderScale = obj.optDouble("displayRenderScale", 1.0).toFloat().coerceIn(0.5f, 1.0f),
+            useUnixSocketVnc = obj.optBoolean("useUnixSocketVnc", true),
+            micPassthroughEnabled = obj.optBoolean("micPassthroughEnabled", false),
+            gamepadLayoutJson = optNullableString("gamepadLayoutJson"),
+            useCustomTurnipDriver = obj.optBoolean("useCustomTurnipDriver", false),
+            useMemfdBackend = obj.optBoolean("useMemfdBackend", false),
+            arm64Aarch64Off = obj.optBoolean("arm64Aarch64Off", false),
+            virtualDisplayCount = obj.optInt("virtualDisplayCount", 1).coerceIn(1, 2),
+            ufsWriteBoosterEnabled = obj.optBoolean("ufsWriteBoosterEnabled", false),
+            nativeContextGpuEnabled = obj.optBoolean("nativeContextGpuEnabled", false),
+            autoCheckpointOnBoot = obj.optBoolean("autoCheckpointOnBoot", false),
+            unattendedIsoPath = optNullableString("unattendedIsoPath"),
+            cloudInitIsoPath = optNullableString("cloudInitIsoPath"),
+            luksEncrypted = obj.optBoolean("luksEncrypted", false),
+            scheduleEnabled = obj.optBoolean("scheduleEnabled", false),
+            scheduledBootHour = obj.optInt("scheduledBootHour", 8).coerceIn(0, 23),
+            scheduledBootMinute = obj.optInt("scheduledBootMinute", 0).coerceIn(0, 59),
+            scheduledStopHour = obj.optInt("scheduledStopHour", 22).coerceIn(0, 23),
+            scheduledStopMinute = obj.optInt("scheduledStopMinute", 0).coerceIn(0, 59),
+            chargerOnlyMode = obj.optBoolean("chargerOnlyMode", false),
+            remoteIsoUrl = optNullableString("remoteIsoUrl"),
+            arm64ShimPath = optNullableString("arm64ShimPath"),
+            audioLatencyMode = obj.optString("audioLatencyMode", AudioLatencyMode.LOW_LATENCY.id),
+            arm64VectorMode = obj.optString("arm64VectorMode", "OFF"),
+            experimentalGicV5 = obj.optBoolean("experimentalGicV5", false),
+            ufsHidEnabled = obj.optBoolean("ufsHidEnabled", false),
+            rtcDriftfixSlew = obj.optBoolean("rtcDriftfixSlew", false),
+            dynamicMonitorQmpObject = obj.optBoolean("dynamicMonitorQmpObject", false),
+            nfsDiskUrl = optNullableString("nfsDiskUrl"),
+            bootSplashImagePath = optNullableString("bootSplashImagePath"),
+            networkProfile = obj.optString("networkProfile", "SLIRP_NAT"),
+            adBlockDnsEnabled = obj.optBoolean("adBlockDnsEnabled", false),
+            pcapCaptureEnabled = obj.optBoolean("pcapCaptureEnabled", false),
+            vmcoreinfoEnabled = obj.optBoolean("vmcoreinfoEnabled", false),
+            vmFolderTag = obj.optString("vmFolderTag", ""),
+            startupChimeId = obj.optString("startupChimeId", "NONE"),
+            biometricLocked = obj.optBoolean("biometricLocked", false),
             createdAt = System.currentTimeMillis()
         )
     }
 
-    /**
-     * Writes a `.snapvm` zip archive to [outputStream] containing `vm_config.json` and
-     * optional per-VM `vars.fd` NVRAM image. Returns true if `vars.fd` was bundled.
-     */
+    fun exportAllVmsConfigBackupJson(vms: List<VirtualMachineEntity>): String {
+        val root = JSONObject()
+        root.put("backupFormatVersion", FORMAT_VERSION)
+        root.put("exportedAt", System.currentTimeMillis())
+        root.put("vmCount", vms.size)
+        val arr = JSONArray()
+        for (vm in vms) {
+            arr.put(JSONObject(serializeVmToJson(vm)))
+        }
+        root.put("vms", arr)
+        return root.toString(2)
+    }
+
+    fun importAllVmsConfigBackupJson(jsonText: String): List<VirtualMachineEntity> {
+        val root = JSONObject(jsonText)
+        val arr = root.optJSONArray("vms") ?: return emptyList()
+        val list = mutableListOf<VirtualMachineEntity>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            list.add(deserializeVmFromJson(obj.toString()))
+        }
+        return list
+    }
+
     fun writeSnapVmZip(
         outputStream: OutputStream,
         vm: VirtualMachineEntity,
-        nvramVarsFile: File?
+        nvramVarsFile: File?,
+        diskInputStream: InputStream? = null,
+        diskEntryName: String = ENTRY_DISK_IMAGE,
+        diskTotalBytes: Long = 0L,
+        onProgress: ((Int, String) -> Unit)? = null,
+        cancelFlag: AtomicBoolean? = null
     ): Boolean {
         var includedNvram = false
         ZipOutputStream(BufferedOutputStream(outputStream)).use { zos ->
+            onProgress?.invoke(5, "Writing VM configuration...")
             val jsonBytes = serializeVmToJson(vm).toByteArray(Charsets.UTF_8)
             zos.putNextEntry(ZipEntry(ENTRY_CONFIG_JSON))
             zos.write(jsonBytes)
             zos.closeEntry()
 
             if (nvramVarsFile != null && nvramVarsFile.exists() && nvramVarsFile.isFile && nvramVarsFile.length() > 0L) {
+                onProgress?.invoke(15, "Packing UEFI NVRAM...")
                 zos.putNextEntry(ZipEntry(ENTRY_NVRAM_VARS))
                 FileInputStream(nvramVarsFile).use { fis ->
                     fis.copyTo(zos, bufferSize = 64 * 1024)
@@ -247,21 +360,47 @@ object SnapVmPackageManager {
                 zos.closeEntry()
                 includedNvram = true
             }
+
+            if (diskInputStream != null) {
+                zos.putNextEntry(ZipEntry(diskEntryName))
+                val buf = ByteArray(128 * 1024)
+                var copied = 0L
+                var lastPct = 15
+                var read: Int
+                while (diskInputStream.read(buf).also { read = it } != -1) {
+                    if (cancelFlag?.get() == true) {
+                        throw InterruptedException("Export cancelled by user")
+                    }
+                    if (read > 0) {
+                        zos.write(buf, 0, read)
+                        copied += read
+                        val pct = if (diskTotalBytes > 0L) {
+                            (15 + (copied * 80L / diskTotalBytes)).toInt().coerceIn(15, 95)
+                        } else {
+                            ((15 + (copied / (4L * 1024L * 1024L))).toInt()).coerceIn(15, 95)
+                        }
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onProgress?.invoke(pct, "Archiving disk ($pct%)")
+                        }
+                    }
+                }
+                zos.closeEntry()
+            }
             zos.finish()
+            onProgress?.invoke(100, "Archive ready")
         }
         return includedNvram
     }
 
-    /**
-     * Reads a `.snapvm` zip archive from [inputStream], deserializes `vm_config.json`, and
-     * extracts optional `vars.fd` to [tempNvramOutFile].
-     */
     fun readSnapVmZip(
         inputStream: InputStream,
-        tempNvramOutFile: File
+        tempNvramOutFile: File,
+        restoredDiskOutDir: File? = null
     ): SnapVmImportResult {
         var configJson: String? = null
         var extractedNvram: File? = null
+        var extractedDisk: File? = null
         ZipInputStream(BufferedInputStream(inputStream)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
@@ -281,6 +420,16 @@ object SnapVmPackageManager {
                             extractedNvram = tempNvramOutFile
                         }
                     }
+                    !entry.isDirectory && restoredDiskOutDir != null && (safeName.equals(ENTRY_DISK_IMAGE, ignoreCase = true) || safeName.endsWith(".qcow2", ignoreCase = true)) -> {
+                        restoredDiskOutDir.mkdirs()
+                        val diskOut = File(restoredDiskOutDir, "imported_${System.currentTimeMillis()}_$safeName")
+                        FileOutputStream(diskOut).use { fos ->
+                            zis.copyTo(fos, bufferSize = 128 * 1024)
+                        }
+                        if (diskOut.exists() && diskOut.length() > 0L) {
+                            extractedDisk = diskOut
+                        }
+                    }
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
@@ -291,11 +440,20 @@ object SnapVmPackageManager {
             error = "Invalid .snapvm archive: missing $ENTRY_CONFIG_JSON"
         )
         return try {
-            val vm = deserializeVmFromJson(json)
+            var vm = deserializeVmFromJson(json)
+            if (extractedDisk != null) {
+                val diskUri = Uri.fromFile(extractedDisk!!).toString()
+                vm = vm.copy(
+                    primaryImageUri = diskUri,
+                    primaryImageName = extractedDisk!!.name,
+                    primaryImageSizeBytes = extractedDisk!!.length()
+                )
+            }
             SnapVmImportResult(
                 success = true,
                 vm = vm,
-                restoredNvramTempFile = extractedNvram
+                restoredNvramTempFile = extractedNvram,
+                restoredDiskFile = extractedDisk
             )
         } catch (e: Exception) {
             SnapVmImportResult(
@@ -345,15 +503,101 @@ object SnapVmPackageManager {
         }
     }
 
-    fun exportVmPackage(context: Context, vm: VirtualMachineEntity): SnapVmExportResult {
+    fun resetPerVmNvramFile(context: Context, vm: VirtualMachineEntity): Boolean {
+        val nvramDir = File(context.filesDir, "nvram")
+        val suffix = when (vm.architecture) {
+            QemuCommandBuilder.ARCH_AARCH64 -> "aarch64"
+            QemuCommandBuilder.ARCH_X86_64 -> "x86_64"
+            QemuCommandBuilder.ARCH_I386 -> "i386"
+            else -> vm.architecture
+        }
+        var deletedAny = false
+        val exact = File(nvramDir, "vm_${vm.id}_${suffix}_vars.fd")
+        if (exact.exists() && exact.delete()) deletedAny = true
+        nvramDir.listFiles { f ->
+            f.isFile && f.name.startsWith("vm_${vm.id}_") && f.name.endsWith("_vars.fd")
+        }?.forEach {
+            if (it.delete()) deletedAny = true
+        }
+        return deletedAny
+    }
+
+    fun exportVmPackage(
+        context: Context,
+        vm: VirtualMachineEntity,
+        includeDiskImage: Boolean = false,
+        safDestinationUri: Uri? = null,
+        onProgress: ((Int, String) -> Unit)? = null,
+        cancelFlag: AtomicBoolean? = null
+    ): SnapVmExportResult {
         val fileName = sanitizeExportFileName(vm.name)
         val nvramFile = findPerVmNvramFile(context, vm)
         val localDir = File(context.filesDir, "exports").apply { mkdirs() }
         val localZip = File(localDir, fileName)
 
         return try {
-            val includedNvram = FileOutputStream(localZip).use { fos ->
-                writeSnapVmZip(fos, vm, nvramFile)
+            var includedDisk = false
+            var diskTotalBytes = vm.primaryImageSizeBytes
+            val diskStream: InputStream? = if (includeDiskImage && vm.primaryImageUri.isNotBlank()) {
+                try {
+                    val uri = Uri.parse(vm.primaryImageUri)
+                    if (uri.scheme == "file" || vm.primaryImageUri.startsWith("/")) {
+                        val f = File(uri.path ?: vm.primaryImageUri)
+                        if (f.exists() && f.isFile) {
+                            diskTotalBytes = f.length()
+                            FileInputStream(f)
+                        } else null
+                    } else {
+                        context.contentResolver.openInputStream(uri)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
+            if (diskStream != null) includedDisk = true
+            val entryDiskName = vm.primaryImageName.takeIf { it.isNotBlank() } ?: ENTRY_DISK_IMAGE
+
+            if (safDestinationUri != null) {
+                val includedNvram = diskStream.use { dStream ->
+                    context.contentResolver.openOutputStream(safDestinationUri)?.use { out ->
+                        writeSnapVmZip(
+                            outputStream = out,
+                            vm = vm,
+                            nvramVarsFile = nvramFile,
+                            diskInputStream = dStream,
+                            diskEntryName = entryDiskName,
+                            diskTotalBytes = diskTotalBytes,
+                            onProgress = onProgress,
+                            cancelFlag = cancelFlag
+                        )
+                    } ?: false
+                }
+                return SnapVmExportResult(
+                    success = true,
+                    fileName = fileName,
+                    displayPath = safDestinationUri.toString(),
+                    includedNvram = includedNvram,
+                    includedDisk = includedDisk,
+                    localShareFile = null,
+                    mediaStoreUri = safDestinationUri
+                )
+            }
+
+            val includedNvram = diskStream.use { dStream ->
+                FileOutputStream(localZip).use { fos ->
+                    writeSnapVmZip(
+                        outputStream = fos,
+                        vm = vm,
+                        nvramVarsFile = nvramFile,
+                        diskInputStream = dStream,
+                        diskEntryName = entryDiskName,
+                        diskTotalBytes = diskTotalBytes,
+                        onProgress = onProgress,
+                        cancelFlag = cancelFlag
+                    )
+                }
             }
 
             var exportedUri: Uri? = null
@@ -403,6 +647,7 @@ object SnapVmPackageManager {
                 fileName = fileName,
                 displayPath = displayPath,
                 includedNvram = includedNvram,
+                includedDisk = includedDisk,
                 localShareFile = localZip,
                 mediaStoreUri = exportedUri
             )
@@ -420,8 +665,9 @@ object SnapVmPackageManager {
     fun importVmPackageFromUri(context: Context, uri: Uri): SnapVmImportResult {
         return try {
             val tempNvram = File(context.cacheDir, "import_nvram_${System.currentTimeMillis()}.fd")
+            val disksDir = File(context.filesDir, "disks").apply { mkdirs() }
             context.contentResolver.openInputStream(uri)?.use { input ->
-                readSnapVmZip(input, tempNvram)
+                readSnapVmZip(input, tempNvram, restoredDiskOutDir = disksDir)
             } ?: SnapVmImportResult(success = false, error = "Unable to open selected .snapvm archive")
         } catch (e: Exception) {
             SnapVmImportResult(

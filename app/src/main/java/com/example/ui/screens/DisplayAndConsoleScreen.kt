@@ -1,8 +1,18 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.view.KeyEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.MotionEvent
+import android.view.View
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -21,6 +31,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,8 +57,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
@@ -55,8 +68,10 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Eject
+import androidx.compose.material.icons.filled.FolderShared
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -65,34 +80,41 @@ import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -101,8 +123,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -115,10 +135,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import com.example.engine.applyDisplayShaderFilter
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -139,16 +160,20 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.material3.AlertDialog
 import com.example.data.VirtualMachineEntity
 import com.example.data.VmSnapshotEntity
 import com.example.engine.ConsoleLogLine
+import com.example.engine.ExternalDisplayInfo
+import com.example.engine.GamepadControllerMapper
 import com.example.engine.KeySymMap
 import com.example.engine.PointerAcceleration
 import com.example.engine.QemuCommandBuilder
 import com.example.engine.QemuProcessState
 import com.example.engine.QmpClient
 import com.example.engine.QmpLiveInspectorSnapshot
+import com.example.engine.SharedFolderFileItem
+import com.example.engine.ThermalThrottleStatus
+import com.example.engine.UsbOtgDeviceInfo
 import com.example.engine.VncClient
 import com.example.engine.VncConnectionState
 import com.example.ui.components.NativeDisplaySurfaceView
@@ -159,7 +184,10 @@ import com.example.ui.theme.snapVmFilterChipBorder
 import com.example.ui.theme.snapVmFilterChipColors
 import com.example.ui.theme.snapVmSunkenPanel
 import com.example.viewmodel.CursorInputMode
+import com.example.viewmodel.CustomKeyMacro
 import com.example.viewmodel.ResolutionScalingMode
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
@@ -234,6 +262,80 @@ fun DisplayAndConsoleScreen(
     onClearLogs: () -> Unit,
     onCopyLogs: () -> Unit,
     onShareLogs: () -> Unit,
+    thermalThrottleStatus: ThermalThrottleStatus = ThermalThrottleStatus(),
+    renderScale: Float = 1.0f,
+    isSandboxSession: Boolean = false,
+    onWarmBootSaveExit: () -> Unit = {},
+    onCycleRenderScale: () -> Unit = {},
+    onEnterPipMode: () -> Unit = {},
+    externalDisplays: List<ExternalDisplayInfo> = emptyList(),
+    isExternalDisplayProjected: Boolean = false,
+    onToggleExternalDisplay: () -> Unit = {},
+    onSendRelativePointerDelta: (dx: Float, dy: Float, buttonMask: Int) -> Unit = { _, _, _ -> },
+    shareServerRunning: Boolean = false,
+    shareServerGuestUrl: String = "",
+    shareServerWebDavPath: String = "",
+    shareServerFiles: List<SharedFolderFileItem> = emptyList(),
+    shareServerRootLabel: String = "",
+    onStartShareServer: () -> Unit = {},
+    onStopShareServer: () -> Unit = {},
+    onRefreshShareServer: () -> Unit = {},
+    onUploadUriToShareServer: (Uri) -> Unit = {},
+    onDeleteShareServerFile: (String) -> Unit = {},
+    usbDevices: List<UsbOtgDeviceInfo> = emptyList(),
+    micCapturing: Boolean = false,
+    micLevel: Float = 0f,
+    onRefreshUsbDevices: () -> Unit = {},
+    onRequestUsbPermission: (Int) -> Unit = {},
+    onSetMicPassthrough: (Boolean) -> Unit = {},
+    customMacros: List<CustomKeyMacro> = emptyList(),
+    onAddCustomMacro: (String, String) -> Unit = { _, _ -> },
+    onDeleteCustomMacro: (String) -> Unit = {},
+    onSendCustomMacro: (CustomKeyMacro) -> Unit = {},
+    displayShaderFilter: com.example.engine.DisplayShaderFilter = com.example.engine.DisplayShaderFilter.OFF,
+    onSelectDisplayShaderFilter: (com.example.engine.DisplayShaderFilter) -> Unit = {},
+    arrSyncEnabled: Boolean = true,
+    hapticsEnabled: Boolean = true,
+    onTriggerKeyHaptic: () -> Unit = {},
+    onTriggerGamepadHaptic: () -> Unit = {},
+    crashDiagnosis: com.example.engine.QemuCrashDiagnosis? = null,
+    onAutoFixAndRelaunch: () -> Unit = {},
+    lanRemoteState: com.example.engine.LanRemoteSessionState = com.example.engine.LanRemoteSessionState(),
+    onToggleLanStream: (Boolean) -> Unit = {},
+    isRecordingVm: Boolean = false,
+    recordingElapsedSeconds: Long = 0L,
+    onToggleRecording: () -> Unit = {},
+    webcamState: com.example.engine.WebcamBridgeState = com.example.engine.WebcamBridgeState(),
+    onToggleWebcam: () -> Unit = {},
+    onSwitchWebcamCamera: () -> Unit = {},
+    batterySnapshot: com.example.engine.HostBatterySnapshot = com.example.engine.HostBatterySnapshot(),
+    lastOcrResult: com.example.engine.GuestSnapAndTextResult? = null,
+    onCaptureOcr: () -> Unit = {},
+    onDismissOcr: () -> Unit = {},
+    lastBenchmarkCard: com.example.engine.BenchmarkFlexCardResult? = null,
+    onGenerateBenchmarkCard: () -> Unit = {},
+    onDismissBenchmarkCard: () -> Unit = {},
+    audioVolume: Float = 1.0f,
+    audioLatencyMode: com.example.engine.AudioLatencyMode = com.example.engine.AudioLatencyMode.SMOOTH_ANTI_CRACKLE,
+    pttMicActive: Boolean = false,
+    onAudioVolumeChange: (Float) -> Unit = {},
+    onAudioLatencyModeChange: (com.example.engine.AudioLatencyMode) -> Unit = {},
+    onPttMicChange: (Boolean) -> Unit = {},
+    gamepadConfig: com.example.engine.GamepadOverlayConfig = com.example.engine.GamepadOverlayConfig(),
+    onSaveGamepadConfig: (com.example.engine.GamepadOverlayConfig) -> Unit = {},
+    kioskModeLocked: Boolean = false,
+    onLockKiosk: () -> Unit = {},
+    onUnlockKiosk: (String) -> Boolean = { true },
+    activeVirtualMonitor: Int = 1,
+    onSelectVirtualMonitor: (Int) -> Unit = {},
+    activeSlotIndex: Int = 1,
+    secondaryVmName: String? = null,
+    secondaryProcessState: QemuProcessState = QemuProcessState.STOPPED,
+    onSwitchVmSlot: (Int) -> Unit = {},
+    onStopSlot2: () -> Unit = {},
+    onPingGuestAgent: () -> Unit = {},
+    onSyncGuestClock: () -> Unit = {},
+    onExportCrashDump: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -243,6 +345,20 @@ fun DisplayAndConsoleScreen(
 
     var showSnapshotsDialog by remember { mutableStateOf(false) }
     var showInspectorDialog by remember { mutableStateOf(false) }
+    var showGamepadOverlay by remember { mutableStateOf(false) }
+    var showShareDrawerDialog by remember { mutableStateOf(false) }
+    var showUsbMicDialog by remember { mutableStateOf(false) }
+    var showAddMacroDialog by remember { mutableStateOf(false) }
+    var showLanQrDialog by remember { mutableStateOf(false) }
+    var showAudioMixerDialog by remember { mutableStateOf(false) }
+    var showShaderPickerDialog by remember { mutableStateOf(false) }
+    var showQuickComboBar by remember { mutableStateOf(false) }
+    var showPerfHud by remember { mutableStateOf(true) }
+    var showKioskUnlockDialog by remember { mutableStateOf(false) }
+    var kioskPinInput by remember { mutableStateOf("") }
+    var kioskPinError by remember { mutableStateOf(false) }
+    var newMacroLabel by remember { mutableStateOf("") }
+    var newMacroCombo by remember { mutableStateOf("ctrl+shift+esc") }
     var newSnapshotTag by remember { mutableStateOf("") }
     var showDisplayView by remember { mutableStateOf(true) }
     var consoleSubTab by remember { mutableIntStateOf(0) } // 0 = Interactive Serial (ttyAMA0), 1 = Logcat / QMP HMP
@@ -256,6 +372,35 @@ fun DisplayAndConsoleScreen(
     var hudExpanded by remember { mutableStateOf(true) }
     var showLiveErrorWindow by remember(activeVm?.id) { mutableStateOf(false) }
     var dismissedErrorCount by remember(activeVm?.id) { mutableIntStateOf(0) }
+
+    val shareUploadPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onUploadUriToShareServer(uri)
+        }
+    }
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onSetMicPassthrough(true)
+        }
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onToggleWebcam()
+        }
+    }
+    val gamepadMapper = remember(onSendVncKeyRaw, onSendRelativePointerDelta, onSetVncPointerButton) {
+        GamepadControllerMapper(
+            sendKey = { keysym, down -> onSendVncKeyRaw(keysym, down) },
+            sendMouseDelta = { dx, dy -> onSendRelativePointerDelta(dx, dy, 0) },
+            sendMouseButton = { bit, down -> onSetVncPointerButton(bit, down) }
+        )
+    }
     val combinedRuntimeErrors = remember(vmRuntimeErrors, lastError, vncConnectionState) {
         val list = vmRuntimeErrors.toMutableList()
         if (!lastError.isNullOrBlank() && list.none { it.text == lastError }) {
@@ -820,6 +965,185 @@ fun DisplayAndConsoleScreen(
                                 testTag = "qmp_bios_del_button"
                             )
                         }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Bolt,
+                                label = "Warm Exit",
+                                onClick = onWarmBootSaveExit,
+                                testTag = "qmp_warm_save_exit_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Speed,
+                                label = if (renderScale < 0.9f) "0.75x Scale" else "1.0x Scale",
+                                onClick = onCycleRenderScale,
+                                testTag = "qmp_render_scale_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Gamepad,
+                                label = if (showGamepadOverlay) "Hide Pad" else "Gamepad",
+                                onClick = { showGamepadOverlay = !showGamepadOverlay },
+                                testTag = "qmp_gamepad_toggle_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.FolderShared,
+                                label = if (shareServerRunning) "Share LIVE" else "Share Folder",
+                                onClick = {
+                                    onRefreshShareServer()
+                                    showShareDrawerDialog = true
+                                },
+                                testTag = "qmp_share_drawer_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Usb,
+                                label = if (micCapturing) "USB • MIC" else "USB / Mic",
+                                onClick = {
+                                    onRefreshUsbDevices()
+                                    showUsbMicDialog = true
+                                },
+                                testTag = "qmp_usb_mic_drawer_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.PictureInPictureAlt,
+                                label = "PiP Window",
+                                onClick = onEnterPipMode,
+                                testTag = "qmp_pip_button"
+                            )
+                        }
+                        item {
+                            val extCount = externalDisplays.size
+                            QmpActionChip(
+                                icon = Icons.Default.Cast,
+                                label = when {
+                                    isExternalDisplayProjected -> "Touchpad Mode"
+                                    extCount > 0 -> "Ext Display ($extCount)"
+                                    else -> "Ext Display"
+                                },
+                                onClick = onToggleExternalDisplay,
+                                testTag = "qmp_external_display_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.DesktopWindows,
+                                label = "Filter: ${displayShaderFilter.label}",
+                                onClick = { showShaderPickerDialog = true },
+                                testTag = "qmp_display_shader_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Keyboard,
+                                label = if (showQuickComboBar) "Hide Combos" else "Quick Combos",
+                                onClick = { showQuickComboBar = !showQuickComboBar },
+                                testTag = "qmp_quick_combos_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Bolt,
+                                label = if (isRecordingVm) "Stop REC" else "Record MP4",
+                                onClick = onToggleRecording,
+                                testTag = "qmp_record_mp4_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Cast,
+                                label = if (lanRemoteState.enabled) "LAN LIVE" else "LAN QR",
+                                onClick = { showLanQrDialog = true },
+                                testTag = "qmp_lan_qr_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Speed,
+                                label = "Audio Mixer",
+                                onClick = { showAudioMixerDialog = true },
+                                testTag = "qmp_audio_mixer_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.DesktopWindows,
+                                label = if (webcamState.isStreaming) "Cam LIVE" else "Webcam",
+                                onClick = {
+                                    if (webcamState.isStreaming) {
+                                        onToggleWebcam()
+                                    } else {
+                                        val granted = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.CAMERA
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (granted) onToggleWebcam() else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                },
+                                testTag = "qmp_webcam_bridge_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.ContentPaste,
+                                label = "Snap & OCR",
+                                onClick = onCaptureOcr,
+                                testTag = "qmp_snap_ocr_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Speed,
+                                label = "Flex Card",
+                                onClick = onGenerateBenchmarkCard,
+                                testTag = "qmp_flex_card_button"
+                            )
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Info,
+                                label = if (showPerfHud) "HUD On" else "HUD Off",
+                                onClick = { showPerfHud = !showPerfHud },
+                                testTag = "qmp_perf_hud_toggle_button"
+                            )
+                        }
+                        if ((activeVm?.virtualDisplayCount ?: 1) >= 2) {
+                            item {
+                                QmpActionChip(
+                                    icon = Icons.Default.DesktopWindows,
+                                    label = "Monitor $activeVirtualMonitor",
+                                    onClick = { onSelectVirtualMonitor(if (activeVirtualMonitor == 1) 2 else 1) },
+                                    testTag = "qmp_monitor_switch_button"
+                                )
+                            }
+                        }
+                        if (secondaryVmName != null) {
+                            item {
+                                QmpActionChip(
+                                    icon = Icons.Default.DesktopWindows,
+                                    label = if (activeSlotIndex == 1) "Slot 1 -> Slot 2 ($secondaryVmName)" else "Slot 2 -> Slot 1",
+                                    onClick = { onSwitchVmSlot(if (activeSlotIndex == 1) 2 else 1) },
+                                    testTag = "qmp_dual_vm_slot_switch"
+                                )
+                            }
+                        }
+                        item {
+                            QmpActionChip(
+                                icon = Icons.Default.Info,
+                                label = if (kioskModeLocked) "Kiosk Locked" else "Kiosk Lock",
+                                onClick = {
+                                    if (kioskModeLocked) showKioskUnlockDialog = true else onLockKiosk()
+                                },
+                                testTag = "qmp_kiosk_lock_button"
+                            )
+                        }
                     }
                     IconButton(
                         onClick = { pointerCoroutineScope.launch { qmpToolbarListState.animateScrollBy(260f) } },
@@ -848,10 +1172,15 @@ fun DisplayAndConsoleScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val throttleTag = if (thermalThrottleStatus.isThrottled) {
+                            " • THERMAL ${String.format(java.util.Locale.US, "%.0f", thermalThrottleStatus.currentTempC)}°C"
+                        } else {
+                            ""
+                        }
                         val statusText = when (vncConnectionState) {
-                            is VncConnectionState.Disconnected -> "$displayBackend 127.0.0.1:$displayPort"
-                            is VncConnectionState.Connecting -> "Connecting :$displayPort..."
-                            is VncConnectionState.Connected -> "${vncConnectionState.width}x${vncConnectionState.height} • ${vncCurrentFps}/${vncTargetFps} FPS"
+                            is VncConnectionState.Disconnected -> "$displayBackend 127.0.0.1:$displayPort$throttleTag"
+                            is VncConnectionState.Connecting -> "Connecting :$displayPort...$throttleTag"
+                            is VncConnectionState.Connected -> "${vncConnectionState.width}x${vncConnectionState.height} • ${vncCurrentFps}/${vncTargetFps} FPS$throttleTag"
                             is VncConnectionState.Error -> vncConnectionState.message
                         }
                         Text(
@@ -918,7 +1247,7 @@ fun DisplayAndConsoleScreen(
                         }
                     }
 
-                    // Active Mounted Disk & Boot ISO + Volume Key Mouse Click Indicator
+                    // Active Mounted Disk & Boot ISO + Volume Key Mouse Click Indicator + Eco Guard Banner
                     activeVm?.let { vm ->
                         val isoLabel = vm.driverIsoName?.ifBlank { null } ?: "No ISO"
                         val clickBadge = when {
@@ -927,13 +1256,43 @@ fun DisplayAndConsoleScreen(
                             (vncActiveButtonMask and 4) != 0 -> " • [R-CLICK]"
                             else -> " • Vol+ L-Click / Vol- R-Click"
                         }
+                        val sandboxBadge = if (isSandboxSession) " • SANDBOX (-snapshot)" else ""
                         Text(
-                            text = "Disk: ${vm.primaryImageName.ifBlank { "None" }} • ISO: $isoLabel$clickBadge",
+                            text = "Disk: ${vm.primaryImageName.ifBlank { "None" }} • ISO: $isoLabel$sandboxBadge$clickBadge",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (vncActiveButtonMask != 0) MaterialTheme.colorScheme.secondary else if (vm.driverIsoName.isNullOrBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                            color = if (isSandboxSession) Color(0xFFFFAB00) else if (vncActiveButtonMask != 0) MaterialTheme.colorScheme.secondary else if (vm.driverIsoName.isNullOrBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+
+                    AnimatedVisibility(visible = thermalThrottleStatus.isThrottled) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFFF59E0B).copy(alpha = 0.16f))
+                                .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("eco_thermal_battery_guard_banner"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.WarningAmber,
+                                contentDescription = "Eco Guard Active",
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Eco Guard Active: ${thermalThrottleStatus.triggerReason ?: "Thermal/Battery Cap"} -> ${thermalThrottleStatus.effectiveFps} FPS",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFF59E0B),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -964,6 +1323,33 @@ fun DisplayAndConsoleScreen(
                         )
                         .focusRequester(surfaceFocusRequester)
                         .focusable()
+                        .onPreviewKeyEvent { keyEvent ->
+                            val nativeEvt = keyEvent.nativeKeyEvent
+                            val nativeCode = nativeEvt.keyCode
+                            val isDown = keyEvent.type == KeyEventType.KeyDown
+                            val shouldIntercept =
+                                nativeCode == KeyEvent.KEYCODE_ESCAPE ||
+                                    nativeCode == KeyEvent.KEYCODE_META_LEFT ||
+                                    nativeCode == KeyEvent.KEYCODE_META_RIGHT ||
+                                    (nativeCode == KeyEvent.KEYCODE_TAB && nativeEvt.isAltPressed) ||
+                                    (nativeCode in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12)
+                            if (shouldIntercept) {
+                                val keysym = KeySymMap.fromAndroidKeyEvent(nativeEvt, nativeCode)
+                                if (keysym != null) {
+                                    if (isDown && hapticsEnabled) onTriggerKeyHaptic()
+                                    if (nativeCode == KeyEvent.KEYCODE_TAB && nativeEvt.isAltPressed && isDown) {
+                                        onSendVncKeyWithModifiers(0xFF09, false, true, false, false)
+                                    } else {
+                                        onSendVncKeyRaw(keysym, isDown)
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        }
                         .onKeyEvent { keyEvent ->
                             val nativeCode = keyEvent.nativeKeyEvent.keyCode
                             val isDown = keyEvent.type == KeyEventType.KeyDown
@@ -979,6 +1365,7 @@ fun DisplayAndConsoleScreen(
                                 else -> {
                                     val keysym = KeySymMap.fromAndroidKeyEvent(keyEvent.nativeKeyEvent, nativeCode)
                                     if (keysym != null) {
+                                        if (isDown && hapticsEnabled) onTriggerKeyHaptic()
                                         onSendVncKeyRaw(keysym, isDown)
                                         true
                                     } else {
@@ -1167,17 +1554,28 @@ fun DisplayAndConsoleScreen(
                     .testTag("vnc_framebuffer_canvas"),
                 contentAlignment = Alignment.Center
             ) {
-                if (hasActiveFrame) {
+                if (isExternalDisplayProjected) {
+                    ExternalTouchpadModeSurface(
+                        activeVmName = activeVm?.name ?: "Virtual Machine",
+                        externalDisplayName = externalDisplays.firstOrNull()?.name ?: "External Monitor",
+                        onRelativeDelta = onSendRelativePointerDelta,
+                        onMouseButton = onSetVncPointerButton,
+                        onReturnDisplayToPhone = onToggleExternalDisplay
+                    )
+                } else if (hasActiveFrame) {
                     IsolatedVmDisplayCanvas(
                         useNativeSurfaceRenderer = useNativeSurfaceRenderer,
                         vncClient = vncClient,
-                        vncTargetFps = vncTargetFps,
+                        vncTargetFps = if (thermalThrottleStatus.isThrottled) thermalThrottleStatus.effectiveFps else vncTargetFps,
+                        renderScale = renderScale,
                         scalingMode = scalingMode,
                         cursorMode = cursorMode,
                         trackpadX = trackpadX,
                         trackpadY = trackpadY,
                         trackpadDraggingButton = trackpadDraggingButton,
-                        vncActiveButtonMask = vncActiveButtonMask
+                        vncActiveButtonMask = vncActiveButtonMask,
+                        displayShaderFilter = displayShaderFilter,
+                        arrSyncEnabled = arrSyncEnabled
                     )
                 } else {
                     // Rich Live Bootloader & QEMU Diagnostic Overlay (Scrollable, never clips STDERR or actions!)
@@ -1319,9 +1717,13 @@ fun DisplayAndConsoleScreen(
                                             .background(statusDotColor)
                                     )
                                     Text(
-                                        text = "${vncCurrentFps} FPS • Menu",
+                                        text = if (thermalThrottleStatus.isThrottled) {
+                                            "${vncCurrentFps} FPS • THERMAL • Menu"
+                                        } else {
+                                            "${vncCurrentFps} FPS • Menu"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
+                                        color = if (thermalThrottleStatus.isThrottled) Color(0xFFFFC107) else Color.White,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         softWrap = false
@@ -1429,9 +1831,36 @@ fun DisplayAndConsoleScreen(
                                                             modifier = Modifier.testTag("hud_macro_${macro.id}")
                                                         )
                                                     }
+                                                    if (customMacros.isNotEmpty()) {
+                                                        HorizontalDivider()
+                                                        customMacros.forEach { cm ->
+                                                            DropdownMenuItem(
+                                                                text = { Text("${cm.label} (${cm.qcodes.joinToString("+")})", fontWeight = FontWeight.SemiBold) },
+                                                                onClick = {
+                                                                    showHudMacrosMenu = false
+                                                                    onSendCustomMacro(cm)
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                    HorizontalDivider()
+                                                    DropdownMenuItem(
+                                                        text = { Text("+ Add Custom Macro", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) },
+                                                        onClick = {
+                                                            showHudMacrosMenu = false
+                                                            showAddMacroDialog = true
+                                                        }
+                                                    )
                                                 }
                                             }
                                         }
+                                        item { ProKeyButton(if (showGamepadOverlay) "Hide Pad" else "Gamepad") { showGamepadOverlay = !showGamepadOverlay } }
+                                        item { ProKeyButton(if (renderScale < 0.9f) "0.75x" else "1.0x") { onCycleRenderScale() } }
+                                        item { ProKeyButton("Share") { onRefreshShareServer(); showShareDrawerDialog = true } }
+                                        item { ProKeyButton("USB/Mic") { onRefreshUsbDevices(); showUsbMicDialog = true } }
+                                        item { ProKeyButton("PiP") { onEnterPipMode() } }
+                                        item { ProKeyButton(if (isExternalDisplayProjected) "Phone Disp" else "Ext Disp") { onToggleExternalDisplay() } }
+                                        item { ProKeyButton("Warm Exit") { onWarmBootSaveExit() } }
                                         item { ProKeyButton("Paste") { onPasteClipboardToVm() } }
                                         item { ProKeyButton("Shot") { onQmpScreenshot() } }
                                         item { ProKeyButton("Reset") { onQmpReset() } }
@@ -1592,11 +2021,96 @@ fun DisplayAndConsoleScreen(
                         .testTag("vm_live_soft_keyboard_proxy")
                 )
 
-                // Per-VM Floating Live Error Monitor Window
+                // Isolated Corner Performance HUD (FPS / CPU / RAM / Thermal / Host Battery)
+                if (showPerfHud && hasActiveFrame) {
+                    com.example.ui.components.CornerPerfHudOverlay(
+                        activePid = activePid,
+                        allocatedCores = activeVm?.cpuCores ?: 2,
+                        vncFps = vncCurrentFps,
+                        thermalTempC = thermalThrottleStatus.currentTempC,
+                        batterySnapshot = batterySnapshot,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = if (isImmersiveFullscreen) 56.dp else 8.dp, end = 8.dp)
+                    )
+                }
+
+                // Live MP4 Recording Timer Badge
+                if (isRecordingVm) {
+                    com.example.ui.components.RecordingTimerBadge(
+                        elapsedSec = recordingElapsedSeconds,
+                        onStopClick = onToggleRecording,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(top = if (isImmersiveFullscreen) 56.dp else 8.dp, start = 8.dp)
+                    )
+                }
+
+                // Live Webcam MJPEG Bridge Pill
+                if (webcamState.isStreaming) {
+                    com.example.ui.components.WebcamBridgeStatusPill(
+                        state = webcamState,
+                        onSwitchCamera = onSwitchWebcamCamera,
+                        onStopWebcam = onToggleWebcam,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(bottom = 12.dp, end = 10.dp)
+                    )
+                }
+
+                // Collapsible Floating Quick-Combo Bar (Ctrl+Alt+Del, Win, Win+R, Alt+Tab, Alt+F4, Esc, F1-F12)
+                com.example.ui.components.QuickComboFloatingBar(
+                    visible = showQuickComboBar && !kioskModeLocked,
+                    onSendCtrlAltDel = {
+                        if (hapticsEnabled) onTriggerKeyHaptic()
+                        onSendCtrlAltDel()
+                    },
+                    onSendCombo = { sym, c, a, s, w ->
+                        if (hapticsEnabled) onTriggerKeyHaptic()
+                        onSendVncKeyWithModifiers(sym, c, a, s, w)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                )
+
+                // Kiosk Mode Unlock Pill
+                if (kioskModeLocked) {
+                    androidx.compose.material3.Surface(
+                        shape = RoundedCornerShape(99.dp),
+                        color = Color(0xCC991B1B),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 10.dp, bottom = 10.dp)
+                            .clickable {
+                                kioskPinInput = ""
+                                kioskPinError = false
+                                showKioskUnlockDialog = true
+                            }
+                            .testTag("kiosk_unlock_pill")
+                    ) {
+                        Text(
+                            text = "Kiosk Mode • Tap to Unlock",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+
+                // Per-VM Floating Live Error Monitor Window with 1-Tap Crash Auto-Fix
                 if (showLiveErrorWindow) {
                     com.example.ui.components.VmFloatingErrorWindow(
                         vmName = activeVm?.name ?: "Virtual Machine",
                         errors = combinedRuntimeErrors,
+                        crashDiagnosis = crashDiagnosis,
+                        onAutoFixAndRelaunch = if (crashDiagnosis != null) {
+                            {
+                                showLiveErrorWindow = false
+                                onAutoFixAndRelaunch()
+                            }
+                        } else null,
                         onClearErrors = {
                             onClearVmErrors()
                             dismissedErrorCount = 0
@@ -1615,6 +2129,23 @@ fun DisplayAndConsoleScreen(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(start = 10.dp, top = if (isImmersiveFullscreen) 56.dp else 10.dp, end = 10.dp)
+                    )
+                }
+
+                // Editable Virtual Gamepad Overlay (Play / Edit Drag Layout + Tactile Haptics)
+                if (showGamepadOverlay) {
+                    com.example.ui.components.EditableTouchGamepadOverlay(
+                        initialConfig = gamepadConfig,
+                        onSendKeyRaw = { sym, down ->
+                            if (down && hapticsEnabled) onTriggerGamepadHaptic()
+                            onSendVncKeyRaw(sym, down)
+                        },
+                        onSendCombo = { sym, c, a, s, w ->
+                            if (hapticsEnabled) onTriggerGamepadHaptic()
+                            onSendVncKeyWithModifiers(sym, c, a, s, w)
+                        },
+                        onSaveConfig = onSaveGamepadConfig,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
@@ -1688,6 +2219,34 @@ fun DisplayAndConsoleScreen(
                                                 modifier = Modifier.testTag("quick_macro_${macro.id}")
                                             )
                                         }
+                                        if (customMacros.isNotEmpty()) {
+                                            HorizontalDivider()
+                                            customMacros.forEach { cm ->
+                                                DropdownMenuItem(
+                                                    text = { Text("${cm.label} (${cm.qcodes.joinToString("+")})", fontWeight = FontWeight.SemiBold) },
+                                                    trailingIcon = {
+                                                        IconButton(
+                                                            onClick = { onDeleteCustomMacro(cm.id) },
+                                                            modifier = Modifier.size(28.dp)
+                                                        ) {
+                                                            Icon(Icons.Default.Delete, contentDescription = "Delete macro", modifier = Modifier.size(16.dp))
+                                                        }
+                                                    },
+                                                    onClick = {
+                                                        showQuickMacrosMenu = false
+                                                        onSendCustomMacro(cm)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("+ New Custom Macro", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) },
+                                            onClick = {
+                                                showQuickMacrosMenu = false
+                                                showAddMacroDialog = true
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -2290,12 +2849,397 @@ fun DisplayAndConsoleScreen(
                     ) {
                         Text("Inject Non-Maskable Interrupt (NMI)", style = MaterialTheme.typography.labelSmall)
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onPingGuestAgent,
+                            modifier = Modifier.weight(1f).testTag("qga_ping_button")
+                        ) {
+                            Text("Ping QGA", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = onSyncGuestClock,
+                            modifier = Modifier.weight(1f).testTag("qga_sync_clock_button")
+                        ) {
+                            Text("Sync Clock", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onExportCrashDump,
+                        modifier = Modifier.fillMaxWidth().testTag("qmp_export_crash_dump_button")
+                    ) {
+                        Text("Export Windows Crash Dump (vmcoreinfo)", style = MaterialTheme.typography.labelSmall)
+                    }
+
+                    if (secondaryVmName != null) {
+                        OutlinedButton(
+                            onClick = onStopSlot2,
+                            modifier = Modifier.fillMaxWidth().testTag("qmp_stop_slot2_button")
+                        ) {
+                            Text("Stop Dual-VM Slot 2 ($secondaryVmName • ${secondaryProcessState.name})", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(onClick = { showInspectorDialog = false }) {
                     Text("Close")
                 }
+            }
+        )
+    }
+
+    if (showLanQrDialog) {
+        com.example.ui.components.LanQrRemoteDialog(
+            state = lanRemoteState,
+            onToggleLanStream = onToggleLanStream,
+            onDismiss = { showLanQrDialog = false }
+        )
+    }
+
+    if (showAudioMixerDialog) {
+        com.example.ui.components.AudioMixerModalDialog(
+            audioStreaming = audioStreaming,
+            audioMuted = audioMuted,
+            audioVolume = audioVolume,
+            latencyMode = audioLatencyMode,
+            pttMicActive = pttMicActive,
+            onToggleMute = onToggleAudioMute,
+            onVolumeChange = onAudioVolumeChange,
+            onSelectLatencyMode = onAudioLatencyModeChange,
+            onPttMicStateChange = { active ->
+                if (active) {
+                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    if (granted) onPttMicChange(true) else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    onPttMicChange(false)
+                }
+            },
+            onDismiss = { showAudioMixerDialog = false }
+        )
+    }
+
+    lastOcrResult?.let { ocr ->
+        com.example.ui.components.GuestOcrResultDialog(
+            result = ocr,
+            onDismiss = onDismissOcr
+        )
+    }
+
+    lastBenchmarkCard?.let { card ->
+        com.example.ui.components.BenchmarkFlexCardDialog(
+            cardResult = card,
+            onDismiss = onDismissBenchmarkCard
+        )
+    }
+
+    if (showShaderPickerDialog) {
+        AlertDialog(
+            onDismissRequest = { showShaderPickerDialog = false },
+            title = { Text("Display Filter (AGSL Shaders)", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                            "Android 13+ AGSL RuntimeShader active. Choose an upscaling or retro CRT/phosphor filter:"
+                        } else {
+                            "AGSL shaders require Android 13+. Selections will safely render native frames on this OS."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    com.example.engine.DisplayShaderFilter.entries.forEach { filter ->
+                        val selected = displayShaderFilter == filter
+                        OutlinedButton(
+                            onClick = {
+                                onSelectDisplayShaderFilter(filter)
+                                showShaderPickerDialog = false
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("shader_filter_${filter.name.lowercase()}")
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = if (selected) "✓ ${filter.label}" else filter.label,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                                Text(
+                                    text = filter.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showShaderPickerDialog = false }) { Text("Done") }
+            }
+        )
+    }
+
+    if (showKioskUnlockDialog) {
+        AlertDialog(
+            onDismissRequest = { showKioskUnlockDialog = false },
+            title = { Text("Unlock Kiosk Mode", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Enter your Kiosk PIN to restore SnapVM Studio controls.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = kioskPinInput,
+                        onValueChange = {
+                            kioskPinInput = it
+                            kioskPinError = false
+                        },
+                        label = { Text("Kiosk PIN") },
+                        singleLine = true,
+                        isError = kioskPinError,
+                        modifier = Modifier.fillMaxWidth().testTag("kiosk_unlock_pin_input")
+                    )
+                    if (kioskPinError) {
+                        Text("Incorrect PIN.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (onUnlockKiosk(kioskPinInput)) {
+                            showKioskUnlockDialog = false
+                        } else {
+                            kioskPinError = true
+                        }
+                    },
+                    modifier = Modifier.testTag("kiosk_unlock_confirm_btn")
+                ) {
+                    Text("Unlock")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showKioskUnlockDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showShareDrawerDialog) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        AlertDialog(
+            onDismissRequest = { showShareDrawerDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.FolderShared, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Host-to-Guest Share (HTTP + WebDAV)", fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .testTag("share_drawer_dialog"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = if (shareServerRunning) {
+                            "Active Root: $shareServerRootLabel\nGuest HTTP: $shareServerGuestUrl\nWindows Map Drive: $shareServerWebDavPath"
+                        } else {
+                            "Loopback 127.0.0.1 HTTP & WebDAV server. Start it to transfer files between Android and Windows/Linux (10.0.2.2) with zero drag or VirtIOFS bugs."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { if (shareServerRunning) onStopShareServer() else onStartShareServer() },
+                            modifier = Modifier.weight(1f).testTag("share_drawer_toggle_button")
+                        ) {
+                            Text(if (shareServerRunning) "Stop Server" else "Start Server", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = { shareUploadPickerLauncher.launch(arrayOf("*/*")) },
+                            modifier = Modifier.weight(1f).testTag("share_drawer_upload_button")
+                        ) {
+                            Text("Upload File", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    if (shareServerRunning && shareServerGuestUrl.isNotBlank()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { cm?.setPrimaryClip(ClipData.newPlainText("Guest HTTP URL", shareServerGuestUrl)) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Copy HTTP URL", style = MaterialTheme.typography.labelSmall) }
+                            OutlinedButton(
+                                onClick = { cm?.setPrimaryClip(ClipData.newPlainText("Guest WebDAV Path", shareServerWebDavPath)) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Copy Win Drive", style = MaterialTheme.typography.labelSmall) }
+                        }
+                    }
+                    HorizontalDivider()
+                    Text("Shared Files (${shareServerFiles.size})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    if (shareServerFiles.isEmpty()) {
+                        Text("No files in shared folder yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        shareServerFiles.take(15).forEach { f ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = f.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onDeleteShareServerFile(f.relativePath) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete shared file", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { Button(onClick = { showShareDrawerDialog = false }) { Text("Close") } }
+        )
+    }
+
+    if (showUsbMicDialog) {
+        AlertDialog(
+            onDismissRequest = { showUsbMicDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Usb, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("USB OTG & Mic Bridge", fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .testTag("usb_mic_drawer_dialog"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Host Microphone (16kHz PCM)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text("Opt-in live mic bridge for guest audio input", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = micCapturing,
+                            onCheckedChange = { enable ->
+                                if (enable) {
+                                    val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                    if (hasPerm) {
+                                        onSetMicPassthrough(true)
+                                    } else {
+                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                } else {
+                                    onSetMicPassthrough(false)
+                                }
+                            },
+                            modifier = Modifier.testTag("usb_drawer_mic_switch")
+                        )
+                    }
+                    if (micCapturing) {
+                        LinearProgressIndicator(progress = { micLevel.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Connected USB OTG Devices (${usbDevices.size})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        OutlinedButton(onClick = onRefreshUsbDevices) { Text("Refresh", style = MaterialTheme.typography.labelSmall) }
+                    }
+                    if (usbDevices.isEmpty()) {
+                        Text("Plug in a USB-C gamepad, flash drive, or DAC to enumerate OTG devices.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        usbDevices.forEach { dev ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                    .padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(dev.displayLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    Text("${dev.classLabel} • ${dev.interfaceCount} ifaces", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (dev.hasPermission) {
+                                    Text("Authorized", style = MaterialTheme.typography.labelSmall, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
+                                } else {
+                                    OutlinedButton(onClick = { onRequestUsbPermission(dev.deviceId) }) {
+                                        Text("Allow", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { Button(onClick = { showUsbMicDialog = false }) { Text("Done") } }
+        )
+    }
+
+    if (showAddMacroDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddMacroDialog = false },
+            title = { Text("New Custom Key Macro", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newMacroLabel,
+                        onValueChange = { newMacroLabel = it },
+                        label = { Text("Button Label (e.g. Task Mgr)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("new_macro_label_input")
+                    )
+                    OutlinedTextField(
+                        value = newMacroCombo,
+                        onValueChange = { newMacroCombo = it },
+                        label = { Text("QEMU Key Combo (e.g. ctrl+shift+esc)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("new_macro_combo_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onAddCustomMacro(newMacroLabel, newMacroCombo)
+                        newMacroLabel = ""
+                        showAddMacroDialog = false
+                    },
+                    enabled = newMacroLabel.isNotBlank() && newMacroCombo.isNotBlank(),
+                    modifier = Modifier.testTag("save_new_macro_button")
+                ) { Text("Save Macro") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showAddMacroDialog = false }) { Text("Cancel") }
             }
         )
     }
@@ -2449,34 +3393,41 @@ internal fun mapCanvasPointToFramebuffer(
  * and keeps the VM canvas strictly Color.Black so theme switches never recompose or drop FPS.
  */
 @Composable
-private fun IsolatedVmDisplayCanvas(
+internal fun IsolatedVmDisplayCanvas(
     useNativeSurfaceRenderer: Boolean,
     vncClient: VncClient,
     vncTargetFps: Int,
+    renderScale: Float = 1.0f,
     scalingMode: ResolutionScalingMode,
     cursorMode: CursorInputMode,
     trackpadX: Float,
     trackpadY: Float,
     trackpadDraggingButton: Boolean,
-    vncActiveButtonMask: Int
+    vncActiveButtonMask: Int,
+    displayShaderFilter: com.example.engine.DisplayShaderFilter = com.example.engine.DisplayShaderFilter.OFF,
+    arrSyncEnabled: Boolean = true
 ) {
+    val useAgslComposeBranch = displayShaderFilter != com.example.engine.DisplayShaderFilter.OFF &&
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .testTag("isolated_vm_display_canvas")
     ) {
-        if (useNativeSurfaceRenderer) {
+        if (useNativeSurfaceRenderer && !useAgslComposeBranch) {
             AndroidView(
                 factory = { ctx ->
                     NativeDisplaySurfaceView(ctx).apply {
                         attachClient(vncClient)
-                        updateTargetRefreshRate(vncTargetFps)
+                        updateTargetRefreshRate(vncTargetFps, arrSyncEnabled)
+                        updateRenderScale(renderScale)
                     }
                 },
                 update = { view ->
                     view.attachClient(vncClient)
-                    view.updateTargetRefreshRate(vncTargetFps)
+                    view.updateTargetRefreshRate(vncTargetFps, arrSyncEnabled)
+                    view.updateRenderScale(renderScale)
                     view.updateOverlayState(
                         scaling = scalingMode,
                         cursor = cursorMode,
@@ -2501,7 +3452,8 @@ private fun IsolatedVmDisplayCanvas(
                 trackpadX = trackpadX,
                 trackpadY = trackpadY,
                 trackpadDraggingButton = trackpadDraggingButton,
-                vncActiveButtonMask = vncActiveButtonMask
+                vncActiveButtonMask = vncActiveButtonMask,
+                displayShaderFilter = displayShaderFilter
             )
         }
     }
@@ -2520,11 +3472,22 @@ private fun ComposeVncFramebufferLayer(
     trackpadX: Float,
     trackpadY: Float,
     trackpadDraggingButton: Boolean,
-    vncActiveButtonMask: Int
+    vncActiveButtonMask: Int,
+    displayShaderFilter: com.example.engine.DisplayShaderFilter = com.example.engine.DisplayShaderFilter.OFF
 ) {
     val frame by vncClient.framebuffer.collectAsStateWithLifecycle()
     val img = frame ?: return
-    Canvas(modifier = Modifier.fillMaxSize()) {
+    var canvasDims by remember { mutableStateOf(IntSize.Zero) }
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { canvasDims = it }
+            .applyDisplayShaderFilter(
+                filter = displayShaderFilter,
+                widthPx = canvasDims.width.toFloat().coerceAtLeast(1f),
+                heightPx = canvasDims.height.toFloat().coerceAtLeast(1f)
+            )
+    ) {
         val cw = size.width
         val ch = size.height
         val fw = img.width.toFloat().coerceAtLeast(1f)
@@ -2572,6 +3535,264 @@ private fun ComposeVncFramebufferLayer(
                 radius = 2.dp.toPx(),
                 center = cursorCenter
             )
+        }
+    }
+}
+
+@Composable
+private fun VirtualGamepadOverlay(
+    mapper: GamepadControllerMapper,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("virtual_gamepad_overlay"),
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xCC0A0F14),
+        border = BorderStroke(1.dp, Color(0xFF00B4D8).copy(alpha = 0.65f))
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GamepadHoldKeyButton("L1", GamepadControllerMapper.KEY_SHIFT_L, mapper)
+                    GamepadHoldKeyButton("SELECT", GamepadControllerMapper.KEY_TAB, mapper)
+                    GamepadHoldKeyButton("START", GamepadControllerMapper.KEY_ESC, mapper)
+                    GamepadHoldKeyButton("R1", GamepadControllerMapper.KEY_ENTER, mapper)
+                }
+                OutlinedButton(
+                    onClick = onClose,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("Close Pad", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    GamepadHoldKeyButton("W / ↑", GamepadControllerMapper.KEY_W, mapper)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        GamepadHoldKeyButton("A / ←", GamepadControllerMapper.KEY_A, mapper)
+                        GamepadHoldKeyButton("S / ↓", GamepadControllerMapper.KEY_S, mapper)
+                        GamepadHoldKeyButton("D / →", GamepadControllerMapper.KEY_D, mapper)
+                    }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        GamepadHoldKeyButton("Y (F)", GamepadControllerMapper.KEY_F, mapper)
+                        GamepadHoldKeyButton("X (E)", GamepadControllerMapper.KEY_E, mapper)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        GamepadHoldKeyButton("B (Ctrl)", GamepadControllerMapper.KEY_CTRL_L, mapper)
+                        GamepadHoldKeyButton("A (Space)", GamepadControllerMapper.KEY_SPACE, mapper)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GamepadHoldKeyButton(
+    label: String,
+    keysym: Int,
+    mapper: GamepadControllerMapper
+) {
+    Box(
+        modifier = Modifier
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF172230))
+            .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+            .pointerInput(keysym) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    mapper.setVirtualKeyState(keysym, true)
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        if (ev.changes.none { it.pressed }) {
+                            mapper.setVirtualKeyState(keysym, false)
+                            break
+                        }
+                    }
+                }
+            }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun ExternalTouchpadModeSurface(
+    activeVmName: String,
+    externalDisplayName: String,
+    onRelativeDelta: (Float, Float, Int) -> Unit,
+    onMouseButton: (Int, Boolean) -> Unit,
+    onReturnDisplayToPhone: () -> Unit
+) {
+    var pointerLocked by remember { mutableStateOf(false) }
+    var captureHostView by remember { mutableStateOf<View?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0F14))
+            .padding(16.dp)
+            .testTag("external_display_touchpad_surface"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Projected to $externalDisplayName",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color(0xFF38BDF8),
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "$activeVmName • Phone Touchpad Active (${if (pointerLocked) "Mouse Locked" else "Touch Glide"})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF94A3B8)
+                )
+            }
+            OutlinedButton(
+                onClick = onReturnDisplayToPhone,
+                modifier = Modifier.testTag("return_display_to_phone_button")
+            ) {
+                Text("Return Screen", style = MaterialTheme.typography.labelSmall, color = Color.White)
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF121A24))
+                .border(1.dp, Color(0xFF00B4D8).copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val primary = ev.changes.firstOrNull { it.pressed }
+                            if (primary != null) {
+                                val delta = primary.positionChange()
+                                if (delta != Offset.Zero) {
+                                    onRelativeDelta(delta.x, delta.y, 0)
+                                    primary.consume()
+                                }
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    View(ctx).apply {
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            setOnCapturedPointerListener { _, event ->
+                                when (event.actionMasked) {
+                                    MotionEvent.ACTION_MOVE -> {
+                                        val dx = event.getAxisValue(MotionEvent.AXIS_X)
+                                        val dy = event.getAxisValue(MotionEvent.AXIS_Y)
+                                        onRelativeDelta(dx, dy, 0)
+                                        true
+                                    }
+                                    MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_DOWN -> {
+                                        onMouseButton(1, true)
+                                        true
+                                    }
+                                    MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_UP -> {
+                                        onMouseButton(1, false)
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                        }
+                        captureHostView = this
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.TouchApp, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(36.dp))
+                Text(
+                    text = "Glide finger to move mouse on $externalDisplayName",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    OutlinedButton(
+                        onClick = {
+                            val v = captureHostView
+                            if (v != null) {
+                                v.requestFocus()
+                                if (pointerLocked) {
+                                    v.releasePointerCapture()
+                                    pointerLocked = false
+                                } else {
+                                    v.requestPointerCapture()
+                                    pointerLocked = true
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("toggle_pointer_capture_button")
+                    ) {
+                        Text(if (pointerLocked) "Release Hardware Pointer Capture" else "Lock Hardware Mouse Pointer", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = {
+                    onMouseButton(1, true)
+                    onMouseButton(1, false)
+                },
+                modifier = Modifier.weight(1f).testTag("touchpad_left_click_button")
+            ) { Text("Left Click") }
+            OutlinedButton(
+                onClick = {
+                    onMouseButton(4, true)
+                    onMouseButton(4, false)
+                },
+                modifier = Modifier.weight(1f).testTag("touchpad_right_click_button")
+            ) { Text("Right Click", color = Color.White) }
         }
     }
 }

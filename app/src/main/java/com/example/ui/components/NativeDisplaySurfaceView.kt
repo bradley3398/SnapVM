@@ -67,6 +67,15 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     @Volatile
     private var targetRefreshHz: Int = 120
 
+    @Volatile
+    private var renderScale: Float = 1.0f
+
+    @Volatile
+    private var layoutWidth: Int = 0
+
+    @Volatile
+    private var layoutHeight: Int = 0
+
     private var attachedClient: VncClient? = null
 
     private val frameListener = VncClient.NativeFrameListener { bmp, _, _ ->
@@ -117,12 +126,49 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         }
     }
 
-    fun updateTargetRefreshRate(fpsHz: Int) {
+    @Volatile
+    private var arrSyncEnabled: Boolean = true
+
+    fun updateTargetRefreshRate(fpsHz: Int, arrEnabled: Boolean = arrSyncEnabled) {
         val clamped = fpsHz.coerceIn(30, 144)
-        if (clamped == targetRefreshHz) return
+        val changed = clamped != targetRefreshHz || arrEnabled != arrSyncEnabled
+        if (!changed) return
         targetRefreshHz = clamped
+        arrSyncEnabled = arrEnabled
         if (surfaceReady) {
             applySurfaceFrameRate()
+        }
+    }
+
+    fun updateRenderScale(scale: Float) {
+        val normalized = if (scale <= 0.85f) 0.75f else 1.0f
+        if (normalized == renderScale) return
+        renderScale = normalized
+        applySurfaceResolutionScale()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) {
+            layoutWidth = w
+            layoutHeight = h
+            applySurfaceResolutionScale()
+        }
+    }
+
+    private fun applySurfaceResolutionScale() {
+        val w = layoutWidth
+        val h = layoutHeight
+        if (w <= 0 || h <= 0) return
+        try {
+            if (renderScale < 0.99f) {
+                val scaledW = (w * renderScale).roundToInt().coerceAtLeast(320)
+                val scaledH = (h * renderScale).roundToInt().coerceAtLeast(180)
+                holder.setFixedSize(scaledW, scaledH)
+            } else {
+                holder.setSizeFromLayout()
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -130,12 +176,18 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         val surface = holder.surface ?: return
         if (!surface.isValid) return
         val hz = targetRefreshHz.toFloat()
+        val hasArr = com.example.engine.AdaptiveRefreshRateHelper.isDisplayArrSupported(display)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val strategy = if (arrSyncEnabled && hasArr) {
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
+                } else {
+                    Surface.CHANGE_FRAME_RATE_ALWAYS
+                }
                 surface.setFrameRate(
                     hz,
                     Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                    Surface.CHANGE_FRAME_RATE_ALWAYS
+                    strategy
                 )
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 surface.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
@@ -146,6 +198,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
+        applySurfaceResolutionScale()
         applySurfaceFrameRate()
         attachedClient?.latestNativeBitmap()?.let { latestBitmap = it }
         renderFrameNow()

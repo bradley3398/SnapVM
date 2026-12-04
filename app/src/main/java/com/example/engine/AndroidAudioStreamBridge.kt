@@ -43,8 +43,20 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
     private val _isMuted = MutableStateFlow(false)
     val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
 
+    private val _volume = MutableStateFlow(1.0f)
+    val volume: StateFlow<Float> = _volume.asStateFlow()
+
+    private val _latencyMode = MutableStateFlow(AudioLatencyMode.LOW_LATENCY)
+    val latencyMode: StateFlow<AudioLatencyMode> = _latencyMode.asStateFlow()
+
+    private val _pttMicActive = MutableStateFlow(false)
+    val pttMicActive: StateFlow<Boolean> = _pttMicActive.asStateFlow()
+
     private var streamJob: Job? = null
     private var currentWavFile: File? = null
+    private var lastLogCallback: ((String) -> Unit)? = null
+    @Volatile
+    private var activeTrackRef: AudioTrack? = null
 
     fun setMuted(muted: Boolean) {
         _isMuted.value = muted
@@ -56,9 +68,33 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
         return next
     }
 
+    fun setVolume(gain: Float) {
+        val clamped = gain.coerceIn(0f, 1f)
+        _volume.value = clamped
+        try {
+            activeTrackRef?.setVolume(clamped)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun setPttMicActive(active: Boolean) {
+        _pttMicActive.value = active
+    }
+
+    fun setLatencyMode(mode: AudioLatencyMode) {
+        if (_latencyMode.value == mode) return
+        _latencyMode.value = mode
+        val wav = currentWavFile
+        if (_isStreaming.value && wav != null) {
+            startStreaming(wav, lastLogCallback)
+        }
+    }
+
     fun startStreaming(wavFile: File, onLog: ((String) -> Unit)? = null) {
-        stopStreaming()
+        stopStreamingInternal(deleteWav = false)
         currentWavFile = wavFile
+        lastLogCallback = onLog
+        val selectedLatency = _latencyMode.value
 
         streamJob = scope.launch(Dispatchers.IO) {
             var audioTrack: AudioTrack? = null
@@ -69,7 +105,17 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                     AudioFormat.CHANNEL_OUT_STEREO,
                     AudioFormat.ENCODING_PCM_16BIT
                 ).coerceAtLeast(4096)
-                val trackBufBytes = (minBufBytes * 2).coerceAtLeast(8192)
+                val isSmooth = selectedLatency == AudioLatencyMode.SMOOTH_ANTI_CRACKLE
+                val trackBufBytes = if (isSmooth) {
+                    (minBufBytes * 6).coerceAtLeast(32768)
+                } else {
+                    (minBufBytes * 2).coerceAtLeast(8192)
+                }
+                val maxDriftBytes = if (isSmooth) {
+                    (SAMPLE_RATE_HZ * BYTES_PER_FRAME).toLong()
+                } else {
+                    MAX_DRIFT_BYTES
+                }
 
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -89,18 +135,19 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                     .setBufferSizeInBytes(trackBufBytes)
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                    builder.setPerformanceMode(
+                        if (isSmooth) AudioTrack.PERFORMANCE_MODE_NONE else AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
+                    )
                 }
 
                 audioTrack = builder.build()
-                audioTrack.setVolume(1.0f)
+                activeTrackRef = audioTrack
+                audioTrack.setVolume(_volume.value)
                 audioTrack.play()
                 _isStreaming.value = true
-                onLog?.invoke("[AUDIO] Live 44.1kHz Stereo Android AudioTrack active (waiting for guest sound driver stream)")
+                onLog?.invoke("[AUDIO] Live 44.1kHz Stereo Android AudioTrack active (${selectedLatency.label}, buf=${trackBufBytes / 1024}KB)")
 
                 // Wait for QEMU to create and initialize the 44-byte RIFF WAV header.
-                // Never timeout here: Windows 7/10/11 can take 30-90s to boot to the desktop
-                // before hdaudio.sys / AC97 opens the QEMU hardware voice.
                 while (isActive && (!wavFile.exists() || wavFile.length() < WAV_HEADER_BYTES)) {
                     delay(80L)
                 }
@@ -115,7 +162,7 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                 raf.seek(readOffset)
                 onLog?.invoke("[AUDIO] Connected to guest PCM output stream (${wavFile.name})")
 
-                val chunkBuf = ByteArray(4096)
+                val chunkBuf = ByteArray(if (isSmooth) 8192 else 4096)
                 while (isActive) {
                     if (!wavFile.exists()) {
                         delay(80L)
@@ -128,7 +175,6 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                         0L
                     }
 
-                    // Reopen RandomAccessFile if QEMU recreated or truncated the WAV file on codec reset
                     if (raf == null || diskLen < readOffset || fileLen < readOffset) {
                         try {
                             raf?.close()
@@ -148,9 +194,9 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                     val activeRaf = raf
                     val available = fileLen - readOffset
                     if (available >= BYTES_PER_FRAME) {
-                        // Auto-catchup if audio drifted behind live video
-                        if (available > MAX_DRIFT_BYTES) {
-                            readOffset = alignFrameOffset(fileLen - 4096L)
+                        if (available > maxDriftBytes) {
+                            val anchorTail = if (isSmooth) 16384L else 4096L
+                            readOffset = alignFrameOffset(fileLen - anchorTail)
                             activeRaf.seek(readOffset)
                         }
                         val toRead = minOf(chunkBuf.size.toLong(), fileLen - readOffset).toInt()
@@ -160,7 +206,7 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                             if (read > 0) {
                                 readOffset += read
                                 val alignedWrite = read - (read % BYTES_PER_FRAME)
-                                if (!_isMuted.value && alignedWrite > 0) {
+                                if (!_isMuted.value && _volume.value > 0.01f && alignedWrite > 0) {
                                     if (audioTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
                                         audioTrack.play()
                                     }
@@ -169,7 +215,7 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                             }
                         }
                     } else {
-                        delay(6L)
+                        delay(if (isSmooth) 12L else 6L)
                     }
                 }
             } catch (e: Exception) {
@@ -178,6 +224,7 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                 }
             } finally {
                 _isStreaming.value = false
+                if (activeTrackRef === audioTrack) activeTrackRef = null
                 try {
                     raf?.close()
                 } catch (_: Exception) {
@@ -194,16 +241,23 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
     }
 
     fun stopStreaming() {
+        stopStreamingInternal(deleteWav = true)
+    }
+
+    private fun stopStreamingInternal(deleteWav: Boolean) {
         streamJob?.cancel()
         streamJob = null
+        activeTrackRef = null
         _isStreaming.value = false
-        currentWavFile?.let { f ->
-            try {
-                if (f.exists()) f.delete()
-            } catch (_: Exception) {
+        if (deleteWav) {
+            currentWavFile?.let { f ->
+                try {
+                    if (f.exists()) f.delete()
+                } catch (_: Exception) {
+                }
             }
+            currentWavFile = null
         }
-        currentWavFile = null
     }
 
     private fun alignFrameOffset(offset: Long): Long {

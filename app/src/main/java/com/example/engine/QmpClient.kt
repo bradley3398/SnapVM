@@ -18,12 +18,21 @@ data class QmpResponse(
     val message: String
 )
 
+data class QmpCpuThreadInfo(
+    val cpuIndex: Int,
+    val threadId: Long?,
+    val arch: String = "arm",
+    val halted: Boolean = false
+)
+
 data class QmpBlockDeviceInfo(
     val device: String,
     val insertedFile: String?,
     val readOnly: Boolean,
     val removable: Boolean,
-    val trayOpen: Boolean
+    val trayOpen: Boolean,
+    val driverFormat: String? = null,
+    val backingFile: String? = null
 )
 
 data class QmpLiveInspectorSnapshot(
@@ -34,6 +43,7 @@ data class QmpLiveInspectorSnapshot(
     val kvmPresent: Boolean = false,
     val balloonActualMb: Int? = null,
     val blockDevices: List<QmpBlockDeviceInfo> = emptyList(),
+    val cpuThreads: List<QmpCpuThreadInfo> = emptyList(),
     val refreshedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -157,8 +167,69 @@ class QmpClient {
         return executeCommand(socketPath, payload, "Guest NIC '$netDeviceName' link set $stateLabel via QMP")
     }
 
+    suspend fun setVncPassword(socketPath: String, password: String?): QmpResponse {
+        return if (password.isNullOrBlank()) {
+            executeCommand(
+                socketPath,
+                """{"execute":"expire_password","arguments":{"protocol":"vnc","time":"now"}}""",
+                "Cleared VNC password via QMP"
+            )
+        } else {
+            val escaped = password.replace("\\", "\\\\").replace("\"", "\\\"")
+            executeCommand(
+                socketPath,
+                """{"execute":"set_password","arguments":{"protocol":"vnc","password":"$escaped","connected":"keep"}}""",
+                "Set one-time VNC password via QMP"
+            )
+        }
+    }
+
+    suspend fun hotPlugUsbDrive(
+        socketPath: String,
+        hostFilePath: String,
+        isIso: Boolean = false,
+        deviceId: String = "usbstick1"
+    ): QmpResponse {
+        val cleanId = sanitizeQmpString(deviceId)
+        val driveId = "${cleanId}_drv"
+        val hmpCmd = buildHotPlugDriveHmpCommand(driveId, hostFilePath, isIso)
+        val addRes = runHumanMonitorCommand(socketPath, hmpCmd)
+        if (!addRes.success) return addRes
+        val devPayload = """{"execute":"device_add","arguments":{"driver":"usb-storage","id":"$cleanId","drive":"$driveId","removable":true}}"""
+        val devRes = executeCommand(socketPath, devPayload, "Hot-plugged USB storage '$cleanId' (${File(hostFilePath).name})")
+        if (!devRes.success) {
+            runHumanMonitorCommand(socketPath, "drive_del $driveId")
+        }
+        return devRes
+    }
+
+    suspend fun hotUnplugUsbDrive(
+        socketPath: String,
+        deviceId: String = "usbstick1"
+    ): QmpResponse {
+        val cleanId = sanitizeQmpString(deviceId)
+        val delRes = executeCommand(
+            socketPath,
+            """{"execute":"device_del","arguments":{"id":"$cleanId"}}""",
+            "Removed hot-plugged USB device '$cleanId'"
+        )
+        runHumanMonitorCommand(socketPath, "drive_del ${cleanId}_drv")
+        return delRes
+    }
+
     suspend fun injectNmi(socketPath: String): QmpResponse {
         return executeCommand(socketPath, """{"execute":"inject-nmi"}""", "Injected Non-Maskable Interrupt (NMI) via QMP")
+    }
+
+    suspend fun dumpGuestMemory(
+        socketPath: String,
+        outputFilePath: String,
+        format: String = "win-dmp"
+    ): QmpResponse {
+        val escapedPath = outputFilePath.replace("\\", "\\\\").replace("\"", "\\\"")
+        val safeFmt = sanitizeQmpString(format).ifBlank { "win-dmp" }
+        val payload = """{"execute":"dump-guest-memory","arguments":{"paging":false,"protocol":"file:$escapedPath","format":"$safeFmt"}}"""
+        return executeCommand(socketPath, payload, "Exported guest crash dump ($safeFmt) to $outputFilePath")
     }
 
     suspend fun queryLiveInspectorSnapshot(socketPath: String): QmpLiveInspectorSnapshot? = withContext(Dispatchers.IO) {
@@ -193,12 +264,14 @@ class QmpClient {
             val kvmRaw = runRaw("""{"execute":"query-kvm"}""")
             val balloonRaw = runRaw("""{"execute":"query-balloon"}""")
             val blockRaw = runRaw("""{"execute":"query-block"}""")
+            val cpusRaw = runRaw("""{"execute":"query-cpus-fast"}""")
 
             val (running, statusStr) = parseStatusJson(statusRaw)
             val versionStr = parseVersionJson(versionRaw)
             val (kvmEnabled, kvmPresent) = parseKvmJson(kvmRaw)
             val balloonMb = parseBalloonMbJson(balloonRaw)
             val blocks = parseBlockJson(blockRaw)
+            val cpuThreads = parseCpusFastJson(cpusRaw)
 
             QmpLiveInspectorSnapshot(
                 running = running,
@@ -208,6 +281,7 @@ class QmpClient {
                 kvmPresent = kvmPresent,
                 balloonActualMb = balloonMb,
                 blockDevices = blocks,
+                cpuThreads = cpuThreads,
                 refreshedAtMs = System.currentTimeMillis()
             )
         } catch (_: Exception) {
@@ -445,6 +519,37 @@ class QmpClient {
             }
         }
 
+        fun buildHotPlugDriveHmpCommand(
+            driveId: String,
+            hostFilePath: String,
+            isIso: Boolean
+        ): String {
+            val escaped = hostFilePath.replace(",", ",,")
+            val media = if (isIso) "cdrom" else "disk"
+            val ro = if (isIso) "on" else "off"
+            return "drive_add 0 if=none,id=$driveId,file=$escaped,media=$media,readonly=$ro"
+        }
+
+        fun parseCpusFastJson(rawJson: String): List<QmpCpuThreadInfo> {
+            if (rawJson.isBlank()) return emptyList()
+            return try {
+                val root = JSONObject(rawJson)
+                val arr: JSONArray = root.optJSONArray("return") ?: return emptyList()
+                val result = mutableListOf<QmpCpuThreadInfo>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val idx = obj.optInt("cpu-index", i)
+                    val tid = if (obj.has("thread-id")) obj.optLong("thread-id") else null
+                    val arch = obj.optString("target", "aarch64")
+                    val halted = obj.optBoolean("halted", false)
+                    result.add(QmpCpuThreadInfo(cpuIndex = idx, threadId = tid, arch = arch, halted = halted))
+                }
+                result
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
         fun parseBlockJson(rawJson: String): List<QmpBlockDeviceInfo> {
             if (rawJson.isBlank()) return emptyList()
             return try {
@@ -459,13 +564,18 @@ class QmpClient {
                     val ro = inserted?.optBoolean("ro", false) ?: false
                     val removable = obj.optBoolean("removable", false)
                     val trayOpen = obj.optBoolean("tray_open", false)
+                    val drvFmt = inserted?.optString("drv")?.takeIf { it.isNotBlank() }
+                    val backing = inserted?.optString("backing_file")?.takeIf { it.isNotBlank() }
+                        ?: inserted?.optJSONObject("image")?.optString("backing-filename")?.takeIf { it.isNotBlank() }
                     result.add(
                         QmpBlockDeviceInfo(
                             device = dev,
                             insertedFile = file,
                             readOnly = ro,
                             removable = removable,
-                            trayOpen = trayOpen
+                            trayOpen = trayOpen,
+                            driverFormat = drvFmt,
+                            backingFile = backing
                         )
                     )
                 }

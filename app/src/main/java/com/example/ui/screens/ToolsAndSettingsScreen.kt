@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.Warning
@@ -106,12 +107,31 @@ import com.example.engine.OnDemandEngineModuleStatus
 import com.example.engine.QemuBinaryProbeResult
 import com.example.engine.QemuBundledFileEntry
 import com.example.engine.QemuPreFlightStatus
+import com.example.engine.ThermalThrottleAction
+import com.example.engine.ThermalThrottleGovernor
+import com.example.engine.ThermalThrottleStatus
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderShared
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.Usb
+import com.example.engine.SharedFolderFileItem
+import com.example.engine.UsbOtgDeviceInfo
 import com.example.engine.VmAssetId
 import com.example.engine.VmBootHealthAdvisor
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material3.AlertDialog
+import com.example.engine.AdrenoGpuFamily
+import com.example.engine.HostGpuProbeResult
+import com.example.engine.InstalledTurnipDriver
+import com.example.engine.StudioCheatSheetCatalog
+import com.example.ui.components.GpuDriversSettingsSection
 import com.example.ui.theme.LocalSnapVmThemeTokens
 import com.example.ui.theme.MacTrafficLightDots
 import com.example.ui.theme.OsVisualTheme
@@ -209,7 +229,59 @@ fun ToolsAndSettingsScreen(
     onSetGlobalPinPerformanceCores: (Boolean) -> Unit = {},
     onSetGlobalFastTrimDiscard: (Boolean) -> Unit = {},
     onSetGlobalRamPreallocEnabled: (Boolean) -> Unit = {},
-    onSetStartVmsMuted: (Boolean) -> Unit = {}
+    onSetStartVmsMuted: (Boolean) -> Unit = {},
+    thermalThrottleEnabled: Boolean = true,
+    thermalThresholdC: Float = ThermalThrottleGovernor.DEFAULT_THRESHOLD_C,
+    thermalThrottleAction: ThermalThrottleAction = ThermalThrottleAction.REDUCE_BOTH,
+    thermalThrottledFps: Int = ThermalThrottleGovernor.DEFAULT_THROTTLED_FPS,
+    thermalThrottledVcpuCap: Int = ThermalThrottleGovernor.DEFAULT_THROTTLED_VCPU_CAP,
+    thermalThrottleStatus: ThermalThrottleStatus = ThermalThrottleStatus(),
+    onSetThermalThrottleEnabled: (Boolean) -> Unit = {},
+    onSetThermalThresholdC: (Float) -> Unit = {},
+    onSetThermalThrottleAction: (ThermalThrottleAction) -> Unit = {},
+    onSetThermalThrottledFps: (Int) -> Unit = {},
+    onSetThermalThrottledVcpuCap: (Int) -> Unit = {},
+    shareServerRunning: Boolean = false,
+    shareServerGuestUrl: String = "",
+    shareServerWebDavPath: String = "",
+    shareServerFiles: List<SharedFolderFileItem> = emptyList(),
+    shareServerRootLabel: String = "",
+    onStartShareServer: () -> Unit = {},
+    onStopShareServer: () -> Unit = {},
+    onUploadUriToShareServer: (Uri) -> Unit = {},
+    onDeleteShareServerFile: (String) -> Unit = {},
+    usbDevices: List<UsbOtgDeviceInfo> = emptyList(),
+    micCapturing: Boolean = false,
+    micLevel: Float = 0f,
+    onRefreshUsbDevices: () -> Unit = {},
+    onRequestUsbPermission: (Int) -> Unit = {},
+    onSetMicPassthrough: (Boolean) -> Unit = {},
+    box64RunnerOutput: String? = null,
+    onRunBox64QuickElf: (String, String) -> Unit = { _, _ -> },
+    hostGpuProbe: HostGpuProbeResult = HostGpuProbeResult("Unknown GPU", AdrenoGpuFamily.NON_ADRENO, null, false),
+    installedTurnipDrivers: List<InstalledTurnipDriver> = emptyList(),
+    activeTurnipDriverId: String? = null,
+    turnipTuDebugSysmem: Boolean = false,
+    turnipAutoInstallBusy: Boolean = false,
+    onCheckTurnipUpdates: () -> Unit = {},
+    onImportCustomTurnip: () -> Unit = {},
+    onSelectVulkanDriver: (String?) -> Unit = {},
+    onDeleteVulkanDriver: (String) -> Unit = {},
+    onSetTuDebugSysmem: (Boolean) -> Unit = {},
+    arrSyncEnabled: Boolean = true,
+    onSetArrSyncEnabled: (Boolean) -> Unit = {},
+    hapticsEnabled: Boolean = true,
+    onSetHapticsEnabled: (Boolean) -> Unit = {},
+    autoSuspendOnLockEnabled: Boolean = true,
+    onSetAutoSuspendOnLockEnabled: (Boolean) -> Unit = {},
+    kioskPin: String = "0000",
+    onSetKioskPin: (String) -> Unit = {},
+    onCleanCacheAndSockets: () -> Unit = {},
+    onImportSnapVmClick: () -> Unit = {},
+    onExportCloudConfigBackupClick: () -> Unit = {},
+    onImportCloudConfigBackupClick: () -> Unit = {},
+    onBuildFolderToIsoClick: () -> Unit = {},
+    onPauseAssetDownload: (VmAssetId) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -341,12 +413,35 @@ fun ToolsAndSettingsScreen(
                 onClearTempFiles = onClearTempFiles,
                 onExportFullDiagnostic = { onExportFullDiagnostic(context) },
                 onRefreshCheck = onRefreshCheck,
-                onOpenWebsiteAndSource = { onSelectSection(5) }
+                onOpenWebsiteAndSource = { onSelectSection(5) },
+                shareServerRunning = shareServerRunning,
+                shareServerGuestUrl = shareServerGuestUrl,
+                shareServerWebDavPath = shareServerWebDavPath,
+                shareServerFiles = shareServerFiles,
+                shareServerRootLabel = shareServerRootLabel,
+                onStartShareServer = onStartShareServer,
+                onStopShareServer = onStopShareServer,
+                onUploadUriToShareServer = onUploadUriToShareServer,
+                onDeleteShareServerFile = onDeleteShareServerFile,
+                usbDevices = usbDevices,
+                micCapturing = micCapturing,
+                micLevel = micLevel,
+                onRefreshUsbDevices = onRefreshUsbDevices,
+                onRequestUsbPermission = onRequestUsbPermission,
+                onSetMicPassthrough = onSetMicPassthrough,
+                box64RunnerOutput = box64RunnerOutput,
+                onRunBox64QuickElf = onRunBox64QuickElf,
+                onCleanCacheAndSockets = onCleanCacheAndSockets,
+                onImportSnapVmClick = onImportSnapVmClick,
+                onExportCloudConfigBackupClick = onExportCloudConfigBackupClick,
+                onImportCloudConfigBackupClick = onImportCloudConfigBackupClick,
+                onBuildFolderToIsoClick = onBuildFolderToIsoClick
             )
 
             1 -> SettingsSectionContent(
                 context = context,
                 hostSpecs = hostSpecs,
+                storageBreakdown = storageBreakdown,
                 osTheme = osTheme,
                 showWelcomeOnLaunch = showWelcomeOnLaunch,
                 keepScreenOnWhenVmActive = keepScreenOnWhenVmActive,
@@ -387,7 +482,41 @@ fun ToolsAndSettingsScreen(
                 onSetGlobalRamPreallocEnabled = onSetGlobalRamPreallocEnabled,
                 onBoostAllVms = onBoostAllVms,
                 onPickDiskTargetDirectoryClick = onPickDiskTargetDirectoryClick,
-                onResetDiskTargetDirectoryClick = onResetDiskTargetDirectoryClick
+                onResetDiskTargetDirectoryClick = onResetDiskTargetDirectoryClick,
+                thermalThrottleEnabled = thermalThrottleEnabled,
+                thermalThresholdC = thermalThresholdC,
+                thermalThrottleAction = thermalThrottleAction,
+                thermalThrottledFps = thermalThrottledFps,
+                thermalThrottledVcpuCap = thermalThrottledVcpuCap,
+                thermalThrottleStatus = thermalThrottleStatus,
+                onSetThermalThrottleEnabled = onSetThermalThrottleEnabled,
+                onSetThermalThresholdC = onSetThermalThresholdC,
+                onSetThermalThrottleAction = onSetThermalThrottleAction,
+                onSetThermalThrottledFps = onSetThermalThrottledFps,
+                onSetThermalThrottledVcpuCap = onSetThermalThrottledVcpuCap,
+                hostGpuProbe = hostGpuProbe,
+                installedTurnipDrivers = installedTurnipDrivers,
+                activeTurnipDriverId = activeTurnipDriverId,
+                turnipTuDebugSysmem = turnipTuDebugSysmem,
+                turnipAutoInstallBusy = turnipAutoInstallBusy,
+                onCheckTurnipUpdates = onCheckTurnipUpdates,
+                onImportCustomTurnip = onImportCustomTurnip,
+                onSelectVulkanDriver = onSelectVulkanDriver,
+                onDeleteVulkanDriver = onDeleteVulkanDriver,
+                onSetTuDebugSysmem = onSetTuDebugSysmem,
+                arrSyncEnabled = arrSyncEnabled,
+                onSetArrSyncEnabled = onSetArrSyncEnabled,
+                hapticsEnabled = hapticsEnabled,
+                onSetHapticsEnabled = onSetHapticsEnabled,
+                autoSuspendOnLockEnabled = autoSuspendOnLockEnabled,
+                onSetAutoSuspendOnLockEnabled = onSetAutoSuspendOnLockEnabled,
+                kioskPin = kioskPin,
+                onSetKioskPin = onSetKioskPin,
+                onCleanCacheAndSockets = onCleanCacheAndSockets,
+                onImportSnapVmClick = onImportSnapVmClick,
+                onExportCloudConfigBackupClick = onExportCloudConfigBackupClick,
+                onImportCloudConfigBackupClick = onImportCloudConfigBackupClick,
+                onBuildFolderToIsoClick = onBuildFolderToIsoClick
             )
 
             2 -> QemuFilesInventorySection(
@@ -404,6 +533,7 @@ fun ToolsAndSettingsScreen(
                 onRequestOnDemandModule = onRequestOnDemandModule,
                 onUpdateAssetUrlOrHash = onUpdateAssetUrlOrHash,
                 onDownloadAsset = onDownloadAsset,
+                onPauseAssetDownload = onPauseAssetDownload,
                 onCancelAssetDownload = onCancelAssetDownload,
                 onDeleteAsset = onDeleteAsset,
                 onCreateVmFromAsset = onCreateVmFromAsset,
@@ -421,6 +551,7 @@ fun ToolsAndSettingsScreen(
                 onRequestOnDemandModule = onRequestOnDemandModule,
                 onUpdateAssetUrlOrHash = onUpdateAssetUrlOrHash,
                 onDownloadAsset = onDownloadAsset,
+                onPauseAssetDownload = onPauseAssetDownload,
                 onCancelAssetDownload = onCancelAssetDownload,
                 onDeleteAsset = onDeleteAsset,
                 onCreateVmFromAsset = onCreateVmFromAsset,
@@ -461,9 +592,48 @@ private fun ToolsSectionContent(
     onClearTempFiles: () -> Unit,
     onExportFullDiagnostic: () -> Unit,
     onRefreshCheck: () -> Unit,
-    onOpenWebsiteAndSource: () -> Unit = {}
+    onOpenWebsiteAndSource: () -> Unit = {},
+    shareServerRunning: Boolean = false,
+    shareServerGuestUrl: String = "",
+    shareServerWebDavPath: String = "",
+    shareServerFiles: List<SharedFolderFileItem> = emptyList(),
+    shareServerRootLabel: String = "",
+    onStartShareServer: () -> Unit = {},
+    onStopShareServer: () -> Unit = {},
+    onUploadUriToShareServer: (Uri) -> Unit = {},
+    onDeleteShareServerFile: (String) -> Unit = {},
+    usbDevices: List<UsbOtgDeviceInfo> = emptyList(),
+    micCapturing: Boolean = false,
+    micLevel: Float = 0f,
+    onRefreshUsbDevices: () -> Unit = {},
+    onRequestUsbPermission: (Int) -> Unit = {},
+    onSetMicPassthrough: (Boolean) -> Unit = {},
+    box64RunnerOutput: String? = null,
+    onRunBox64QuickElf: (String, String) -> Unit = { _, _ -> },
+    onCleanCacheAndSockets: () -> Unit = {},
+    onImportSnapVmClick: () -> Unit = {},
+    onExportCloudConfigBackupClick: () -> Unit = {},
+    onImportCloudConfigBackupClick: () -> Unit = {},
+    onBuildFolderToIsoClick: () -> Unit = {}
 ) {
     val tokens = LocalSnapVmThemeTokens.current
+    var showCheatSheetDialog by remember { mutableStateOf(false) }
+    val shareUploadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onUploadUriToShareServer(uri)
+        }
+    }
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onSetMicPassthrough(true)
+        }
+    }
+    var box64ElfPath by rememberSaveable { mutableStateOf("") }
+    var box64ElfArgs by rememberSaveable { mutableStateOf("--version") }
     val toolCategories = remember {
         listOf("All Tools", "Bench & Speed", "VM Health & Fleet", "Disk & Binary", "Net & Storage")
     }
@@ -942,6 +1112,71 @@ private fun ToolsSectionContent(
                         }
                     }
                 }
+
+                item {
+                    ThemedToolCard(
+                        headerTitle = "Box64 / QEMU-User Linux ELF Runner",
+                        headerSubtitle = "ARM64 User-Mode",
+                        tokens = tokens
+                    ) {
+                        Column(modifier = Modifier.testTag("tools_box64_runner_card"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Terminal, contentDescription = null, tint = tokens.primaryAccent)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text("Box64 / QEMU-User Linux ELF Runner", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Runs standalone x86_64/i386/aarch64 Linux binaries via bundled libbox64.so or qemu-user translators",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = box64ElfPath,
+                                onValueChange = { box64ElfPath = it },
+                                label = { Text("Linux ELF Binary Path") },
+                                placeholder = { Text("/data/user/0/.../my_x64_binary") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("tools_box64_path_input")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = box64ElfArgs,
+                                    onValueChange = { box64ElfArgs = it },
+                                    label = { Text("CLI Args") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f).testTag("tools_box64_args_input")
+                                )
+                                Button(
+                                    onClick = { onRunBox64QuickElf(box64ElfPath, box64ElfArgs) },
+                                    enabled = box64ElfPath.isNotBlank(),
+                                    colors = snapVmPrimaryButtonColors(tokens),
+                                    shape = tokens.buttonShape(),
+                                    modifier = Modifier.testTag("tools_box64_run_button")
+                                ) {
+                                    Text("Run ELF", maxLines = 1, softWrap = false)
+                                }
+                            }
+                            if (!box64RunnerOutput.isNullOrBlank()) {
+                                Text(
+                                    text = box64RunnerOutput,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .snapVmSunkenPanel(tokens)
+                                        .padding(10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // 4. Loopback VM Service Port Scanner, Storage Cleaner, Website Portal (Net & Storage)
@@ -1005,6 +1240,243 @@ private fun ToolsSectionContent(
 
                 item {
                     ThemedToolCard(
+                        headerTitle = "Host-to-Guest Shared Folder Server",
+                        headerSubtitle = if (shareServerRunning) "HTTP + WebDAV LIVE" else "Stopped",
+                        tokens = tokens,
+                        highlighted = shareServerRunning
+                    ) {
+                        Column(modifier = Modifier.testTag("tools_share_server_card"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Default.FolderShared, contentDescription = null, tint = tokens.primaryAccent)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text("Shared Folder Server (HTTP + WebDAV)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = if (shareServerRootLabel.isNotBlank()) "Root: $shareServerRootLabel" else "Drag-free Windows/Linux guest file transfer via QEMU SLIRP",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = { if (shareServerRunning) onStopShareServer() else onStartShareServer() },
+                                    colors = snapVmPrimaryButtonColors(tokens),
+                                    shape = tokens.buttonShape(),
+                                    modifier = Modifier.testTag("tools_share_toggle_button")
+                                ) {
+                                    Text(if (shareServerRunning) "Stop" else "Start", maxLines = 1, softWrap = false)
+                                }
+                            }
+
+                            if (shareServerGuestUrl.isNotBlank() || shareServerWebDavPath.isNotBlank()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .snapVmSunkenPanel(tokens)
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("Guest Browser URL: $shareServerGuestUrl", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                    Text("Windows WebDAV Map: $shareServerWebDavPath", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText("Share URL", shareServerGuestUrl))
+                                            },
+                                            shape = tokens.buttonShape(),
+                                            modifier = Modifier.testTag("tools_share_copy_url_button")
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Copy HTTP URL", maxLines = 1, softWrap = false)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText("WebDAV Path", shareServerWebDavPath))
+                                            },
+                                            shape = tokens.buttonShape(),
+                                            modifier = Modifier.testTag("tools_share_copy_webdav_button")
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Copy WebDAV", maxLines = 1, softWrap = false)
+                                        }
+                                        FilledTonalButton(
+                                            onClick = { shareUploadLauncher.launch(arrayOf("*/*")) },
+                                            colors = snapVmTonalButtonColors(tokens),
+                                            shape = tokens.buttonShape(),
+                                            modifier = Modifier.testTag("tools_share_upload_button")
+                                        ) {
+                                            Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Upload File", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { shareUploadLauncher.launch(arrayOf("*/*")) },
+                                    shape = tokens.buttonShape(),
+                                    modifier = Modifier.testTag("tools_share_upload_button")
+                                ) {
+                                    Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Upload File & Auto-Start Server", maxLines = 1, softWrap = false)
+                                }
+                            }
+
+                            if (shareServerFiles.isNotEmpty()) {
+                                shareServerFiles.take(8).forEach { fileItem ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .snapVmSunkenPanel(tokens)
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${fileItem.name} (${DiskImageParser.formatSize(fileItem.sizeBytes)})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        IconButton(
+                                            onClick = { onDeleteShareServerFile(fileItem.name) },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete shared file", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    ThemedToolCard(
+                        headerTitle = "USB OTG Enumerator & Mic Bridge",
+                        headerSubtitle = "${usbDevices.size} USB • ${if (micCapturing) "Mic LIVE" else "Mic Idle"}",
+                        tokens = tokens
+                    ) {
+                        Column(modifier = Modifier.testTag("tools_usb_mic_card"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Default.Usb, contentDescription = null, tint = tokens.primaryAccent)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text("USB OTG Devices & Microphone Bridge", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        Text("Authorize USB-OTG peripherals and 16kHz PCM mic capture", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                FilledTonalButton(
+                                    onClick = onRefreshUsbDevices,
+                                    colors = snapVmTonalButtonColors(tokens),
+                                    shape = tokens.buttonShape(),
+                                    modifier = Modifier.testTag("tools_usb_refresh_button")
+                                ) {
+                                    Text("Refresh", maxLines = 1, softWrap = false)
+                                }
+                            }
+
+                            if (usbDevices.isEmpty()) {
+                                Text(
+                                    text = "No USB OTG peripherals detected. Connect a flash drive, DAC, or controller via OTG and tap Refresh.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                usbDevices.forEach { dev ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .snapVmSunkenPanel(tokens)
+                                            .padding(10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(dev.displayLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                text = "VID:PID ${dev.vendorId}:${dev.productId} • ${if (dev.hasPermission) "Authorized" else "Needs Permission"}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (!dev.hasPermission) {
+                                            Button(
+                                                onClick = { onRequestUsbPermission(dev.deviceId) },
+                                                colors = snapVmPrimaryButtonColors(tokens),
+                                                shape = tokens.buttonShape(),
+                                                modifier = Modifier.testTag("tools_usb_allow_${dev.deviceId}")
+                                            ) {
+                                                Text("Allow", maxLines = 1, softWrap = false)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .snapVmSunkenPanel(tokens)
+                                    .padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Default.Mic, contentDescription = null, tint = if (micCapturing) tokens.primaryAccent else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text("Host Microphone Bridge (16kHz PCM)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = if (micCapturing) "Active • Input Level ${(micLevel * 100).toInt()}%" else "Requests RECORD_AUDIO only when enabled",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = micCapturing,
+                                    onCheckedChange = { wantEnable ->
+                                        if (!wantEnable) {
+                                            onSetMicPassthrough(false)
+                                        } else {
+                                            val granted = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.RECORD_AUDIO
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (granted) {
+                                                onSetMicPassthrough(true)
+                                            } else {
+                                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                        }
+                                    },
+                                    colors = snapVmSwitchColors(tokens),
+                                    modifier = Modifier.testTag("tools_mic_bridge_switch")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    ThemedToolCard(
                         headerTitle = "Storage Manager & Cache Cleaner",
                         headerSubtitle = DiskImageParser.formatSize(storageBreakdown.totalManagedBytes),
                         tokens = tokens
@@ -1039,6 +1511,13 @@ private fun ToolsSectionContent(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedButton(
+                                onClick = onCleanCacheAndSockets,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_clean_cache_sockets_button")
+                            ) {
+                                Text("Clean Cache & Sockets", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
                                 onClick = onClearSafCache,
                                 shape = tokens.buttonShape(),
                                 modifier = Modifier.testTag("tool_clear_saf_cache_button")
@@ -1061,6 +1540,67 @@ private fun ToolsSectionContent(
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Export Diagnostic", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    ThemedToolCard(
+                        headerTitle = "Portability, Folder-to-ISO & Cheat Sheet",
+                        tokens = tokens
+                    ) {
+                        Text(
+                            text = "Package Android folders into ISO 9660 CDs, import/export .snapvm & JSON cloud config backups, or search QEMU/Linux/Windows quick commands.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onBuildFolderToIsoClick,
+                                colors = snapVmPrimaryButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_folder_to_iso_button")
+                            ) {
+                                Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Folder -> ISO Maker", maxLines = 1, softWrap = false)
+                            }
+                            FilledTonalButton(
+                                onClick = onImportSnapVmClick,
+                                colors = snapVmTonalButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_import_snapvm_button")
+                            ) {
+                                Icon(Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Import .snapvm", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onExportCloudConfigBackupClick,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_export_cloud_backup_button")
+                            ) {
+                                Text("Export Config Backup", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onImportCloudConfigBackupClick,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_import_cloud_backup_button")
+                            ) {
+                                Text("Restore Config Backup", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = { showCheatSheetDialog = true },
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("tool_open_cheat_sheet_button")
+                            ) {
+                                Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("QEMU/OS Cheat Sheet", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -1107,6 +1647,10 @@ private fun ToolsSectionContent(
             }
         }
     }
+
+    if (showCheatSheetDialog) {
+        StudioCheatSheetDialog(onDismiss = { showCheatSheetDialog = false })
+    }
 }
 
 @Composable
@@ -1142,6 +1686,7 @@ private fun ThemedToolCard(
 private fun SettingsSectionContent(
     context: Context,
     hostSpecs: HostSystemSpecs,
+    storageBreakdown: AppStorageBreakdown,
     osTheme: OsVisualTheme,
     showWelcomeOnLaunch: Boolean,
     keepScreenOnWhenVmActive: Boolean,
@@ -1182,7 +1727,41 @@ private fun SettingsSectionContent(
     onSetGlobalRamPreallocEnabled: (Boolean) -> Unit,
     onBoostAllVms: () -> Unit,
     onPickDiskTargetDirectoryClick: () -> Unit,
-    onResetDiskTargetDirectoryClick: () -> Unit
+    onResetDiskTargetDirectoryClick: () -> Unit,
+    thermalThrottleEnabled: Boolean,
+    thermalThresholdC: Float,
+    thermalThrottleAction: ThermalThrottleAction,
+    thermalThrottledFps: Int,
+    thermalThrottledVcpuCap: Int,
+    thermalThrottleStatus: ThermalThrottleStatus,
+    onSetThermalThrottleEnabled: (Boolean) -> Unit,
+    onSetThermalThresholdC: (Float) -> Unit,
+    onSetThermalThrottleAction: (ThermalThrottleAction) -> Unit,
+    onSetThermalThrottledFps: (Int) -> Unit,
+    onSetThermalThrottledVcpuCap: (Int) -> Unit,
+    hostGpuProbe: HostGpuProbeResult,
+    installedTurnipDrivers: List<InstalledTurnipDriver>,
+    activeTurnipDriverId: String?,
+    turnipTuDebugSysmem: Boolean,
+    turnipAutoInstallBusy: Boolean,
+    onCheckTurnipUpdates: () -> Unit,
+    onImportCustomTurnip: () -> Unit,
+    onSelectVulkanDriver: (String?) -> Unit,
+    onDeleteVulkanDriver: (String) -> Unit,
+    onSetTuDebugSysmem: (Boolean) -> Unit,
+    arrSyncEnabled: Boolean,
+    onSetArrSyncEnabled: (Boolean) -> Unit,
+    hapticsEnabled: Boolean,
+    onSetHapticsEnabled: (Boolean) -> Unit,
+    autoSuspendOnLockEnabled: Boolean,
+    onSetAutoSuspendOnLockEnabled: (Boolean) -> Unit,
+    kioskPin: String,
+    onSetKioskPin: (String) -> Unit,
+    onCleanCacheAndSockets: () -> Unit,
+    onImportSnapVmClick: () -> Unit,
+    onExportCloudConfigBackupClick: () -> Unit,
+    onImportCloudConfigBackupClick: () -> Unit,
+    onBuildFolderToIsoClick: () -> Unit
 ) {
     val requiresNotifPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     var notificationGranted by remember {
@@ -1203,9 +1782,11 @@ private fun SettingsSectionContent(
 
     val tokens = LocalSnapVmThemeTokens.current
     val settingsCategories = remember {
-        listOf("All", "Themes", "VM Speed", "Display", "Audio & Power", "Storage & System")
+        listOf("All", "Themes", "GPU Drivers", "VM Speed", "Display", "Audio & Power", "Storage & System")
     }
     var selectedCategory by rememberSaveable { mutableStateOf("All") }
+    var showCheatSheet by remember { mutableStateOf(false) }
+    var kioskPinDraft by remember(kioskPin) { mutableStateOf(kioskPin) }
     fun showCat(cat: String) = selectedCategory == "All" || selectedCategory == cat
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1336,6 +1917,24 @@ private fun SettingsSectionContent(
 
                         TrueOsThemeLivePreviewCard(tokens = tokens)
                     }
+                }
+            }
+
+            // 1B. Custom Mesa Turnip / Zink GPU Drivers
+            if (showCat("GPU Drivers")) {
+                item {
+                    GpuDriversSettingsSection(
+                        gpuProbeResult = hostGpuProbe,
+                        installedDrivers = installedTurnipDrivers,
+                        activeDriverId = activeTurnipDriverId,
+                        tuDebugSysmemEnabled = turnipTuDebugSysmem,
+                        autoInstallBusy = turnipAutoInstallBusy,
+                        onCheckDriverUpdates = onCheckTurnipUpdates,
+                        onImportCustomDriver = onImportCustomTurnip,
+                        onSelectDriver = onSelectVulkanDriver,
+                        onDeleteDriver = onDeleteVulkanDriver,
+                        onSetTuDebugSysmem = onSetTuDebugSysmem
+                    )
                 }
             }
 
@@ -1532,6 +2131,20 @@ private fun SettingsSectionContent(
                             onCheckedChange = onSetAutoFullscreenOnLaunch,
                             testTag = "settings_toggle_auto_fullscreen"
                         )
+                        SettingsToggleRow(
+                            title = "Adaptive Refresh Rate (ARR) Sync",
+                            subtitle = "Dynamically matches Android 15/16 screen Hz to live VNC/VirGL FPS (30/60/120 Hz)",
+                            checked = arrSyncEnabled,
+                            onCheckedChange = onSetArrSyncEnabled,
+                            testTag = "settings_toggle_arr_sync"
+                        )
+                        SettingsToggleRow(
+                            title = "Tactile Haptic Feedback",
+                            subtitle = "Crisp mechanical key clicks, gamepad triggers, and VM boot confirmation pulses",
+                            checked = hapticsEnabled,
+                            onCheckedChange = onSetHapticsEnabled,
+                            testTag = "settings_toggle_haptics"
+                        )
                     }
                 }
             }
@@ -1573,6 +2186,172 @@ private fun SettingsSectionContent(
                             onCheckedChange = onSetSustainedPerformanceMode,
                             testTag = "settings_toggle_sustained_perf"
                         )
+                        SettingsToggleRow(
+                            title = "Auto-Suspend VM on Screen Lock / Call",
+                            subtitle = "Sends QMP stop when Android locks the screen to save battery and prevent OOM",
+                            checked = autoSuspendOnLockEnabled,
+                            onCheckedChange = onSetAutoSuspendOnLockEnabled,
+                            testTag = "settings_toggle_auto_suspend_lock"
+                        )
+                    }
+                }
+            }
+
+            // 4b. Automated Thermal Throttling Governor
+            if (showCat("Audio & Power") || showCat("VM Speed")) {
+                item {
+                    val tempText = if (hostSpecs.batteryTempC > 0f) {
+                        String.format(Locale.US, "%.1f°C", hostSpecs.batteryTempC)
+                    } else {
+                        "Sensor N/A"
+                    }
+                    val badgeText = when {
+                        thermalThrottleStatus.isThrottled -> "$tempText • THROTTLED"
+                        thermalThrottleEnabled -> "$tempText • ARMED"
+                        else -> "$tempText • OFF"
+                    }
+                    ThemedToolCard(
+                        headerTitle = "Automated Thermal Throttling",
+                        headerSubtitle = badgeText,
+                        tokens = tokens,
+                        highlighted = thermalThrottleStatus.isThrottled
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(
+                                    imageVector = Icons.Default.Thermostat,
+                                    contentDescription = null,
+                                    tint = if (thermalThrottleStatus.isThrottled) Color(0xFFF59E0B) else tokens.primaryAccent
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text("Auto Thermal Throttling", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = "Automatically lowers VM refresh rate & vCPU load above ${thermalThresholdC.toInt()}°C (or Severe OS thermal)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        // Live Thermal Status Panel
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .snapVmSunkenPanel(tokens)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            val statusColor = when {
+                                thermalThrottleStatus.isThrottled -> Color(0xFFF59E0B)
+                                thermalThrottleEnabled -> Color(0xFF10B981)
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Text(
+                                text = when {
+                                    thermalThrottleStatus.isThrottled ->
+                                        "ACTIVE THROTTLE: ${thermalThrottleStatus.triggerReason ?: "Over threshold"}"
+                                    thermalThrottleEnabled ->
+                                        "STANDBY (COOL): Threshold ${thermalThresholdC.toInt()}°C • Releases at ${(thermalThresholdC - ThermalThrottleGovernor.DEFAULT_HYSTERESIS_C).toInt()}°C"
+                                    else ->
+                                        "DISABLED: Full speed unrestricted regardless of device temperature"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = statusColor
+                            )
+                            Text(
+                                text = "Temp: $tempText • Battery: ${thermalThrottleStatus.batteryLevelPercent}% • Auto-Eco triggers at >= ${thermalThresholdC.toInt()}°C or < 15% battery • Target: ${thermalThrottleStatus.effectiveFps} FPS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        SettingsToggleRow(
+                            title = "Enable Automated Thermal Throttling",
+                            subtitle = "Steps down FPS and/or vCPU scheduling when hot, and auto-restores after cooling 2°C",
+                            checked = thermalThrottleEnabled,
+                            onCheckedChange = onSetThermalThrottleEnabled,
+                            testTag = "settings_toggle_thermal_throttle"
+                        )
+
+                        Text("Trigger Temperature Threshold", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ThermalThrottleGovernor.SELECTABLE_THRESHOLDS_C.forEach { threshold ->
+                                val isSel = kotlin.math.abs(thermalThresholdC - threshold) < 0.5f
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = { onSetThermalThresholdC(threshold) },
+                                    label = { Text("${threshold.toInt()}°C", maxLines = 1, softWrap = false) },
+                                    shape = tokens.buttonShape(),
+                                    colors = snapVmFilterChipColors(tokens),
+                                    border = snapVmFilterChipBorder(tokens, selected = isSel),
+                                    modifier = Modifier.testTag("settings_thermal_threshold_${threshold.toInt()}")
+                                )
+                            }
+                        }
+
+                        Text("Throttling Action Mode", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ThermalThrottleAction.entries.forEach { action ->
+                                val isSel = thermalThrottleAction == action
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = { onSetThermalThrottleAction(action) },
+                                    label = { Text(action.label, maxLines = 1, softWrap = false) },
+                                    shape = tokens.buttonShape(),
+                                    colors = snapVmFilterChipColors(tokens),
+                                    border = snapVmFilterChipBorder(tokens, selected = isSel),
+                                    modifier = Modifier.testTag("settings_thermal_action_${action.id}")
+                                )
+                            }
+                        }
+                        Text(
+                            text = thermalThrottleAction.description,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (thermalThrottleAction != ThermalThrottleAction.REDUCE_VCPU_ONLY) {
+                            Text("Throttled Refresh Rate Cap", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ThermalThrottleGovernor.SELECTABLE_THROTTLED_FPS.forEach { fps ->
+                                    val isSel = thermalThrottledFps == fps
+                                    FilterChip(
+                                        selected = isSel,
+                                        onClick = { onSetThermalThrottledFps(fps) },
+                                        label = { Text("$fps FPS", maxLines = 1, softWrap = false) },
+                                        shape = tokens.buttonShape(),
+                                        colors = snapVmFilterChipColors(tokens),
+                                        border = snapVmFilterChipBorder(tokens, selected = isSel),
+                                        modifier = Modifier.testTag("settings_thermal_fps_$fps")
+                                    )
+                                }
+                            }
+                        }
+
+                        if (thermalThrottleAction != ThermalThrottleAction.REDUCE_FPS_ONLY) {
+                            Text("Throttled vCPU Cap (Next Launch & Live Core Unpin)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ThermalThrottleGovernor.SELECTABLE_VCPU_CAPS.forEach { cap ->
+                                    val isSel = thermalThrottledVcpuCap == cap
+                                    FilterChip(
+                                        selected = isSel,
+                                        onClick = { onSetThermalThrottledVcpuCap(cap) },
+                                        label = { Text("$cap vCPU${if (cap > 1) "s" else ""}", maxLines = 1, softWrap = false) },
+                                        shape = tokens.buttonShape(),
+                                        colors = snapVmFilterChipColors(tokens),
+                                        border = snapVmFilterChipBorder(tokens, selected = isSel),
+                                        modifier = Modifier.testTag("settings_thermal_vcpu_$cap")
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1632,6 +2411,82 @@ private fun SettingsSectionContent(
                                 modifier = Modifier.weight(1f).testTag("settings_reset_disk_dir")
                             ) {
                                 Text("Use Internal", maxLines = 1, softWrap = false)
+                            }
+                        }
+
+                        HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.4f))
+
+                        Text("Storage Breakdown & Quick Cleanup", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        StorageMetricRow("VM Disks", DiskImageParser.formatSize(storageBreakdown.disksBytes))
+                        StorageMetricRow("UEFI / Firmware / Drivers", DiskImageParser.formatSize(storageBreakdown.assetsBytes + storageBreakdown.qemuShareBytes))
+                        StorageMetricRow("SAF Cache / Temp & Sockets", DiskImageParser.formatSize(storageBreakdown.safCacheBytes + storageBreakdown.tempAudioAndScreenshotsBytes))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onCleanCacheAndSockets,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("settings_clean_cache_sockets")
+                            ) {
+                                Text("Clean Cache & Sockets", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onExportCloudConfigBackupClick,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("settings_export_cloud_backup")
+                            ) {
+                                Text("Backup Configs (JSON)", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onImportCloudConfigBackupClick,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("settings_import_cloud_backup")
+                            ) {
+                                Text("Restore Configs", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onImportSnapVmClick,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("settings_import_snapvm")
+                            ) {
+                                Text("Import .snapvm", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onBuildFolderToIsoClick,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("settings_folder_to_iso")
+                            ) {
+                                Text("Folder -> ISO", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = { showCheatSheet = true },
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("settings_open_cheat_sheet")
+                            ) {
+                                Text("Cheat Sheet", maxLines = 1, softWrap = false)
+                            }
+                        }
+
+                        HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.4f))
+                        Text("Kiosk Mode Unlock PIN (4-8 digits)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = kioskPinDraft,
+                                onValueChange = { kioskPinDraft = it.filter { ch -> ch.isDigit() }.take(8) },
+                                label = { Text("Kiosk PIN") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("settings_kiosk_pin_input")
+                            )
+                            Button(
+                                onClick = { if (kioskPinDraft.length >= 4) onSetKioskPin(kioskPinDraft) },
+                                enabled = kioskPinDraft.length >= 4,
+                                colors = snapVmPrimaryButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("settings_save_kiosk_pin")
+                            ) {
+                                Text("Save PIN", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -1730,6 +2585,10 @@ private fun SettingsSectionContent(
                 }
             }
         }
+    }
+
+    if (showCheatSheet) {
+        StudioCheatSheetDialog(onDismiss = { showCheatSheet = false })
     }
 }
 
@@ -2155,3 +3014,128 @@ private fun TrueOsThemeLivePreviewCard(tokens: SnapVmThemeTokens) {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun StudioCheatSheetDialog(
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("All") }
+    val categories = remember {
+        listOf("All") + com.example.engine.StudioCheatSheetCatalog.entries.map { it.category }.distinct()
+    }
+    val filteredEntries = remember(searchQuery, selectedCategory) {
+        com.example.engine.StudioCheatSheetCatalog.entries.filter { entry ->
+            (selectedCategory == "All" || entry.category == selectedCategory) &&
+                (searchQuery.isBlank() ||
+                    entry.title.contains(searchQuery, ignoreCase = true) ||
+                    entry.commandOrTip.contains(searchQuery, ignoreCase = true) ||
+                    entry.explanation.contains(searchQuery, ignoreCase = true))
+        }
+    }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "QEMU / Linux / Windows Cheat Sheet",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(420.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search commands, QEMU flags, HMP...") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cheat_sheet_search_input")
+                )
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    categories.forEach { cat ->
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = { Text(cat, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filteredEntries, key = { "${it.category}_${it.title}" }) { entry ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = entry.category,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                        cm?.setPrimaryClip(android.content.ClipData.newPlainText(entry.title, entry.commandOrTip))
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("cheat_sheet_copy_${entry.title.lowercase().replace(" ", "_")}")
+                                ) {
+                                    Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            Text(
+                                text = entry.commandOrTip,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                            Text(
+                                text = entry.explanation,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cheat_sheet_close_button")
+            ) {
+                Text("Close")
+            }
+        }
+    )
+}

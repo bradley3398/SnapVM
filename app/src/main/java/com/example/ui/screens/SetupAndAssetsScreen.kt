@@ -162,6 +162,7 @@ fun SetupAndAssetsScreen(
     onRequestOnDemandModule: (String) -> Unit,
     onUpdateAssetUrlOrHash: (VmAssetId, String, String) -> Unit,
     onDownloadAsset: (VmAssetId) -> Unit,
+    onPauseAssetDownload: (VmAssetId) -> Unit = {},
     onCancelAssetDownload: (VmAssetId) -> Unit,
     onDeleteAsset: (VmAssetId) -> Unit,
     onCreateVmFromAsset: (VmAssetId, Boolean) -> Unit = { _, _ -> },
@@ -403,6 +404,7 @@ fun SetupAndAssetsScreen(
                     state = state,
                     onUpdateUrlOrHash = { url, sha -> onUpdateAssetUrlOrHash(assetId, url, sha) },
                     onDownload = { onDownloadAsset(assetId) },
+                    onPause = { onPauseAssetDownload(assetId) },
                     onCancel = { onCancelAssetDownload(assetId) },
                     onDelete = { onDeleteAsset(assetId) },
                     onCreateVmFromAsset = null
@@ -595,6 +597,7 @@ fun AssetDownloaderCard(
     state: ManagedVmAssetState,
     onUpdateUrlOrHash: (String, String) -> Unit,
     onDownload: () -> Unit,
+    onPause: () -> Unit = {},
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onCreateVmFromAsset: (() -> Unit)? = null,
@@ -776,6 +779,12 @@ fun AssetDownloaderCard(
                 }
 
                 if (state.phase == AssetDownloadPhase.DOWNLOADING) {
+                    OutlinedButton(
+                        onClick = onPause,
+                        modifier = Modifier.testTag("pause_asset_${state.assetId.name}")
+                    ) {
+                        Text("Pause", maxLines = 1, softWrap = false)
+                    }
                     FilledTonalButton(
                         onClick = onCancel,
                         modifier = Modifier.testTag("cancel_asset_${state.assetId.name}")
@@ -820,7 +829,11 @@ fun AssetDownloaderCard(
                         Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (state.isReadyForVm) "Re-Verify" else "Download",
+                            text = when {
+                                state.phase == AssetDownloadPhase.PAUSED -> "Resume"
+                                state.isReadyForVm -> "Re-Verify"
+                                else -> "Download"
+                            },
                             maxLines = 1,
                             softWrap = false
                         )
@@ -843,6 +856,11 @@ private fun AssetStatusBadge(phase: AssetDownloadPhase) {
             "DOWNLOADING",
             MaterialTheme.colorScheme.primaryContainer,
             MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        AssetDownloadPhase.PAUSED -> Triple(
+            "PAUSED (RESUMABLE)",
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer
         )
         AssetDownloadPhase.VERIFYING_SHA256 -> Triple(
             "SHA-256 CHECK",

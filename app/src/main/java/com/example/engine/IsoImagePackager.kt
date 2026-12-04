@@ -290,6 +290,34 @@ object IsoImagePackager {
         }
     }
 
+    /**
+     * Packages exact filename -> byte-content pairs into a clean ISO-9660 + Joliet image
+     * without injecting Windows driver helper batch files. Used for `autounattend.xml` and `cidata`.
+     */
+    fun packageRawFilesToIso(
+        rawFiles: Map<String, ByteArray>,
+        outputIsoFile: File,
+        volumeLabel: String
+    ): PackagedIsoResult {
+        val stagingDir = File(outputIsoFile.parentFile ?: File("/tmp"), ".raw_iso_stage_${System.currentTimeMillis()}")
+        stagingDir.mkdirs()
+        return try {
+            val stagedFiles = rawFiles.entries.map { (name, bytes) ->
+                val cleanName = sanitizeJolietName(name)
+                val f = File(stagingDir, cleanName)
+                f.writeBytes(bytes)
+                f
+            }
+            writeIso9660Joliet(
+                files = stagedFiles,
+                outputIsoFile = outputIsoFile,
+                rawVolumeLabel = volumeLabel
+            )
+        } finally {
+            stagingDir.deleteRecursively()
+        }
+    }
+
     private fun extractZipFlatToStaging(
         zipFile: File,
         stagingDir: File,

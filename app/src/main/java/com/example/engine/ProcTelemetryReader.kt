@@ -58,7 +58,11 @@ data class HostSystemSpecs(
     val batteryTempC: Float = 0f,
     val batteryVoltageMv: Int = 0,
     val batteryCharging: Boolean = false,
-    val thermalStatusLabel: String = "Normal"
+    val thermalStatusLabel: String = "Normal",
+    val thermalStatusCode: Int = 0,
+    val hasVirtualizationFrameworkFeature: Boolean = false,
+    val kvmDeviceExists: Boolean = false,
+    val kvmAccessible: Boolean = false
 )
 
 data class ProcessTelemetrySnapshot(
@@ -70,7 +74,8 @@ data class ProcessTelemetrySnapshot(
     val threadCount: Int,
     val cpuHistory: List<Float>,
     val ramHistoryMb: List<Float>,
-    val procStatStatusText: String
+    val procStatStatusText: String,
+    val diskIoKbPerSec: Int = 0
 )
 
 /**
@@ -83,6 +88,8 @@ class ProcTelemetryReader(private val context: Context) {
     private var lastPid: Int? = null
     private var lastProcessJiffies: Long = 0L
     private var lastWallClockNanos: Long = 0L
+    private var lastDiskIoBytes: Long = 0L
+    private var lastDiskIoTimeNs: Long = 0L
 
     private val clkTckHz: Long = try {
         val ticks = Os.sysconf(OsConstants._SC_CLK_TCK)
@@ -178,8 +185,19 @@ class ProcTelemetryReader(private val context: Context) {
         }
 
         val (displayRes, activeHz, supportedHz, densityDpi) = readDisplayInfo()
-        val (battPct, battTempC, battVoltMv, battCharging) = readBatteryInfo()
-        val thermalLabel = readThermalStatusLabel()
+        val (battPct, rawBattTempC, battVoltMv, battCharging) = readBatteryInfo()
+        val battTempC = if (rawBattTempC > 0f) rawBattTempC else readThermalZoneTempFallbackC()
+        val thermalCode = readThermalStatusCode()
+        val thermalLabel = readThermalStatusLabel(thermalCode)
+
+        val hasAvfFeature = try {
+            pm.hasSystemFeature("android.software.virtualization_framework")
+        } catch (_: Exception) {
+            false
+        }
+        val kvmFile = File("/dev/kvm")
+        val kvmExists = kvmFile.exists()
+        val kvmRw = kvmExists && kvmFile.canRead() && kvmFile.canWrite()
 
         return HostSystemSpecs(
             socLabel = socLabel,
@@ -221,7 +239,11 @@ class ProcTelemetryReader(private val context: Context) {
             batteryTempC = battTempC,
             batteryVoltageMv = battVoltMv,
             batteryCharging = battCharging,
-            thermalStatusLabel = thermalLabel
+            thermalStatusLabel = thermalLabel,
+            thermalStatusCode = thermalCode,
+            hasVirtualizationFrameworkFeature = hasAvfFeature,
+            kvmDeviceExists = kvmExists,
+            kvmAccessible = kvmRw
         )
     }
 
@@ -268,22 +290,48 @@ class ProcTelemetryReader(private val context: Context) {
         }
     }
 
-    private fun readThermalStatusLabel(): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "Unavailable (API < 29)"
+    private fun readThermalStatusCode(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
         return try {
             val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            when (powerManager?.currentThermalStatus) {
-                PowerManager.THERMAL_STATUS_NONE -> "Cool (Nominal)"
-                PowerManager.THERMAL_STATUS_LIGHT -> "Light Warmth"
-                PowerManager.THERMAL_STATUS_MODERATE -> "Moderate Load"
-                PowerManager.THERMAL_STATUS_SEVERE -> "Severe Throttling"
-                PowerManager.THERMAL_STATUS_CRITICAL -> "Critical Heat"
-                PowerManager.THERMAL_STATUS_EMERGENCY -> "Emergency Thermal"
-                PowerManager.THERMAL_STATUS_SHUTDOWN -> "Shutdown Imminent"
-                else -> "Nominal"
-            }
+            powerManager?.currentThermalStatus ?: 0
         } catch (_: Exception) {
-            "Nominal"
+            0
+        }
+    }
+
+    private fun readThermalStatusLabel(code: Int): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "Unavailable (API < 29)"
+        return when (code) {
+            PowerManager.THERMAL_STATUS_NONE -> "Cool (Nominal)"
+            PowerManager.THERMAL_STATUS_LIGHT -> "Light Warmth"
+            PowerManager.THERMAL_STATUS_MODERATE -> "Moderate Load"
+            PowerManager.THERMAL_STATUS_SEVERE -> "Severe Throttling"
+            PowerManager.THERMAL_STATUS_CRITICAL -> "Critical Heat"
+            PowerManager.THERMAL_STATUS_EMERGENCY -> "Emergency Thermal"
+            PowerManager.THERMAL_STATUS_SHUTDOWN -> "Shutdown Imminent"
+            else -> "Nominal"
+        }
+    }
+
+    private fun readThermalZoneTempFallbackC(): Float {
+        try {
+            val thermalDir = File("/sys/class/thermal")
+            val zones = thermalDir.listFiles { f -> f.isDirectory && f.name.startsWith("thermal_zone") }
+                ?: return 0f
+            var bestTemp = 0f
+            for (zone in zones) {
+                val tempFile = File(zone, "temp")
+                if (!tempFile.exists() || !tempFile.canRead()) continue
+                val raw = tempFile.readText().trim().toFloatOrNull() ?: continue
+                val celsius = if (raw > 200f) raw / 1000f else raw
+                if (celsius in 15f..110f && celsius > bestTemp) {
+                    bestTemp = celsius
+                }
+            }
+            return bestTemp
+        } catch (_: Exception) {
+            return 0f
         }
     }
 
@@ -409,6 +457,8 @@ class ProcTelemetryReader(private val context: Context) {
         val nextCpuHistory = ((previousHistory?.cpuHistory ?: emptyList()) + cpuPct).takeLast(30)
         val nextRamHistory = ((previousHistory?.ramHistoryMb ?: emptyList()) + rssMb.toFloat()).takeLast(30)
 
+        val diskKbPerSec = sampleDiskIoKbPerSec(pid, nowNanos)
+
         return ProcessTelemetrySnapshot(
             pid = pid,
             isRunning = true,
@@ -418,14 +468,44 @@ class ProcTelemetryReader(private val context: Context) {
             threadCount = threads,
             cpuHistory = nextCpuHistory,
             ramHistoryMb = nextRamHistory,
-            procStatStatusText = "/proc/$pid/stat & /proc/$pid/status active"
+            procStatStatusText = "/proc/$pid/stat & /proc/$pid/status active",
+            diskIoKbPerSec = diskKbPerSec
         )
+    }
+
+    private fun sampleDiskIoKbPerSec(pid: Int, nowNanos: Long): Int {
+        return try {
+            val ioFile = File("/proc/$pid/io")
+            if (!ioFile.exists() || !ioFile.canRead()) return 0
+            var readB = 0L
+            var writeB = 0L
+            ioFile.forEachLine { line ->
+                when {
+                    line.startsWith("read_bytes:") -> readB = line.substringAfter(':').trim().toLongOrNull() ?: 0L
+                    line.startsWith("write_bytes:") -> writeB = line.substringAfter(':').trim().toLongOrNull() ?: 0L
+                }
+            }
+            val totalB = readB + writeB
+            val rateKb = if (lastDiskIoTimeNs > 0L && totalB >= lastDiskIoBytes) {
+                val deltaSec = ((nowNanos - lastDiskIoTimeNs) / 1_000_000_000.0).coerceAtLeast(0.1)
+                (((totalB - lastDiskIoBytes) / 1024.0) / deltaSec).toInt().coerceAtLeast(0)
+            } else {
+                0
+            }
+            lastDiskIoBytes = totalB
+            lastDiskIoTimeNs = nowNanos
+            rateKb
+        } catch (_: Exception) {
+            0
+        }
     }
 
     private fun resetCpuBaseline() {
         lastPid = null
         lastProcessJiffies = 0L
         lastWallClockNanos = 0L
+        lastDiskIoBytes = 0L
+        lastDiskIoTimeNs = 0L
     }
 
     private fun parseProcStatJiffies(statFile: File): Long? {
@@ -577,6 +657,46 @@ class ProcTelemetryReader(private val context: Context) {
         fun recommendedTcgCores(): Int {
             val (fastCores, _) = readPerformanceCpuMask()
             return fastCores.size.coerceIn(2, 4)
+        }
+
+        /**
+         * Identifies Little/Efficiency cores on big.LITTLE ARM64 SoCs so thermal throttling can
+         * migrate hot QEMU vCPU threads off high-wattage Prime/Big cores while staying responsive.
+         */
+        fun readEfficiencyCpuMask(): Pair<List<Int>, String> {
+            val freqs = mutableListOf<Pair<Int, Long>>()
+            try {
+                val cpuDir = File("/sys/devices/system/cpu")
+                cpuDir.listFiles { f -> f.isDirectory && f.name.matches(Regex("cpu\\d+")) }?.forEach { coreDir ->
+                    val idx = coreDir.name.removePrefix("cpu").toIntOrNull() ?: return@forEach
+                    val maxFreqFile = File(coreDir, "cpufreq/cpuinfo_max_freq")
+                    val freqKhz = if (maxFreqFile.exists() && maxFreqFile.canRead()) {
+                        maxFreqFile.readText().trim().toLongOrNull() ?: 0L
+                    } else {
+                        0L
+                    }
+                    freqs.add(idx to freqKhz)
+                }
+            } catch (_: Exception) {
+            }
+            if (freqs.isEmpty()) {
+                val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
+                val indices = if (cores >= 4) (0 until (cores / 2)).toList() else (0 until cores).toList()
+                var mask = 0L
+                indices.forEach { if (it in 0..62) mask = mask or (1L shl it) }
+                return indices to "0x${mask.coerceAtLeast(1L).toString(16)}"
+            }
+            val minFreq = freqs.minOf { it.second }
+            val effCores = freqs.filter { it.second == minFreq }.map { it.first }.sorted()
+                .ifEmpty { freqs.map { it.first }.sorted().take(2) }
+            var bitmask = 0L
+            effCores.forEach { idx ->
+                if (idx in 0..62) {
+                    bitmask = bitmask or (1L shl idx)
+                }
+            }
+            if (bitmask == 0L) bitmask = 1L
+            return effCores to "0x${bitmask.toString(16)}"
         }
     }
 }

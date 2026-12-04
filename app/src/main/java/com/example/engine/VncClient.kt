@@ -1,6 +1,8 @@
 package com.example.engine
 
 import android.graphics.Bitmap
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +19,8 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -69,13 +73,19 @@ class VncClient(private val scope: CoroutineScope) {
     private val _turboVideoMode = MutableStateFlow(true)
     val turboVideoMode: StateFlow<Boolean> = _turboVideoMode.asStateFlow()
 
+    private val _renderScale = MutableStateFlow(1.0f)
+    val renderScale: StateFlow<Float> = _renderScale.asStateFlow()
+
     private val _guestClipboardText = MutableStateFlow<String?>(null)
     val guestClipboardText: StateFlow<String?> = _guestClipboardText.asStateFlow()
 
     private val nativeFrameListeners = CopyOnWriteArrayList<NativeFrameListener>()
     private val latestNativeBitmapRef = AtomicReference<Bitmap?>(null)
+    @Volatile
+    private var frameRecorderCallback: ((Bitmap) -> Unit)? = null
 
     private var socket: Socket? = null
+    private var unixSocket: LocalSocket? = null
     private var outStream: DataOutputStream? = null
     private val outputWriteLock = Any()
     private var readerJob: Job? = null
@@ -85,6 +95,8 @@ class VncClient(private val scope: CoroutineScope) {
 
     private var lastHost: String = "127.0.0.1"
     private var lastPort: Int = 5900
+    private var lastUnixSocketPath: String? = null
+    private var lastPassword: String? = null
 
     @Volatile
     private var fbWidth: Int = 0
@@ -125,17 +137,38 @@ class VncClient(private val scope: CoroutineScope) {
         nativeFrameListeners.remove(listener)
     }
 
+    fun setFrameRecorderCallback(callback: ((Bitmap) -> Unit)?) {
+        frameRecorderCallback = callback
+    }
+
     fun setTurboVideoMode(enabled: Boolean) {
         if (_turboVideoMode.value == enabled) return
         _turboVideoMode.value = enabled
         val isLive = _connectionState.value is VncConnectionState.Connected
         if (isLive) {
-            connect(lastHost, lastPort, retryDurationMs = 5000L, preserveLastFrame = true)
+            connectInternal(
+                unixSocketPath = lastUnixSocketPath,
+                host = lastHost,
+                port = lastPort,
+                password = lastPassword,
+                retryDurationMs = 5000L,
+                preserveLastFrame = true
+            )
         }
     }
 
+    fun setRenderScale(scale: Float) {
+        _renderScale.value = if (scale <= 0.85f) 0.75f else 1.0f
+    }
+
+    fun cycleRenderScale(): Float {
+        val next = if (_renderScale.value <= 0.85f) 1.0f else 0.75f
+        _renderScale.value = next
+        return next
+    }
+
     fun setTargetFps(fps: Int) {
-        _targetFps.value = fps.coerceIn(30, 144)
+        _targetFps.value = fps.coerceIn(15, 144)
     }
 
     fun cycleTargetFps(): Int {
@@ -160,12 +193,56 @@ class VncClient(private val scope: CoroutineScope) {
         host: String = "127.0.0.1",
         port: Int = 5900,
         retryDurationMs: Long = 10000L,
-        preserveLastFrame: Boolean = false
+        preserveLastFrame: Boolean = false,
+        password: String? = null
+    ) {
+        connectInternal(
+            unixSocketPath = null,
+            host = host,
+            port = port,
+            password = password,
+            retryDurationMs = retryDurationMs,
+            preserveLastFrame = preserveLastFrame
+        )
+    }
+
+    fun connectUnix(
+        socketPath: String?,
+        fallbackHost: String = "127.0.0.1",
+        fallbackPort: Int = 5900,
+        retryDurationMs: Long = 10000L,
+        preserveLastFrame: Boolean = false,
+        password: String? = null
+    ) {
+        connectInternal(
+            unixSocketPath = socketPath,
+            host = fallbackHost,
+            port = fallbackPort,
+            password = password,
+            retryDurationMs = retryDurationMs,
+            preserveLastFrame = preserveLastFrame
+        )
+    }
+
+    private fun connectInternal(
+        unixSocketPath: String?,
+        host: String,
+        port: Int,
+        password: String? = null,
+        retryDurationMs: Long,
+        preserveLastFrame: Boolean
     ) {
         disconnect(clearFramebuffer = !preserveLastFrame)
         lastHost = host
         lastPort = port
-        _connectionState.value = VncConnectionState.Connecting(host, port)
+        lastUnixSocketPath = unixSocketPath
+        lastPassword = password
+        val displayEndpoint = if (!unixSocketPath.isNullOrBlank()) {
+            "unix:${java.io.File(unixSocketPath).name}"
+        } else {
+            host
+        }
+        _connectionState.value = VncConnectionState.Connecting(displayEndpoint, port)
 
         val useRgb565 = _turboVideoMode.value
         val sessionWriteChannel = Channel<suspend (DataOutputStream) -> Unit>(Channel.UNLIMITED)
@@ -175,33 +252,74 @@ class VncClient(private val scope: CoroutineScope) {
             val inflater = Inflater()
             try {
                 val startTimeMs = System.currentTimeMillis()
-                var sock: Socket? = null
+                var tcpSock: Socket? = null
+                var localSock: LocalSocket? = null
                 var lastConnectError: Exception? = null
 
-                while (isActive && sock == null) {
-                    try {
-                        val candidate = Socket()
-                        candidate.tcpNoDelay = true
-                        candidate.receiveBufferSize = 1024 * 1024
-                        candidate.sendBufferSize = 64 * 1024
-                        candidate.soTimeout = 10000
-                        candidate.connect(InetSocketAddress(host, port), 1500)
-                        sock = candidate
-                    } catch (e: Exception) {
-                        lastConnectError = e
-                        val elapsed = System.currentTimeMillis() - startTimeMs
-                        if (elapsed >= retryDurationMs) {
-                            throw e
+                while (isActive && tcpSock == null && localSock == null) {
+                    if (!unixSocketPath.isNullOrBlank()) {
+                        try {
+                            val candidate = LocalSocket(LocalSocket.SOCKET_STREAM)
+                            candidate.connect(
+                                LocalSocketAddress(unixSocketPath, LocalSocketAddress.Namespace.FILESYSTEM)
+                            )
+                            candidate.soTimeout = 10000
+                            candidate.receiveBufferSize = 1024 * 1024
+                            candidate.sendBufferSize = 64 * 1024
+                            localSock = candidate
+                            break
+                        } catch (e: Exception) {
+                            lastConnectError = e
                         }
-                        delay(60L)
                     }
+
+                    // Seamless TCP loopback connect (or fallback if Unix path isn't active)
+                    val shouldTryTcp = unixSocketPath.isNullOrBlank() ||
+                        (System.currentTimeMillis() - startTimeMs) >= 1200L
+                    if (shouldTryTcp) {
+                        try {
+                            val candidate = Socket()
+                            candidate.tcpNoDelay = true
+                            candidate.receiveBufferSize = 1024 * 1024
+                            candidate.sendBufferSize = 64 * 1024
+                            candidate.soTimeout = 10000
+                            candidate.connect(InetSocketAddress(host, port), 1500)
+                            tcpSock = candidate
+                            break
+                        } catch (e: Exception) {
+                            lastConnectError = e
+                        }
+                    }
+
+                    val elapsed = System.currentTimeMillis() - startTimeMs
+                    if (elapsed >= retryDurationMs) {
+                        throw (lastConnectError ?: IllegalStateException("VNC endpoint unavailable"))
+                    }
+                    delay(60L)
                 }
 
-                val connectedSocket = sock ?: throw (lastConnectError ?: IllegalStateException("VNC socket cancelled"))
-                socket = connectedSocket
+                socket = tcpSock
+                unixSocket = localSock
 
-                val input = DataInputStream(BufferedInputStream(connectedSocket.getInputStream(), 524288))
-                val output = DataOutputStream(BufferedOutputStream(connectedSocket.getOutputStream(), 16384))
+                val rawIn: InputStream
+                val rawOut: OutputStream
+                val setTimeoutMs: (Int) -> Unit
+                val isTransportClosed: () -> Boolean
+                if (localSock != null) {
+                    rawIn = localSock.inputStream
+                    rawOut = localSock.outputStream
+                    setTimeoutMs = { ms -> localSock.soTimeout = ms }
+                    isTransportClosed = { localSock.fileDescriptor == null }
+                } else {
+                    val connectedTcp = tcpSock ?: throw (lastConnectError ?: IllegalStateException("VNC socket cancelled"))
+                    rawIn = connectedTcp.getInputStream()
+                    rawOut = connectedTcp.getOutputStream()
+                    setTimeoutMs = { ms -> connectedTcp.soTimeout = ms }
+                    isTransportClosed = { connectedTcp.isClosed }
+                }
+
+                val input = DataInputStream(BufferedInputStream(rawIn, 524288))
+                val output = DataOutputStream(BufferedOutputStream(rawOut, 16384))
                 outStream = output
 
                 // 1. RFB ProtocolVersion handshake (12 bytes)
@@ -219,7 +337,7 @@ class VncClient(private val scope: CoroutineScope) {
                     output.flush()
                 }
 
-                // 2. Security handshake (None = type 1)
+                // 2. Security handshake (Type 1 = None, Type 2 = VNC DES Password Auth)
                 if (is38) {
                     val numSecTypes = input.readUnsignedByte()
                     if (numSecTypes == 0) {
@@ -230,12 +348,24 @@ class VncClient(private val scope: CoroutineScope) {
                     }
                     val types = ByteArray(numSecTypes)
                     input.readFully(types)
-                    if (!types.contains(1.toByte())) {
-                        throw IllegalStateException("VNC server requires unsupported authentication")
+                    val chosenType: Int = when {
+                        types.contains(1.toByte()) && password.isNullOrBlank() -> 1
+                        types.contains(2.toByte()) -> 2
+                        types.contains(1.toByte()) -> 1
+                        else -> throw IllegalStateException("VNC server requires unsupported authentication (${types.joinToString()})")
                     }
                     synchronized(outputWriteLock) {
-                        output.writeByte(1) // Security Type: None
+                        output.writeByte(chosenType)
                         output.flush()
+                    }
+                    if (chosenType == 2) {
+                        val challenge = ByteArray(16)
+                        input.readFully(challenge)
+                        val response = encryptVncDesChallenge(challenge, password.orEmpty())
+                        synchronized(outputWriteLock) {
+                            output.write(response)
+                            output.flush()
+                        }
                     }
 
                     val secResult = input.readInt()
@@ -244,8 +374,22 @@ class VncClient(private val scope: CoroutineScope) {
                     }
                 } else {
                     val secType = input.readInt()
-                    if (secType != 1) {
-                        throw IllegalStateException("RFB 3.3 unsupported security type: $secType")
+                    when (secType) {
+                        1 -> Unit
+                        2 -> {
+                            val challenge = ByteArray(16)
+                            input.readFully(challenge)
+                            val response = encryptVncDesChallenge(challenge, password.orEmpty())
+                            synchronized(outputWriteLock) {
+                                output.write(response)
+                                output.flush()
+                            }
+                            val secResult = input.readInt()
+                            if (secResult != 0) {
+                                throw IllegalStateException("RFB 3.3 password rejected (code $secResult)")
+                            }
+                        }
+                        else -> throw IllegalStateException("RFB 3.3 unsupported security type: $secType")
                     }
                 }
 
@@ -356,14 +500,14 @@ class VncClient(private val scope: CoroutineScope) {
 
                 // Initial full framebuffer request
                 sendFramebufferUpdateRequestLocked(output, incremental = false, width = width, height = height)
-                connectedSocket.soTimeout = 2500
+                setTimeoutMs(2500)
 
                 // Single ordered writer coroutine for pointer/key/clipboard events (synchronized with outputWriteLock)
                 writerJob?.cancel()
                 writerJob = launch(Dispatchers.IO) {
                     try {
                         for (task in sessionWriteChannel) {
-                            if (!isActive || connectedSocket.isClosed) break
+                            if (!isActive || isTransportClosed()) break
                             task(output)
                         }
                     } catch (_: Exception) {
@@ -374,7 +518,7 @@ class VncClient(private val scope: CoroutineScope) {
                 var windowStartMs = System.currentTimeMillis()
                 var lastFramePublishNs = System.nanoTime()
 
-                while (isActive && !connectedSocket.isClosed) {
+                while (isActive && !isTransportClosed()) {
                     val msgType = try {
                         input.readUnsignedByte()
                     } catch (_: SocketTimeoutException) {
@@ -646,6 +790,7 @@ class VncClient(private val scope: CoroutineScope) {
                                     targetBmp.setPixels(argb32Pixels, 0, width, 0, 0, width, height)
                                 }
                                 latestNativeBitmapRef.set(targetBmp)
+                                frameRecorderCallback?.invoke(targetBmp)
                                 bufIdx = (bufIdx + 1) % bmps.size
 
                                 // Push directly to Native Hardware SurfaceView listeners (ZERO Compose recomposition!)
@@ -672,12 +817,12 @@ class VncClient(private val scope: CoroutineScope) {
                                     windowStartMs = now
                                 }
 
-                                // Only pace when user explicitly chooses battery-saving 30 FPS;
-                                // 60 / 90 / 120 FPS run unthrottled on local loopback for lowest latency!
+                                // Pace frames when target FPS <= 45 (power saving or thermal throttling);
+                                // 60 / 90 / 120 / 144 FPS run unthrottled on local loopback for lowest latency!
                                 val desiredFps = _targetFps.value
-                                if (desiredFps <= 30) {
+                                if (desiredFps <= 45) {
                                     val nowNs = System.nanoTime()
-                                    val minIntervalNs = 1_000_000_000L / desiredFps.coerceAtLeast(15)
+                                    val minIntervalNs = 1_000_000_000L / desiredFps.coerceIn(15, 45)
                                     val elapsedNs = nowNs - lastFramePublishNs
                                     if (elapsedNs < minIntervalNs) {
                                         val sleepMs = (minIntervalNs - elapsedNs) / 1_000_000L
@@ -901,7 +1046,12 @@ class VncClient(private val scope: CoroutineScope) {
             socket?.close()
         } catch (_: Exception) {
         }
+        try {
+            unixSocket?.close()
+        } catch (_: Exception) {
+        }
         socket = null
+        unixSocket = null
         outStream = null
         if (clearFramebuffer) {
             latestNativeBitmapRef.set(null)
@@ -932,6 +1082,31 @@ class VncClient(private val scope: CoroutineScope) {
             out.writeShort(width)
             out.writeShort(height)
             out.flush()
+        }
+    }
+
+    companion object {
+        /**
+         * Implements standard RFB Security Type 2 (VNC Authentication): pads/truncates password to 8 bytes,
+         * reverses the bits in each byte as required by libvncserver/QEMU, and DES-ECB encrypts the 16-byte challenge.
+         */
+        fun encryptVncDesChallenge(challenge: ByteArray, password: String): ByteArray {
+            val rawKey = ByteArray(8)
+            val passBytes = password.toByteArray(StandardCharsets.ISO_8859_1)
+            for (i in 0 until minOf(8, passBytes.size)) {
+                val orig = passBytes[i].toInt() and 0xFF
+                var reversed = 0
+                for (bit in 0 until 8) {
+                    if ((orig and (1 shl bit)) != 0) {
+                        reversed = reversed or (1 shl (7 - bit))
+                    }
+                }
+                rawKey[i] = reversed.toByte()
+            }
+            val cipher = javax.crypto.Cipher.getInstance("DES/ECB/NoPadding")
+            val keySpec = javax.crypto.spec.SecretKeySpec(rawKey, "DES")
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, keySpec)
+            return cipher.doFinal(challenge)
         }
     }
 }

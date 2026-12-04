@@ -1824,4 +1824,486 @@ class ExampleUnitTest {
         assertTrue(ports.containsAll(listOf(5900, 5930, 3389, 2222, 8080)))
         assertTrue(portResults.all { it.serviceLabel.isNotBlank() && it.latencyMs >= 0L })
     }
+
+    @Test
+    fun `verify automated thermal throttling governor evaluation hysteresis and scaling`() {
+        val gov = com.example.engine.ThermalThrottleGovernor
+
+        // Normal cool device stays unthrottled
+        assertFalse(
+            gov.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = false,
+                currentTempC = 36.5f,
+                thresholdC = 42f,
+                thermalStatusCode = 0
+            )
+        )
+
+        // Crossing threshold triggers throttling
+        assertTrue(
+            gov.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = false,
+                currentTempC = 42.3f,
+                thresholdC = 42f,
+                thermalStatusCode = 1
+            )
+        )
+
+        // Android THERMAL_STATUS_SEVERE (3) triggers throttling even with 0°C sensor
+        assertTrue(
+            gov.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = false,
+                currentTempC = 0f,
+                thresholdC = 45f,
+                thermalStatusCode = 3
+            )
+        )
+
+        // Hysteresis holds throttling at 41.0°C (threshold 42°C - 2°C = 40°C release)
+        assertTrue(
+            gov.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = true,
+                currentTempC = 41.0f,
+                thresholdC = 42f,
+                thermalStatusCode = 1
+            )
+        )
+
+        // Cooling below 40.0°C with nominal thermal code releases throttling
+        assertFalse(
+            gov.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = true,
+                currentTempC = 39.8f,
+                thresholdC = 42f,
+                thermalStatusCode = 1
+            )
+        )
+
+        // Turning feature off always disables throttling
+        assertFalse(
+            gov.evaluateShouldThrottle(
+                enabled = false,
+                currentlyThrottled = true,
+                currentTempC = 49.0f,
+                thresholdC = 40f,
+                thermalStatusCode = 4
+            )
+        )
+
+        // FPS and vCPU computations never raise below user baseline
+        assertEquals(30, gov.computeThrottledTargetFps(normalFps = 120, throttledFpsCap = 30))
+        assertEquals(24, gov.computeThrottledTargetFps(normalFps = 24, throttledFpsCap = 30))
+        assertEquals(2, gov.computeThrottledVcpuCount(baseCores = 8, throttledVcpuCap = 2))
+        assertEquals(1, gov.computeThrottledVcpuCount(baseCores = 1, throttledVcpuCap = 2))
+
+        val highPerfVm = VirtualMachineEntity(
+            name = "Turbo ARM64",
+            osFamily = "Linux",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 6,
+            ramLimitMb = 4096,
+            primaryImageUri = "content://debian.qcow2",
+            primaryImageName = "debian.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32_000_000_000L,
+            performancePreset = "TURBO_MAX",
+            tcgTbSizeMb = 1024,
+            pinPerformanceCores = true,
+            nativeSpeedMode = true
+        )
+
+        // BOTH / VCPU_ONLY drops vCPU cores, TB cache, and big-core pinning
+        val throttledLaunchVm = gov.applyThermalOverrideToVmForLaunch(
+            vm = highPerfVm,
+            isThrottled = true,
+            actionMode = com.example.engine.ThermalThrottleAction.REDUCE_BOTH,
+            throttledVcpuCap = 2
+        )
+        assertEquals(2, throttledLaunchVm.cpuCores)
+        assertFalse(throttledLaunchVm.pinPerformanceCores)
+        assertFalse(throttledLaunchVm.nativeSpeedMode)
+        assertEquals("ECO", throttledLaunchVm.performancePreset)
+        assertEquals(256, throttledLaunchVm.tcgTbSizeMb)
+
+        // FPS_ONLY leaves vCPU configuration intact
+        val fpsOnlyVm = gov.applyThermalOverrideToVmForLaunch(
+            vm = highPerfVm,
+            isThrottled = true,
+            actionMode = com.example.engine.ThermalThrottleAction.REDUCE_FPS_ONLY,
+            throttledVcpuCap = 2
+        )
+        assertEquals(6, fpsOnlyVm.cpuCores)
+        assertTrue(fpsOnlyVm.pinPerformanceCores)
+        assertEquals("TURBO_MAX", fpsOnlyVm.performancePreset)
+    }
+
+    @Test
+    fun `verify v2 stability lock qcow2 l2 cache unix vnc warm boot sandbox tb cap and hostfwd`() {
+        val qcow2L2Vm = VirtualMachineEntity(
+            name = "Win11 Pro",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 6,
+            ramLimitMb = 4096,
+            primaryImageUri = "/data/local/tmp/win11.qcow2",
+            primaryImageName = "win11.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 64_000_000_000L,
+            diskCacheMode = "none",
+            diskAioMode = "native",
+            l2CacheSizeMb = 32,
+            tcgTbSizeMb = 2048,
+            nativeSpeedMode = true,
+            portForwardRules = "3389:3389, 2222:22"
+        )
+        val cmdLocked = QemuCommandBuilder.buildCommand(
+            vm = qcow2L2Vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/data/local/tmp/win11.qcow2",
+            driverIsoPath = null,
+            uefiBiosPath = "/data/files/qemu-share/edk2-x86_64-code.fd",
+            availableHostRamMb = 12288,
+            vncUnixSocketPath = "/data/cache/vnc_1.sock",
+            loadVmTag = "warm_vm_1",
+            sandboxSnapshotMode = false
+        )
+        val cmdLockedStr = cmdLocked.joinToString(" ")
+        assertTrue(cmdLocked.contains("-nodefaults"))
+        assertTrue(cmdLockedStr.contains("tb-size=1536"))
+        assertTrue(cmdLockedStr.contains("cache=writeback,aio=threads"))
+        assertTrue(cmdLockedStr.contains("l2-cache-size=32M"))
+        assertFalse(cmdLockedStr.contains("cache=none"))
+        assertFalse(cmdLockedStr.contains("aio=native"))
+        assertTrue(cmdLocked.contains("unix:/data/cache/vnc_1.sock,share=force-shared,non-adaptive=on"))
+        assertTrue(cmdLockedStr.contains("hostfwd=tcp::3389-:3389"))
+        assertTrue(cmdLockedStr.contains("hostfwd=tcp::2222-:22"))
+        assertTrue(cmdLockedStr.contains("-loadvm warm_vm_1"))
+        assertFalse(cmdLocked.contains("-snapshot"))
+
+        // When l2CacheSizeMb == 0, explicit cache=unsafe is preserved
+        val unsafeVm = qcow2L2Vm.copy(diskCacheMode = "unsafe", diskAioMode = "threads", l2CacheSizeMb = 0)
+        val cmdSandbox = QemuCommandBuilder.buildCommand(
+            vm = unsafeVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/data/local/tmp/win11.qcow2",
+            driverIsoPath = null,
+            uefiBiosPath = "/data/files/qemu-share/edk2-x86_64-code.fd",
+            availableHostRamMb = 12288,
+            loadVmTag = "warm_vm_1",
+            sandboxSnapshotMode = true
+        )
+        val cmdSandboxStr = cmdSandbox.joinToString(" ")
+        assertTrue(cmdSandboxStr.contains("cache=unsafe,aio=threads"))
+        assertTrue(cmdSandbox.contains("-snapshot"))
+        assertFalse(cmdSandbox.contains("-loadvm"))
+    }
+
+    @Test
+    fun `verify host guest share server loopback http and webdav endpoints`() {
+        val tempDir = java.nio.file.Files.createTempDirectory("snapvm_share_test").toFile()
+        val server = com.example.engine.HostGuestShareServer(context = null)
+        try {
+            val portResult = server.start(tempDir.absolutePath, preferredPort = 0)
+            assertTrue(portResult.isSuccess)
+            val port = portResult.getOrThrow()
+            assertTrue(server.isRunning.value)
+            assertEquals("http://10.0.2.2:$port", server.guestHttpUrl.value)
+
+            val writeRes = server.writeHostFile("hello.txt", "SnapVM Share Payload".toByteArray())
+            assertTrue(writeRes.isSuccess)
+            assertTrue(server.sharedFiles.value.any { it.name == "hello.txt" })
+
+            // HTTP GET /hello.txt
+            val getConn = (java.net.URL("http://127.0.0.1:$port/hello.txt").openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+            }
+            assertEquals(200, getConn.responseCode)
+            val downloaded = getConn.inputStream.bufferedReader().readText()
+            assertEquals("SnapVM Share Payload", downloaded)
+            getConn.disconnect()
+
+            // WebDAV OPTIONS /
+            java.net.Socket("127.0.0.1", port).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                out.write("OPTIONS / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".toByteArray())
+                out.flush()
+                val resp = sock.getInputStream().bufferedReader().readText()
+                assertTrue(resp.contains("DAV: 1, 2"))
+                assertTrue(resp.contains("PROPFIND"))
+            }
+
+            // WebDAV PROPFIND /
+            java.net.Socket("127.0.0.1", port).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                out.write("PROPFIND / HTTP/1.1\r\nHost: 127.0.0.1\r\nDepth: 1\r\nConnection: close\r\n\r\n".toByteArray())
+                out.flush()
+                val resp = sock.getInputStream().bufferedReader().readText()
+                assertTrue(resp.contains("207 Multi-Status"))
+                assertTrue(resp.contains("hello.txt"))
+            }
+
+            assertTrue(server.deleteHostFile("hello.txt"))
+            assertFalse(server.sharedFiles.value.any { it.name == "hello.txt" })
+        } finally {
+            server.stop()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `verify gamepad controller mapper virtual keys and axis directions`() {
+        val keyEvents = mutableListOf<Pair<Int, Boolean>>()
+        val mapper = com.example.engine.GamepadControllerMapper(
+            sendKey = { sym, down -> keyEvents.add(sym to down) },
+            sendMouseDelta = { _, _ -> },
+            sendMouseButton = { _, _ -> }
+        )
+        mapper.setVirtualKeyState(com.example.engine.GamepadControllerMapper.KEY_W, true)
+        mapper.setVirtualKeyState(com.example.engine.GamepadControllerMapper.KEY_W, true) // deduped while held
+        mapper.setVirtualKeyState(com.example.engine.GamepadControllerMapper.KEY_W, false)
+        assertEquals(
+            listOf(
+                com.example.engine.GamepadControllerMapper.KEY_W to true,
+                com.example.engine.GamepadControllerMapper.KEY_W to false
+            ),
+            keyEvents
+        )
+        assertEquals(
+            com.example.engine.GamepadControllerMapper.KEY_SPACE,
+            com.example.engine.GamepadControllerMapper.mapPhysicalKeyCodeToKeysym(android.view.KeyEvent.KEYCODE_BUTTON_A)
+        )
+        assertEquals(
+            com.example.engine.GamepadControllerMapper.KEY_W,
+            com.example.engine.GamepadControllerMapper.mapPhysicalKeyCodeToKeysym(android.view.KeyEvent.KEYCODE_DPAD_UP, useWasd = true)
+        )
+        assertEquals(
+            com.example.engine.GamepadControllerMapper.KEY_UP,
+            com.example.engine.GamepadControllerMapper.mapPhysicalKeyCodeToKeysym(android.view.KeyEvent.KEYCODE_DPAD_UP, useWasd = false)
+        )
+        val diagMask = com.example.engine.GamepadControllerMapper.axisToDirections(-0.8f, -0.7f)
+        assertEquals(1 or 4, diagMask) // left + up
+        assertEquals(0, com.example.engine.GamepadControllerMapper.axisToDirections(0.1f, -0.1f))
+    }
+
+    @Test
+    fun `verify thermal and battery guard triggers below 15 percent battery`() {
+        val gov = com.example.engine.ThermalThrottleGovernor
+        assertTrue(
+            gov.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = false,
+                currentTempC = 32f,
+                thresholdC = 42f,
+                thermalStatusCode = 0,
+                batteryLevelPercent = 12
+            )
+        )
+        val reason = gov.buildTriggerReason(
+            currentTempC = 32f,
+            thresholdC = 42f,
+            thermalStatusCode = 0,
+            thermalStatusLabel = "Cool",
+            batteryLevelPercent = 12
+        )
+        assertTrue(reason.contains("12%"))
+        assertFalse(
+            gov.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = true,
+                currentTempC = 34f,
+                thresholdC = 42f,
+                thermalStatusCode = 0,
+                batteryLevelPercent = 20
+            )
+        )
+    }
+
+    @Test
+    fun `verify mesa shader cache 256m and box64 dynarec environment`() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("snapvm_env_test").toFile()
+        try {
+            val env = NativeProcessEnvironment.buildBaseEnvironment("/data/app/lib/arm64", tempRoot, tempRoot)
+            val vm = VirtualMachineEntity(
+                name = "Win11",
+                osFamily = "Windows",
+                engineType = VirtualizationEngineType.QEMU,
+                architecture = QemuCommandBuilder.ARCH_AARCH64,
+                cpuCores = 4,
+                ramLimitMb = 4096,
+                primaryImageUri = "/tmp/disk.qcow2",
+                primaryImageName = "disk.qcow2",
+                primaryImageFormat = "QCOW2",
+                primaryImageSizeBytes = 10_000_000_000L,
+                gpuAccelMode = "ZINK_TURNIP",
+                turnipZinkEnabled = true
+            )
+            NativeProcessEnvironment.applyGpuAndVulkanEnv(env, vm, "/data/app/lib/arm64", tempRoot)
+            assertEquals("256M", env["MESA_SHADER_CACHE_MAX_SIZE"])
+            assertEquals("1", env["MESA_DISK_CACHE_SINGLE_FILE"])
+            assertEquals("zink", env["GALLIUM_DRIVER"])
+
+            val box64Env = Box64FexTranslationEngine().buildTurnipZinkBox64Env(
+                nativeLibraryDir = "/data/app/lib/arm64",
+                cacheDir = tempRoot,
+                filesDir = tempRoot,
+                enableTurnipZink = true
+            )
+            assertEquals("1", box64Env["BOX64_DYNAREC"])
+            assertEquals("512", box64Env["BOX64_DYNAREC_FORWARD"])
+            assertEquals("1", box64Env["BOX64_DYNAREC_CALLRET"])
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `verify qemu 11_1 master flags sve sme gicv5 ufs hid nfs airgap pcap vmcoreinfo rtc slew and arm32`() {
+        val armFullVm = VirtualMachineEntity(
+            name = "QEMU 11.1 Flagship ARM64",
+            osFamily = "Linux",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            primaryImageUri = "/tmp/disk.qcow2",
+            primaryImageName = "disk.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 16_000_000_000L,
+            cpuModel = "max",
+            experimentalGicV5 = true,
+            arm64VectorMode = "SME_FP8",
+            storageController = "ufs",
+            ufsWriteBoosterEnabled = true,
+            ufsHidEnabled = true,
+            virtualDisplayCount = 2,
+            networkProfile = "VM_TO_VM_LAN",
+            pcapCaptureEnabled = true,
+            vmcoreinfoEnabled = true,
+            rtcDriftfixSlew = true,
+            dynamicMonitorQmpObject = true,
+            useMemfdBackend = true,
+            arm64ShimPath = "/tmp/shim_aa64.efi",
+            bootSplashImagePath = "/tmp/splash.bmp",
+            bootMenuEnabled = true
+        )
+        val cmd = QemuCommandBuilder.buildCommand(
+            vm = armFullVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/disk.qcow2",
+            pcapOutputPath = "/tmp/capture.pcap"
+        )
+        assertTrue(cmd.any { it.contains("gic-version=5") })
+        assertTrue(cmd.any { it.contains("sve=on") && it.contains("sme=on") && it.contains("fp8=on") })
+        assertTrue(cmd.any { it.contains("ufs,id=ufs0") })
+        assertTrue(cmd.any { it.contains("ufs-lu") && it.contains("write-booster=on") && it.contains("hid=on") })
+        assertTrue(cmd.any { it.contains("max_outputs=2") })
+        assertTrue(cmd.any { it.contains("socket,id=vmlan0,mcast=230.0.0.1:1234") })
+        assertTrue(cmd.any { it.contains("filter-dump,id=f0,netdev=net0,file=/tmp/capture.pcap") })
+        assertTrue(cmd.contains("vmcoreinfo"))
+        assertTrue(cmd.any { it.contains("driftfix=slew") })
+        assertTrue(cmd.any { it.contains("memory-backend-memfd,id=mem0") })
+        assertTrue(cmd.contains("-shim"))
+        assertTrue(cmd.contains("/tmp/shim_aa64.efi"))
+        assertTrue(cmd.any { it.contains("splash=/tmp/splash.bmp") })
+
+        val arm32Vm = armFullVm.copy(
+            arm64Aarch64Off = true,
+            networkProfile = "AIR_GAPPED",
+            nfsDiskUrl = "nfs://10.0.2.2/export/os.qcow2"
+        )
+        val arm32Cmd = QemuCommandBuilder.buildCommand(
+            vm = arm32Vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/disk.qcow2"
+        )
+        assertTrue(arm32Cmd.any { it.contains("aarch64=off") })
+        assertTrue(arm32Cmd.any { it.contains("restrict=on") })
+        assertTrue(arm32Cmd.any { it.contains("nfs://10.0.2.2/export/os.qcow2") })
+    }
+
+    @Test
+    fun `verify display shader filters arr tier selector adblock dns cheat sheet and crash analyzer`() {
+        assertEquals(5, com.example.engine.DisplayShaderFilter.entries.size)
+        assertEquals(
+            com.example.engine.DisplayShaderFilter.CRT_SCANLINES,
+            com.example.engine.DisplayShaderFilter.fromId("CRT_SCANLINES")
+        )
+        assertEquals(30, com.example.engine.AdaptiveRefreshRateHelper.selectOptimalRefreshTierHz(24, 120, true))
+        assertEquals(60, com.example.engine.AdaptiveRefreshRateHelper.selectOptimalRefreshTierHz(58, 120, true))
+        assertEquals(120, com.example.engine.AdaptiveRefreshRateHelper.selectOptimalRefreshTierHz(110, 120, true))
+
+        assertTrue(com.example.engine.LocalAdBlockDnsServer.isBlockedAdDomain("ads.doubleclick.net"))
+        assertTrue(com.example.engine.LocalAdBlockDnsServer.isBlockedAdDomain("telemetry.microsoft.com"))
+        assertFalse(com.example.engine.LocalAdBlockDnsServer.isBlockedAdDomain("kernel.org"))
+
+        assertTrue(com.example.engine.StudioCheatSheetCatalog.entries.size >= 8)
+
+        val oomDiag = com.example.engine.QemuCrashAnalyzer.analyze(
+            stderrLines = listOf("qemu-system-aarch64: cannot set up guest memory 'mach-virt.ram': Out of memory"),
+            exitCode = 1
+        )
+        assertEquals(com.example.engine.CrashDiagnosisCategory.OUT_OF_MEMORY, oomDiag?.category)
+
+        val gpuDiag = com.example.engine.QemuCrashAnalyzer.analyze(
+            stderrLines = listOf("virgl_renderer_init failed: egl-headless context error"),
+            exitCode = 1
+        )
+        assertEquals(com.example.engine.CrashDiagnosisCategory.UNSUPPORTED_GPU_OR_VULKAN, gpuDiag?.category)
+
+        val sockDiag = com.example.engine.QemuCrashAnalyzer.analyze(
+            stderrLines = listOf("Failed to bind socket: Address already in use"),
+            exitCode = 1
+        )
+        assertEquals(com.example.engine.CrashDiagnosisCategory.STALE_UNIX_SOCKET, sockDiag?.category)
+    }
+
+    @Test
+    fun `verify unattended windows cloudinit remote iso validator gamepad json and cloud config backup`() {
+        val unattendXml = com.example.engine.WindowsUnattendedIsoGenerator.buildAutounattendXml(
+            com.example.engine.WindowsUnattendedConfig(
+                username = "SnapAdmin",
+                password = "",
+                architecture = QemuCommandBuilder.ARCH_AARCH64,
+                bypassMicrosoftAccountOobe = true,
+                bypassTpmRamSecureBoot = true,
+                autoLoadVirtioDrivers = true
+            )
+        )
+        assertTrue(unattendXml.contains("BypassNRO"))
+        assertTrue(unattendXml.contains("BypassTPMCheck"))
+        assertTrue(unattendXml.contains("SnapAdmin"))
+        assertTrue(unattendXml.contains("arm64"))
+
+        val userData = com.example.engine.LinuxCloudInitGenerator.buildUserData(
+            com.example.engine.LinuxCloudInitConfig(
+                username = "ubuntu",
+                password = "secret",
+                sshPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest",
+                hostname = "snapvm-box"
+            )
+        )
+        assertTrue(userData.startsWith("#cloud-config"))
+        assertTrue(userData.contains("name: ubuntu"))
+        assertTrue(userData.contains("ssh-ed25519"))
+
+        assertTrue(com.example.engine.RemoteHttpIsoValidator.isValidHttpOrHttpsUrl("https://cdimage.debian.org/debian.iso"))
+        assertFalse(com.example.engine.RemoteHttpIsoValidator.isValidHttpOrHttpsUrl("ftp://example.com/test.iso"))
+        val curlSpec = com.example.engine.RemoteHttpIsoValidator.buildQemuJsonBlockSpec("https://example.com/live.iso")
+        assertTrue(curlSpec.contains(""""file.driver":"https""""))
+        assertTrue(curlSpec.contains(""""file.force-range":true"""))
+    }
 }

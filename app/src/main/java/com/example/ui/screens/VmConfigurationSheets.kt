@@ -186,7 +186,12 @@ data class CreateVmRequest(
     val nativeSpeedMode: Boolean,
     val tpm2Enabled: Boolean,
     val customCliFlags: String,
-    val launchNow: Boolean
+    val launchNow: Boolean,
+    val l2CacheSizeMb: Int = 0,
+    val autoWarmResumeEnabled: Boolean = true,
+    val displayRenderScale: Float = 1.0f,
+    val useUnixSocketVnc: Boolean = true,
+    val micPassthroughEnabled: Boolean = false
 )
 
 private data class VmHardwareTab(
@@ -330,6 +335,11 @@ fun CreateVmBottomSheet(
     var portForwardRules by remember { mutableStateOf("tcp::2222-:22,tcp::8080-:80") }
     var sharedFolderMode by remember { mutableStateOf("virtio-9p") }
     var customCliFlags by remember { mutableStateOf("") }
+    var l2CacheSizeMb by remember { mutableIntStateOf(0) }
+    var autoWarmResumeEnabled by remember { mutableStateOf(true) }
+    var displayRenderScale by remember { mutableFloatStateOf(1.0f) }
+    var useUnixSocketVnc by remember { mutableStateOf(true) }
+    var micPassthroughEnabled by remember { mutableStateOf(false) }
     var userEditedName by remember { mutableStateOf(false) }
     var lastAutoAppliedIsoUri by remember { mutableStateOf<String?>(null) }
 
@@ -471,7 +481,12 @@ fun CreateVmBottomSheet(
         nativeSpeedMode = nativeSpeedMode,
         tpm2Enabled = tpm2Enabled,
         customCliFlags = customCliFlags,
-        launchNow = launchNow
+        launchNow = launchNow,
+        l2CacheSizeMb = l2CacheSizeMb,
+        autoWarmResumeEnabled = autoWarmResumeEnabled,
+        displayRenderScale = displayRenderScale,
+        useUnixSocketVnc = useUnixSocketVnc,
+        micPassthroughEnabled = micPassthroughEnabled
     )
 
     Dialog(
@@ -1165,6 +1180,23 @@ fun CreateVmBottomSheet(
                                         }
                                         ToggleRow("VirtIO-RNG Entropy Accelerator", virtioRngEnabled) { virtioRngEnabled = it }
                                         ToggleRow("Host-Synchronized RTC Clock (-rtc clock=host)", rtcHostClock) { rtcHostClock = it }
+                                        ToggleRow("Auto Warm-Boot 3s Resume (loadvm)", autoWarmResumeEnabled) { autoWarmResumeEnabled = it }
+
+                                        Text("QCOW2 L2 RAM Cache (Stability Lock: writeback+threads):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(0 to "Off (Unsafe)", -1 to "Auto", 8 to "8M", 16 to "16M", 32 to "32M").forEach { (mb, lbl) ->
+                                                val selected = l2CacheSizeMb == mb
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { l2CacheSizeMb = mb },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("create_l2_cache_chip_$mb")
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -1535,6 +1567,22 @@ fun CreateVmBottomSheet(
                                             singleLine = true,
                                             modifier = Modifier.width(128.dp)
                                         )
+                                        ToggleRow("Zero-Copy AF_UNIX VNC Socket Transport", useUnixSocketVnc) { useUnixSocketVnc = it }
+                                        Text("Hardware Render Scale:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(1.0f to "1.0x Native", 0.75f to "0.75x Perf").forEach { (sc, lbl) ->
+                                                val selected = kotlin.math.abs(displayRenderScale - sc) < 0.05f
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { displayRenderScale = sc },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("create_render_scale_${if (sc < 0.9f) "075" else "100"}")
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -1599,6 +1647,7 @@ fun CreateVmBottomSheet(
                                                 }
                                             }
                                         }
+                                        ToggleRow("Opt-in Host Microphone Bridge (16kHz PCM)", micPassthroughEnabled) { micPassthroughEnabled = it }
                                     }
                                 }
 
@@ -1634,6 +1683,29 @@ fun CreateVmBottomSheet(
                                                     .fillMaxWidth()
                                                     .testTag("input_port_forward_rules")
                                             )
+                                            Text("1-Tap Port Forward Presets:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                listOf(
+                                                    "+ RDP 3389" to "tcp::3389-:3389",
+                                                    "+ SSH 22" to "tcp::2222-:22",
+                                                    "+ HTTP 80" to "tcp::8080-:80"
+                                                ).forEach { (lbl, rule) ->
+                                                    val active = portForwardRules.contains(rule)
+                                                    FilterChip(
+                                                        selected = active,
+                                                        onClick = {
+                                                            val parts = portForwardRules.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+                                                            if (active) parts.removeAll { it == rule } else parts.add(rule)
+                                                            portForwardRules = parts.joinToString(",")
+                                                        },
+                                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                        colors = snapVmFilterChipColors(tokens),
+                                                        border = snapVmFilterChipBorder(tokens, active),
+                                                        shape = tokens.buttonShape(),
+                                                        modifier = Modifier.testTag("create_portfwd_preset_${rule.substringAfterLast(':')}")
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
 
@@ -1826,7 +1898,8 @@ fun CreateVmBottomSheet(
                                             storageController, nicModel, usbController, hidDeviceMode,
                                             performancePreset, tcgTbSizeMb, diskCacheMode, diskAioMode,
                                             bootloaderMode, bootOrder, bootMenuEnabled, cpuModel, customCliFlags,
-                                            ethernetEnabled, tpm2Enabled, audioDevice, audioBackend
+                                            ethernetEnabled, portForwardRules, tpm2Enabled, audioDevice, audioBackend,
+                                            l2CacheSizeMb, autoWarmResumeEnabled, useUnixSocketVnc
                                         ) {
                                             com.example.data.VirtualMachineEntity(
                                                 name = name.ifBlank { "New VM" },
@@ -1863,8 +1936,14 @@ fun CreateVmBottomSheet(
                                                 audioDevice = audioDevice,
                                                 audioBackend = audioBackend,
                                                 ethernetEnabled = ethernetEnabled,
+                                                portForwardRules = portForwardRules,
                                                 tpm2Enabled = tpm2Enabled,
-                                                customCliFlags = customCliFlags
+                                                customCliFlags = customCliFlags,
+                                                l2CacheSizeMb = l2CacheSizeMb,
+                                                autoWarmResumeEnabled = autoWarmResumeEnabled,
+                                                displayRenderScale = displayRenderScale,
+                                                useUnixSocketVnc = useUnixSocketVnc,
+                                                micPassthroughEnabled = micPassthroughEnabled
                                             )
                                         }
                                         val cliString = remember(previewVm, preFlight.capabilities) {

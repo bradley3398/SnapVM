@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,12 +59,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.engine.ConsoleLogLine
+import com.example.engine.QemuCrashDiagnosis
 import kotlin.math.roundToInt
 
 /**
  * Real-time draggable floating Error Monitor Window displayed over a running VM so the user can
  * inspect QEMU stderr, EGL/VirGL 3D init errors, QMP errors, and VNC faults live without leaving
- * the VM screen.
+ * the VM screen — plus 1-tap Smart Crash Auto-Fix & Relaunch when QEMU exits non-zero.
  */
 @Composable
 fun VmFloatingErrorWindow(
@@ -72,6 +75,8 @@ fun VmFloatingErrorWindow(
     onOpenFullLog: () -> Unit,
     onCopyReport: () -> Unit,
     onDismiss: () -> Unit,
+    crashDiagnosis: QemuCrashDiagnosis? = null,
+    onAutoFixAndRelaunch: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var offsetX by remember(vmName) { mutableFloatStateOf(0f) }
@@ -84,7 +89,7 @@ fun VmFloatingErrorWindow(
         }
     }
 
-    val hasCritical = errors.any {
+    val hasCritical = crashDiagnosis != null || errors.any {
         it.stream == "EGL_ERR" || it.stream == "VNC_ERR" ||
             it.text.contains("error", ignoreCase = true) ||
             it.text.contains("fail", ignoreCase = true)
@@ -181,6 +186,64 @@ fun VmFloatingErrorWindow(
                         tint = Color.White,
                         modifier = Modifier.size(16.dp)
                     )
+                }
+            }
+
+            // Smart Crash Diagnosis & 1-Tap Auto-Fix Banner
+            if (crashDiagnosis != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0x44EF4444))
+                        .border(1.dp, Color(0xAAFF5252), RoundedCornerShape(10.dp))
+                        .padding(10.dp)
+                        .testTag("crash_diagnosis_banner"),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "SMART DIAGNOSIS: ${crashDiagnosis.category.title}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFFCA5A5)
+                    )
+                    Text(
+                        text = crashDiagnosis.summary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White
+                    )
+                    Text(
+                        text = crashDiagnosis.rootCauseLine,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = Color(0xFFCBD5E1),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (onAutoFixAndRelaunch != null) {
+                        Button(
+                            onClick = onAutoFixAndRelaunch,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF10B981),
+                                contentColor = Color(0xFF041410)
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("crash_auto_fix_button")
+                        ) {
+                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = crashDiagnosis.category.autoFixLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
 

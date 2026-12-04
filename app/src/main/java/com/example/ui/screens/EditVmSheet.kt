@@ -80,9 +80,15 @@ import com.example.data.VirtualMachineEntity
 import com.example.engine.DiskImageInfo
 import com.example.engine.DiskImageParser
 import com.example.engine.HostSystemSpecs
+import com.example.engine.LinuxCloudInitConfig
 import com.example.engine.QemuCommandBuilder
 import com.example.engine.QemuPreFlightStatus
+import com.example.engine.RemoteHttpIsoValidator
 import com.example.engine.VirtualizationEngineType
+import com.example.engine.VmStartupChime
+import com.example.engine.WindowsUnattendedConfig
+import com.example.ui.components.LinuxCloudInitWizardDialog
+import com.example.ui.components.WindowsUnattendedWizardDialog
 import com.example.ui.theme.LocalSnapVmThemeTokens
 import com.example.ui.theme.SnapVmWindowHeaderStrip
 import com.example.ui.theme.buttonShape
@@ -129,6 +135,10 @@ fun EditVmBottomSheet(
     onEjectIsoClick: (VirtualMachineEntity) -> Unit,
     onMountDiskClick: (VirtualMachineEntity) -> Unit,
     onSelectLocalDiskClick: (VirtualMachineEntity, DiskImageInfo) -> Unit,
+    onGenerateWindowsUnattendedIso: (WindowsUnattendedConfig, (String) -> Unit) -> Unit = { _, _ -> },
+    onGenerateLinuxCloudInitIso: (LinuxCloudInitConfig, (String) -> Unit) -> Unit = { _, _ -> },
+    onResetUefiNvram: (Int) -> Unit = {},
+    onRecommendHardware: (osFamily: String, architecture: String) -> Triple<Int, Int, String>? = { _, _ -> null },
     onDismiss: () -> Unit,
     onSave: (VirtualMachineEntity) -> Unit
 ) {
@@ -195,6 +205,45 @@ fun EditVmBottomSheet(
     var hyperVEnlightenments by remember(vm.id) { mutableStateOf(vm.hyperVEnlightenments) }
     var cpuExtraFlags by remember(vm.id) { mutableStateOf(vm.cpuExtraFlags) }
     var customFlags by remember(vm.id) { mutableStateOf(vm.customCliFlags) }
+    var l2CacheSizeMb by remember(vm.id) { mutableIntStateOf(vm.l2CacheSizeMb) }
+    var autoWarmResumeEnabled by remember(vm.id) { mutableStateOf(vm.autoWarmResumeEnabled) }
+    var displayRenderScale by remember(vm.id) { mutableFloatStateOf(vm.displayRenderScale) }
+    var useUnixSocketVnc by remember(vm.id) { mutableStateOf(vm.useUnixSocketVnc) }
+    var micPassthroughEnabled by remember(vm.id) { mutableStateOf(vm.micPassthroughEnabled) }
+    // Master Upgrade + Omega + Titan + QEMU 11.1 fields
+    var arm64VectorMode by remember(vm.id) { mutableStateOf(vm.arm64VectorMode) }
+    var arm32CompatMode by remember(vm.id) { mutableStateOf(vm.arm64Aarch64Off) }
+    var experimentalGicV5 by remember(vm.id) { mutableStateOf(vm.experimentalGicV5) }
+    var useMemfdBackend by remember(vm.id) { mutableStateOf(vm.useMemfdBackend) }
+    var ufsWriteBoosterEnabled by remember(vm.id) { mutableStateOf(vm.ufsWriteBoosterEnabled) }
+    var ufsHidEnabled by remember(vm.id) { mutableStateOf(vm.ufsHidEnabled) }
+    var nfsDiskUrl by remember(vm.id) { mutableStateOf(vm.nfsDiskUrl ?: "") }
+    var nativeContextGpuEnabled by remember(vm.id) { mutableStateOf(vm.nativeContextGpuEnabled) }
+    var useCustomTurnipDriver by remember(vm.id) { mutableStateOf(vm.useCustomTurnipDriver) }
+    var virtualDisplayCount by remember(vm.id) { mutableIntStateOf(vm.virtualDisplayCount) }
+    var remoteIsoUrl by remember(vm.id) { mutableStateOf(vm.remoteIsoUrl ?: "") }
+    var remoteIsoValidationMsg by remember(vm.id) { mutableStateOf<String?>(null) }
+    var unattendedIsoPath by remember(vm.id) { mutableStateOf(vm.unattendedIsoPath) }
+    var cloudInitIsoPath by remember(vm.id) { mutableStateOf(vm.cloudInitIsoPath) }
+    var arm64ShimPath by remember(vm.id) { mutableStateOf(vm.arm64ShimPath ?: "") }
+    var bootSplashImagePath by remember(vm.id) { mutableStateOf(vm.bootSplashImagePath ?: "") }
+    var networkProfile by remember(vm.id) { mutableStateOf(vm.networkProfile) }
+    var adBlockDnsEnabled by remember(vm.id) { mutableStateOf(vm.adBlockDnsEnabled) }
+    var pcapCaptureEnabled by remember(vm.id) { mutableStateOf(vm.pcapCaptureEnabled) }
+    var rtcDriftfixSlew by remember(vm.id) { mutableStateOf(vm.rtcDriftfixSlew) }
+    var dynamicMonitorQmpObject by remember(vm.id) { mutableStateOf(vm.dynamicMonitorQmpObject) }
+    var vmcoreinfoEnabled by remember(vm.id) { mutableStateOf(vm.vmcoreinfoEnabled) }
+    var autoCheckpointOnBoot by remember(vm.id) { mutableStateOf(vm.autoCheckpointOnBoot) }
+    var vmFolderTag by remember(vm.id) { mutableStateOf(vm.vmFolderTag) }
+    var startupChimeId by remember(vm.id) { mutableStateOf(vm.startupChimeId) }
+    var biometricLocked by remember(vm.id) { mutableStateOf(vm.biometricLocked) }
+    var scheduleEnabled by remember(vm.id) { mutableStateOf(vm.scheduleEnabled) }
+    var scheduleStartHour by remember(vm.id) { mutableIntStateOf(vm.scheduledBootHour) }
+    var scheduleStopHour by remember(vm.id) { mutableIntStateOf(vm.scheduledStopHour) }
+    var scheduleChargerOnly by remember(vm.id) { mutableStateOf(vm.chargerOnlyMode) }
+    var pinnedForWidget by remember(vm.id) { mutableStateOf(vm.pinnedForWidget) }
+    var showWindowsUnattendedDialog by remember { mutableStateOf(false) }
+    var showLinuxCloudInitDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(
         vm.driverIsoUri,
@@ -257,6 +306,11 @@ fun EditVmBottomSheet(
         hyperVEnlightenments = vm.hyperVEnlightenments
         cpuExtraFlags = vm.cpuExtraFlags
         customFlags = vm.customCliFlags
+        l2CacheSizeMb = vm.l2CacheSizeMb
+        autoWarmResumeEnabled = vm.autoWarmResumeEnabled
+        displayRenderScale = vm.displayRenderScale
+        useUnixSocketVnc = vm.useUnixSocketVnc
+        micPassthroughEnabled = vm.micPassthroughEnabled
     }
 
     fun buildUpdatedVm(): VirtualMachineEntity = vm.copy(
@@ -306,7 +360,42 @@ fun EditVmBottomSheet(
         noHpetOnX86 = noHpetOnX86,
         hyperVEnlightenments = hyperVEnlightenments,
         cpuExtraFlags = cpuExtraFlags,
-        customCliFlags = customFlags
+        customCliFlags = customFlags,
+        l2CacheSizeMb = l2CacheSizeMb,
+        autoWarmResumeEnabled = autoWarmResumeEnabled,
+        displayRenderScale = displayRenderScale,
+        useUnixSocketVnc = useUnixSocketVnc,
+        micPassthroughEnabled = micPassthroughEnabled,
+        arm64VectorMode = arm64VectorMode,
+        arm64Aarch64Off = arm32CompatMode,
+        experimentalGicV5 = experimentalGicV5,
+        useMemfdBackend = useMemfdBackend,
+        ufsWriteBoosterEnabled = ufsWriteBoosterEnabled,
+        ufsHidEnabled = ufsHidEnabled,
+        nfsDiskUrl = nfsDiskUrl.trim().ifBlank { null },
+        nativeContextGpuEnabled = nativeContextGpuEnabled,
+        useCustomTurnipDriver = useCustomTurnipDriver,
+        virtualDisplayCount = virtualDisplayCount,
+        remoteIsoUrl = remoteIsoUrl.trim().ifBlank { null },
+        unattendedIsoPath = unattendedIsoPath,
+        cloudInitIsoPath = cloudInitIsoPath,
+        arm64ShimPath = arm64ShimPath.trim().ifBlank { null },
+        bootSplashImagePath = bootSplashImagePath.trim().ifBlank { null },
+        networkProfile = networkProfile,
+        adBlockDnsEnabled = adBlockDnsEnabled,
+        pcapCaptureEnabled = pcapCaptureEnabled,
+        rtcDriftfixSlew = rtcDriftfixSlew,
+        dynamicMonitorQmpObject = dynamicMonitorQmpObject,
+        vmcoreinfoEnabled = vmcoreinfoEnabled,
+        autoCheckpointOnBoot = autoCheckpointOnBoot,
+        vmFolderTag = vmFolderTag.trim(),
+        startupChimeId = startupChimeId,
+        biometricLocked = biometricLocked,
+        scheduleEnabled = scheduleEnabled,
+        scheduledBootHour = scheduleStartHour,
+        scheduledStopHour = scheduleStopHour,
+        chargerOnlyMode = scheduleChargerOnly,
+        pinnedForWidget = pinnedForWidget
     )
 
     Dialog(
@@ -553,9 +642,131 @@ fun EditVmBottomSheet(
                                                 Text("VirtIO ISO", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
                                             }
                                         }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(
+                                                onClick = { showWindowsUnattendedDialog = true },
+                                                shape = tokens.buttonShape(),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                modifier = Modifier.weight(1f).testTag("edit_vm_windows_unattended_btn")
+                                            ) {
+                                                Text(
+                                                    if (unattendedIsoPath != null) "Win Unattend ✓" else "Win Unattended ISO",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = { showLinuxCloudInitDialog = true },
+                                                shape = tokens.buttonShape(),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                modifier = Modifier.weight(1f).testTag("edit_vm_linux_cloudinit_btn")
+                                            ) {
+                                                Text(
+                                                    if (cloudInitIsoPath != null) "Cloud-Init ✓" else "Linux Cloud-Init",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+
+                                        HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
+                                        Text("Remote HTTP/HTTPS ISO Streaming (No Download Needed):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedTextField(
+                                                value = remoteIsoUrl,
+                                                onValueChange = {
+                                                    remoteIsoUrl = it
+                                                    remoteIsoValidationMsg = null
+                                                },
+                                                label = { Text("https://.../live.iso") },
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1f).testTag("edit_vm_remote_iso_url")
+                                            )
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val validUrl = RemoteHttpIsoValidator.isValidHttpOrHttpsUrl(remoteIsoUrl)
+                                                    remoteIsoValidationMsg = if (!validUrl) {
+                                                        "Enter a valid http:// or https:// ISO URL"
+                                                    } else {
+                                                        "Valid URL • QEMU curl spec ready (requires libcurl in QEMU binary)"
+                                                    }
+                                                },
+                                                shape = tokens.buttonShape(),
+                                                modifier = Modifier.testTag("edit_vm_validate_remote_iso_btn")
+                                            ) {
+                                                Text("Check", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        remoteIsoValidationMsg?.let { msg ->
+                                            Text(msg, style = MaterialTheme.typography.labelSmall, color = tokens.primaryAccent)
+                                        }
+                                    }
+
+                                    CategorySectionCard("Organization, Chime, Vault & Smart Automation", Icons.Default.Tune) {
+                                        OutlinedTextField(
+                                            value = vmFolderTag,
+                                            onValueChange = { vmFolderTag = it },
+                                            label = { Text("Folder / Tag (e.g. Work, Gaming, Linux Lab)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth().testTag("edit_vm_folder_tag_input")
+                                        )
+                                        Text("Retro Boot Startup Chime:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            VmStartupChime.entries.forEach { chime ->
+                                                val sel = startupChimeId == chime.id
+                                                FilterChip(
+                                                    selected = sel,
+                                                    onClick = { startupChimeId = chime.id },
+                                                    label = { Text(chime.label, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, sel),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
+                                        ToggleRow("Auto-Checkpoint Before Boot", autoCheckpointOnBoot) { autoCheckpointOnBoot = it }
+                                        ToggleRow("Biometric / Face Vault Lock", biometricLocked) { biometricLocked = it }
+                                        ToggleRow("Pin to SnapVM Home Widget", pinnedForWidget) { pinnedForWidget = it }
+                                        ToggleRow("Auto-Start / Stop Daily Schedule", scheduleEnabled) { scheduleEnabled = it }
+                                        if (scheduleEnabled) {
+                                            ToggleRow("Only Run Schedule When Plugged Into Charger", scheduleChargerOnly) { scheduleChargerOnly = it }
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedButton(
+                                                    onClick = { scheduleStartHour = (scheduleStartHour + 1) % 24 },
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text("Start: ${String.format("%02d:00", scheduleStartHour)}", style = MaterialTheme.typography.labelSmall) }
+                                                OutlinedButton(
+                                                    onClick = { scheduleStopHour = (scheduleStopHour + 1) % 24 },
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text("Stop: ${String.format("%02d:00", scheduleStopHour)}", style = MaterialTheme.typography.labelSmall) }
+                                            }
+                                        }
                                     }
 
                                     CategorySectionCard("Engine & Target Architecture", Icons.Default.Memory) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                onRecommendHardware(vm.osFamily, architecture)?.let { (recCores, recRam, _) ->
+                                                    cores = recCores.toFloat().coerceIn(1f, maxCores.toFloat())
+                                                    ramMb = recRam.toFloat().coerceIn(256f, maxRamMb.toFloat())
+                                                }
+                                            },
+                                            colors = snapVmTonalButtonColors(tokens),
+                                            shape = tokens.buttonShape(),
+                                            modifier = Modifier.fillMaxWidth().testTag("edit_vm_auto_recommend_hw_btn")
+                                        ) {
+                                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Auto-Recommend Optimal vCPU & RAM for This Phone", style = MaterialTheme.typography.labelSmall)
+                                        }
                                         Text("Virtualization Engine:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             listOf(
@@ -641,6 +852,22 @@ fun EditVmBottomSheet(
                                         ToggleRow("Pin QEMU to Big/Prime CPU Cores", pinPerformanceCores) { pinPerformanceCores = it }
                                         if (architecture == QemuCommandBuilder.ARCH_AARCH64) {
                                             ToggleRow("ARM64 GICv3 Interrupt Controller", gicVersion == 3) { gicVersion = if (it) 3 else 2 }
+                                            ToggleRow("Experimental QEMU 11.1 GICv5 (gic-version=5)", experimentalGicV5) { experimentalGicV5 = it }
+                                            ToggleRow("32-bit ARM Compatibility (aarch64=off)", arm32CompatMode) { arm32CompatMode = it }
+                                            Text("ARM64 Vector Extensions (QEMU 11.1 SVE / SME FP8):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                listOf("OFF" to "Off (Fastest)", "SVE_128" to "SVE 128-bit", "SVE_256" to "SVE 256-bit", "SME_FP8" to "SME + FP8").forEach { (id, lbl) ->
+                                                    val sel = arm64VectorMode == id
+                                                    FilterChip(
+                                                        selected = sel,
+                                                        onClick = { arm64VectorMode = id },
+                                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                        colors = snapVmFilterChipColors(tokens),
+                                                        border = snapVmFilterChipBorder(tokens, sel),
+                                                        shape = tokens.buttonShape()
+                                                    )
+                                                }
+                                            }
                                         } else {
                                             ToggleRow("Disable Legacy HPET Timer (hpet=off)", noHpetOnX86) { noHpetOnX86 = it }
                                             ToggleRow("Windows Hyper-V Enlightenments (hv-time/hv-vapic)", hyperVEnlightenments) { hyperVEnlightenments = it }
@@ -672,6 +899,7 @@ fun EditVmBottomSheet(
                                             )
                                         )
                                         ToggleRow("Preallocate Guest RAM (-mem-prealloc)", ramPreallocEnabled) { ramPreallocEnabled = it }
+                                        ToggleRow("Memory Backend Memfd (memory-backend-memfd)", useMemfdBackend) { useMemfdBackend = it }
                                         ToggleRow("VirtIO Dynamic Memory Balloon", virtioBalloonEnabled) { virtioBalloonEnabled = it }
                                     }
 
@@ -692,6 +920,26 @@ fun EditVmBottomSheet(
                                         }
                                         ToggleRow("VirtIO-RNG Entropy Accelerator", virtioRngEnabled) { virtioRngEnabled = it }
                                         ToggleRow("Host-Synchronized RTC Clock", rtcHostClock) { rtcHostClock = it }
+                                        ToggleRow("RTC Clock Driftfix Slew (driftfix=slew)", rtcDriftfixSlew) { rtcDriftfixSlew = it }
+                                        ToggleRow("Auto Warm-Boot 3s Resume (loadvm)", autoWarmResumeEnabled) { autoWarmResumeEnabled = it }
+                                        ToggleRow("Dynamic QMP Monitor Object (-mon)", dynamicMonitorQmpObject) { dynamicMonitorQmpObject = it }
+                                        ToggleRow("Windows Crash Dump Device (-device vmcoreinfo)", vmcoreinfoEnabled) { vmcoreinfoEnabled = it }
+
+                                        Text("QCOW2 L2 RAM Cache (Stability Lock: writeback+threads):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(0 to "Off (Unsafe)", -1 to "Auto", 8 to "8M", 16 to "16M", 32 to "32M").forEach { (mb, lbl) ->
+                                                val selected = l2CacheSizeMb == mb
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { l2CacheSizeMb = mb },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("edit_l2_cache_chip_$mb")
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -804,7 +1052,18 @@ fun EditVmBottomSheet(
                                         }
                                         ToggleRow("Dedicated IOThread (-object iothread,id=iothread0)", ioThreadEnabled) { ioThreadEnabled = it }
                                         ToggleRow("VirtIO Multi-Queue Block/SCSI", virtioMultiQueue) { virtioMultiQueue = it }
-                                        ToggleRow("VirtIO Sparse TRIM (discard=unmap)", fastTrimDiscard) { fastTrimDiscard = it }
+                                        ToggleRow("Auto-Trim / Reclaim Space (discard=unmap)", fastTrimDiscard) { fastTrimDiscard = it }
+                                        if (storageController == "ufs") {
+                                            ToggleRow("UFS 4.1 Write Booster (write-booster=on)", ufsWriteBoosterEnabled) { ufsWriteBoosterEnabled = it }
+                                            ToggleRow("UFS 4.1 Host Initiated Defrag (hid=on)", ufsHidEnabled) { ufsHidEnabled = it }
+                                        }
+                                        OutlinedTextField(
+                                            value = nfsDiskUrl,
+                                            onValueChange = { nfsDiskUrl = it },
+                                            label = { Text("Optional NFS Network Disk URL (nfs://host/path/disk.qcow2)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth().testTag("edit_vm_nfs_url")
+                                        )
                                     }
                                 }
 
@@ -868,6 +1127,23 @@ fun EditVmBottomSheet(
                                             virgl = it
                                         }
                                         ToggleRow("Mesa Turnip Vulkan + Zink", turnipZink) { turnipZink = it }
+                                        ToggleRow("Use Active Custom Turnip Driver (VK_ICD_FILENAMES)", useCustomTurnipDriver) { useCustomTurnipDriver = it }
+                                        ToggleRow("VirtIO-GPU Native Context (QEMU 11.1)", nativeContextGpuEnabled) { nativeContextGpuEnabled = it }
+                                        Text("Virtual Displays (VirtIO-GPU max_outputs):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(1 to "1 Display", 2 to "2 Displays (Dual Monitor)").forEach { (cnt, lbl) ->
+                                                val sel = virtualDisplayCount == cnt
+                                                FilterChip(
+                                                    selected = sel,
+                                                    onClick = { virtualDisplayCount = cnt },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, sel),
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("edit_virtual_displays_$cnt")
+                                                )
+                                            }
+                                        }
 
                                         Text("Compatible GPUs for $architecture:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -941,6 +1217,23 @@ fun EditVmBottomSheet(
                                                 )
                                             }
                                         }
+
+                                        ToggleRow("Zero-Copy AF_UNIX VNC Socket Transport", useUnixSocketVnc) { useUnixSocketVnc = it }
+                                        Text("Hardware Render Scale:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(1.0f to "1.0x Native", 0.75f to "0.75x Perf").forEach { (sc, lbl) ->
+                                                val selected = kotlin.math.abs(displayRenderScale - sc) < 0.05f
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { displayRenderScale = sc },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("edit_render_scale_${if (sc < 0.9f) "075" else "100"}")
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -999,6 +1292,7 @@ fun EditVmBottomSheet(
                                                 }
                                             }
                                         }
+                                        ToggleRow("Opt-in Host Microphone Bridge (16kHz PCM)", micPassthroughEnabled) { micPassthroughEnabled = it }
                                     }
                                 }
 
@@ -1009,11 +1303,11 @@ fun EditVmBottomSheet(
                                         if (ethernet) {
                                             Text("NIC Adapter Model:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                QemuCommandBuilder.nicModelOptionsForArch(architecture).forEach { (id, lbl) ->
-                                                    val selected = nicModel == id
+                                                QemuCommandBuilder.nicModelOptionsForArch(architecture).forEach { (nicId, lbl) ->
+                                                    val selected = nicModel == nicId
                                                     FilterChip(
                                                         selected = selected,
-                                                        onClick = { nicModel = id },
+                                                        onClick = { nicModel = nicId },
                                                         label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
                                                         colors = snapVmFilterChipColors(tokens),
                                                         border = snapVmFilterChipBorder(tokens, selected),
@@ -1028,6 +1322,50 @@ fun EditVmBottomSheet(
                                                 singleLine = true,
                                                 modifier = Modifier.fillMaxWidth()
                                             )
+                                            Text("1-Tap Port Forward Presets:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                listOf(
+                                                    "+ RDP 3389" to "tcp::3389-:3389",
+                                                    "+ SSH 22" to "tcp::2222-:22",
+                                                    "+ HTTP 80" to "tcp::8080-:80"
+                                                ).forEach { (lbl, rule) ->
+                                                    val active = portForwards.contains(rule)
+                                                    FilterChip(
+                                                        selected = active,
+                                                        onClick = {
+                                                            val parts = portForwards.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+                                                            if (active) parts.removeAll { it == rule } else parts.add(rule)
+                                                            portForwards = parts.joinToString(",")
+                                                        },
+                                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                        colors = snapVmFilterChipColors(tokens),
+                                                        border = snapVmFilterChipBorder(tokens, active),
+                                                        shape = tokens.buttonShape(),
+                                                        modifier = Modifier.testTag("edit_portfwd_preset_${rule.substringAfterLast(':')}")
+                                                    )
+                                                }
+                                            }
+                                            Text("Network Security Profile:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                listOf(
+                                                    "SLIRP_NAT" to "SLIRP NAT (Internet)",
+                                                    "AIR_GAPPED" to "Air-Gapped (restrict=on)",
+                                                    "VM_TO_VM_LAN" to "VM-to-VM LAN (mcast)"
+                                                ).forEach { (id, lbl) ->
+                                                    val sel = networkProfile == id
+                                                    FilterChip(
+                                                        selected = sel,
+                                                        onClick = { networkProfile = id },
+                                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                        colors = snapVmFilterChipColors(tokens),
+                                                        border = snapVmFilterChipBorder(tokens, sel),
+                                                        shape = tokens.buttonShape(),
+                                                        modifier = Modifier.testTag("edit_net_profile_$id")
+                                                    )
+                                                }
+                                            }
+                                            ToggleRow("Ad-Block & Privacy DNS Proxy", adBlockDnsEnabled) { adBlockDnsEnabled = it }
+                                            ToggleRow("Capture Live Traffic to .pcap (filter-dump)", pcapCaptureEnabled) { pcapCaptureEnabled = it }
                                         }
                                     }
                                 }
@@ -1107,8 +1445,31 @@ fun EditVmBottomSheet(
                                                 )
                                             }
                                         }
-                                        ToggleRow("Enable BIOS/UEFI Boot Menu (-boot menu=on)", bootMenuEnabled) { bootMenuEnabled = it }
+                                        ToggleRow("Enable BIOS/UEFI Boot Menu (-boot menu=on,splash-time=5000)", bootMenuEnabled) { bootMenuEnabled = it }
                                         ToggleRow("Virtual TPM 2.0 Module (Windows 11)", tpm2Enabled) { tpm2Enabled = it }
+                                        if (architecture == QemuCommandBuilder.ARCH_AARCH64) {
+                                            OutlinedTextField(
+                                                value = arm64ShimPath,
+                                                onValueChange = { arm64ShimPath = it },
+                                                label = { Text("ARM64 Signed UEFI Shim (-shim path)") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth().testTag("edit_vm_arm64_shim")
+                                            )
+                                        }
+                                        OutlinedTextField(
+                                            value = bootSplashImagePath,
+                                            onValueChange = { bootSplashImagePath = it },
+                                            label = { Text("Custom Boot Splash Logo Path (.bmp / .jpg)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth().testTag("edit_vm_boot_splash")
+                                        )
+                                        OutlinedButton(
+                                            onClick = { onResetUefiNvram(vm.id) },
+                                            shape = tokens.buttonShape(),
+                                            modifier = Modifier.fillMaxWidth().testTag("edit_vm_reset_nvram_btn")
+                                        ) {
+                                            Text("Reset Per-VM UEFI NVRAM (VARS.fd)", maxLines = 1, softWrap = false)
+                                        }
                                     }
                                 }
 
@@ -1195,5 +1556,30 @@ fun EditVmBottomSheet(
                 }
             }
         }
+    }
+
+    if (showWindowsUnattendedDialog) {
+        WindowsUnattendedWizardDialog(
+            architecture = architecture,
+            onGenerate = { cfg ->
+                onGenerateWindowsUnattendedIso(cfg) { isoPath ->
+                    unattendedIsoPath = isoPath
+                }
+                showWindowsUnattendedDialog = false
+            },
+            onDismiss = { showWindowsUnattendedDialog = false }
+        )
+    }
+
+    if (showLinuxCloudInitDialog) {
+        LinuxCloudInitWizardDialog(
+            onGenerate = { cfg ->
+                onGenerateLinuxCloudInitIso(cfg) { isoPath ->
+                    cloudInitIsoPath = isoPath
+                }
+                showLinuxCloudInitDialog = false
+            },
+            onDismiss = { showLinuxCloudInitDialog = false }
+        )
     }
 }

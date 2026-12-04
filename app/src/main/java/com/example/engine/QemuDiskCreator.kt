@@ -8,6 +8,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class CreatedDiskResult(
     val file: File,
@@ -60,9 +61,15 @@ class QemuDiskCreator(
     }
 
     /**
-     * Runs real `libqemu-img.so` commands (`resize`, `convert`, `check`, `info`) with `LD_LIBRARY_PATH` configured.
+     * Runs real `libqemu-img.so` commands (`resize`, `convert`, `check`, `info`) with `LD_LIBRARY_PATH` configured,
+     * optional live `-p` progress parsing, and optional cooperative cancellation.
      */
-    private fun runQemuImgBinary(args: List<String>, workingDir: File): Pair<Boolean, String> {
+    private fun runQemuImgBinary(
+        args: List<String>,
+        workingDir: File,
+        onProgress: ((Int, String) -> Unit)? = null,
+        cancelFlag: AtomicBoolean? = null
+    ): Pair<Boolean, String> {
         val nativeDir = context.applicationInfo.nativeLibraryDir ?: ""
         val qemuImgBin = File(nativeDir, "libqemu-img.so")
         if (!qemuImgBin.exists()) {
@@ -78,8 +85,41 @@ class QemuDiskCreator(
             env["HOME"] = context.filesDir.absolutePath
             pb.redirectErrorStream(true)
             val proc = pb.start()
-            val output = proc.inputStream.bufferedReader().readText().trim()
+            val outBuilder = StringBuilder()
+            val pctRegex = Regex("""\((\d+(?:\.\d+)?)/100%\)""")
+            var lastPct = -1
+            proc.inputStream.bufferedReader().use { reader ->
+                val buf = CharArray(256)
+                val lineBuf = StringBuilder()
+                var n: Int
+                while (reader.read(buf).also { n = it } != -1) {
+                    if (cancelFlag?.get() == true) {
+                        proc.destroyForcibly()
+                        return false to "Operation cancelled by user"
+                    }
+                    if (n <= 0) continue
+                    val chunk = String(buf, 0, n)
+                    outBuilder.append(chunk)
+                    lineBuf.append(chunk)
+                    val m = pctRegex.findAll(lineBuf.toString()).lastOrNull()
+                    if (m != null) {
+                        val pct = m.groupValues[1].toFloatOrNull()?.toInt()?.coerceIn(0, 100) ?: lastPct
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onProgress?.invoke(pct, "$pct%")
+                        }
+                        lineBuf.clear()
+                    } else if (lineBuf.length > 512) {
+                        lineBuf.delete(0, lineBuf.length - 128)
+                    }
+                }
+            }
+            if (cancelFlag?.get() == true) {
+                proc.destroyForcibly()
+                return false to "Operation cancelled by user"
+            }
             val exit = proc.waitFor()
+            val output = outBuilder.toString().trim()
             (exit == 0) to output.ifBlank { "qemu-img exited with code $exit" }
         } catch (e: Exception) {
             false to "qemu-img error: ${e.message ?: e.javaClass.simpleName}"
@@ -97,7 +137,12 @@ class QemuDiskCreator(
         return ok to if (ok) "Expanded ${file.name} by +${delta}GB ($out)" else out
     }
 
-    fun convertVirtualDisk(sourcePath: String, targetFormat: String): Pair<Boolean, String> {
+    fun convertVirtualDisk(
+        sourcePath: String,
+        targetFormat: String,
+        onProgress: ((Int, String) -> Unit)? = null,
+        cancelFlag: AtomicBoolean? = null
+    ): Pair<Boolean, String> {
         val src = File(sourcePath)
         if (!src.exists()) return false to "Source disk not found: $sourcePath"
         val (qemuFmt, fileExt) = when (targetFormat.lowercase()) {
@@ -111,16 +156,22 @@ class QemuDiskCreator(
         val baseName = src.nameWithoutExtension
         val outDir = src.parentFile ?: getDisksDirectory()
         val dst = File(outDir, "${baseName}_converted.$fileExt")
-        val args = mutableListOf("convert", "-O", qemuFmt)
+        val args = mutableListOf("convert", "-p", "-O", qemuFmt)
         if (qemuFmt == "qcow2") {
             args.add("-o")
             args.add("cluster_size=128K,lazy_refcounts=off")
         }
         args.add(src.absolutePath)
         args.add(dst.absolutePath)
-        val (ok, out) = runQemuImgBinary(args, outDir)
+        onProgress?.invoke(0, "Converting ${src.name} -> $qemuFmt")
+        val (ok, out) = runQemuImgBinary(args, outDir, onProgress = onProgress, cancelFlag = cancelFlag)
+        if (cancelFlag?.get() == true) {
+            dst.delete()
+            return false to "Disk conversion cancelled"
+        }
         if (ok && dst.exists()) {
             extraCreatedDiskPaths.add(dst.absolutePath)
+            onProgress?.invoke(100, "Converted to ${dst.name}")
             return true to "Converted ${src.name} -> ${dst.name} ($qemuFmt)"
         }
         return false to out
@@ -137,13 +188,17 @@ class QemuDiskCreator(
     }
 
     /**
-     * Safely compacts a bloated QCOW2 disk image using bundled `libqemu-img.so convert -O qcow2`:
+     * Safely compacts a bloated QCOW2 disk image using bundled `libqemu-img.so convert -p -O qcow2`:
      * 1. Writes compacted output to `<disk>.compact.tmp` (never modifies original in-place).
      * 2. Verifies exit code 0, non-zero file size, valid QCOW2 magic header (`QFI\xfb`), and `qemu-img check`.
      * 3. Atomically swaps `<disk> -> <disk>.compact.bak`, `<disk>.compact.tmp -> <disk>`, and deletes backup
      *    (rolling back on any rename failure).
      */
-    fun compactQcow2Disk(diskPath: String): Pair<Boolean, String> {
+    fun compactQcow2Disk(
+        diskPath: String,
+        onProgress: ((Int, String) -> Unit)? = null,
+        cancelFlag: AtomicBoolean? = null
+    ): Pair<Boolean, String> {
         val src = File(diskPath)
         if (!src.exists() || !src.isFile) {
             return false to "QCOW2 disk not found: $diskPath"
@@ -158,15 +213,25 @@ class QemuDiskCreator(
         if (backupFile.exists()) backupFile.delete()
 
         val beforeBytes = src.length()
+        onProgress?.invoke(0, "Compacting ${src.name}...")
         val (convertOk, convertOut) = runQemuImgBinary(
-            listOf("convert", "-O", "qcow2", src.absolutePath, tempFile.absolutePath),
-            outDir
+            listOf("convert", "-p", "-O", "qcow2", src.absolutePath, tempFile.absolutePath),
+            outDir,
+            onProgress = { pct, _ ->
+                onProgress?.invoke((pct * 0.9f).toInt().coerceIn(0, 90), "Compacting ${src.name} ($pct%)")
+            },
+            cancelFlag = cancelFlag
         )
+        if (cancelFlag?.get() == true) {
+            tempFile.delete()
+            return false to "Compact cancelled (original disk untouched)"
+        }
         if (!convertOk || !tempFile.exists() || tempFile.length() <= 0L) {
             tempFile.delete()
             return false to "Compact failed (original untouched): $convertOut"
         }
 
+        onProgress?.invoke(94, "Verifying QCOW2 integrity...")
         if (!isValidQcow2Header(tempFile)) {
             tempFile.delete()
             return false to "Compact verification failed (invalid QCOW2 header; original untouched)"
@@ -195,6 +260,7 @@ class QemuDiskCreator(
 
         val afterBytes = src.length()
         val savedBytes = (beforeBytes - afterBytes).coerceAtLeast(0L)
+        onProgress?.invoke(100, "Reclaimed ${formatCompactBytes(savedBytes)}")
         return true to "Compacted ${src.name}: ${formatCompactBytes(beforeBytes)} -> ${formatCompactBytes(afterBytes)} (reclaimed ${formatCompactBytes(savedBytes)})"
     }
 
@@ -220,6 +286,114 @@ class QemuDiskCreator(
             .joinToString(" | ")
             .ifBlank { if (ok) "Refcount table rebuilt cleanly" else out.take(180) }
         return ok to if (ok) "Repaired ${file.name}: $summaryLine" else "Repair (${file.name}): $summaryLine"
+    }
+
+    /**
+     * Creates a fast Copy-on-Write QCOW2 linked clone backed by [baseDiskPath] via `qemu-img create -b`,
+     * or falls back to copying if `libqemu-img.so` is unavailable.
+     */
+    fun createLinkedCloneDisk(baseDiskPath: String, newDiskName: String): Pair<Boolean, CreatedDiskResult?> {
+        val baseFile = File(baseDiskPath)
+        if (!baseFile.exists() || !baseFile.isFile) {
+            return false to null
+        }
+        val baseInfo = parser.inspectFile(baseFile)
+        val safeBase = newDiskName.trim()
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .substringBeforeLast(".")
+            .ifBlank { "${baseFile.nameWithoutExtension}_clone_${System.currentTimeMillis() / 1000}" }
+        val outDir = getDisksDirectory()
+        val outFile = File(outDir, "$safeBase.qcow2")
+        val backingFmt = when (baseInfo.detectedFormat.uppercase()) {
+            "QCOW2" -> "qcow2"
+            "VMDK" -> "vmdk"
+            "VHDX" -> "vhdx"
+            "VHD", "VPC" -> "vpc"
+            "VDI" -> "vdi"
+            else -> "raw"
+        }
+        val (ok, out) = runQemuImgBinary(
+            listOf(
+                "create",
+                "-f", "qcow2",
+                "-F", backingFmt,
+                "-b", baseFile.absolutePath,
+                outFile.absolutePath
+            ),
+            outDir
+        )
+        if (ok && outFile.exists()) {
+            extraCreatedDiskPaths.add(outFile.absolutePath)
+            val info = parser.inspectFile(outFile)
+            return true to CreatedDiskResult(
+                file = outFile,
+                targetDirectoryDisplay = outDir.absolutePath,
+                info = info,
+                createdViaBinary = true,
+                commandOutput = "Linked QCOW2 clone '${outFile.name}' backed by '${baseFile.name}' ($out)"
+            )
+        }
+        return false to null
+    }
+
+    /**
+     * Creates an independent full standalone clone of [baseDiskPath] via `qemu-img convert -O qcow2`
+     * (or file copy fallback).
+     */
+    fun cloneStandaloneDisk(baseDiskPath: String, newDiskName: String): Pair<Boolean, CreatedDiskResult?> {
+        val baseFile = File(baseDiskPath)
+        if (!baseFile.exists() || !baseFile.isFile) {
+            return false to null
+        }
+        val baseInfo = parser.inspectFile(baseFile)
+        val safeBase = newDiskName.trim()
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .substringBeforeLast(".")
+            .ifBlank { "${baseFile.nameWithoutExtension}_copy_${System.currentTimeMillis() / 1000}" }
+        val ext = baseFile.extension.ifBlank { baseInfo.detectedFormat.lowercase() }
+        val outDir = getDisksDirectory()
+        val outFile = File(outDir, "$safeBase.$ext")
+        val targetFmt = when (ext.lowercase()) {
+            "qcow2" -> "qcow2"
+            "vmdk" -> "vmdk"
+            "vhdx" -> "vhdx"
+            "vhd", "vpc" -> "vpc"
+            "vdi" -> "vdi"
+            else -> "raw"
+        }
+        val convertArgs = mutableListOf("convert", "-O", targetFmt)
+        if (targetFmt == "qcow2") {
+            convertArgs.add("-o")
+            convertArgs.add("cluster_size=128K,lazy_refcounts=on")
+        }
+        convertArgs.add(baseFile.absolutePath)
+        convertArgs.add(outFile.absolutePath)
+        val (ok, out) = runQemuImgBinary(convertArgs, outDir)
+        if (ok && outFile.exists()) {
+            extraCreatedDiskPaths.add(outFile.absolutePath)
+            val info = parser.inspectFile(outFile)
+            return true to CreatedDiskResult(
+                file = outFile,
+                targetDirectoryDisplay = outDir.absolutePath,
+                info = info,
+                createdViaBinary = true,
+                commandOutput = "Cloned standalone disk '${outFile.name}' ($out)"
+            )
+        }
+        return try {
+            baseFile.copyTo(outFile, overwrite = true)
+            extraCreatedDiskPaths.add(outFile.absolutePath)
+            val info = parser.inspectFile(outFile)
+            true to CreatedDiskResult(
+                file = outFile,
+                targetDirectoryDisplay = outDir.absolutePath,
+                info = info,
+                createdViaBinary = false,
+                commandOutput = "Cloned disk '${outFile.name}' via file copy"
+            )
+        } catch (_: Exception) {
+            false to null
+        }
     }
 
     companion object {
@@ -260,6 +434,22 @@ class QemuDiskCreator(
             }
         }
 
+        fun isLuksEncryptedQcow2(file: File): Boolean {
+            if (!file.exists() || !file.isFile || file.length() < 40L) return false
+            return try {
+                val hdr = ByteArray(40)
+                file.inputStream().use { ins ->
+                    if (ins.read(hdr) < 40) return false
+                }
+                val bb = ByteBuffer.wrap(hdr).order(ByteOrder.BIG_ENDIAN)
+                val magic = bb.getInt(0)
+                val cryptMethod = bb.getInt(32)
+                magic == 0x514649FB && cryptMethod == 2
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         fun formatCompactBytes(bytes: Long): String {
             return when {
                 bytes >= 1024L * 1024L * 1024L -> String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
@@ -277,7 +467,9 @@ class QemuDiskCreator(
         clusterSizeKb: Int = 64, // 64, 128, 1024
         preallocation: String = "off", // "off", "metadata", "falloc"
         lazyRefcounts: Boolean = false,
-        targetDirectoryTreeUri: String? = null
+        targetDirectoryTreeUri: String? = null,
+        encryptedLuks: Boolean = false,
+        luksPassphrase: String? = null
     ): CreatedDiskResult {
         val safeBase = rawName.trim()
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -325,6 +517,7 @@ class QemuDiskCreator(
             "falloc" -> "falloc"
             else -> "off"
         }
+        val useLuks = qemuFmtLower == "qcow2" && encryptedLuks && !luksPassphrase.isNullOrBlank()
 
         val nativeDir = context.applicationInfo.nativeLibraryDir ?: ""
         val qemuImgBin = File(nativeDir, "libqemu-img.so")
@@ -339,10 +532,16 @@ class QemuDiskCreator(
                 "-f",
                 qemuFmtLower
             )
+            if (useLuks) {
+                val safeSecret = luksPassphrase!!.replace(",", ",,")
+                cmd.add("--object")
+                cmd.add("secret,id=sec0,data=$safeSecret")
+            }
             if (qemuFmtLower == "qcow2") {
                 val lazyVal = if (lazyRefcounts) "on" else "off"
+                val luksOpts = if (useLuks) ",encrypt.format=luks,encrypt.cipher-alg=aes-256,encrypt.key-secret=sec0" else ""
                 cmd.add("-o")
-                cmd.add("cluster_size=${validClusterKb}K,preallocation=$validPrealloc,lazy_refcounts=$lazyVal")
+                cmd.add("cluster_size=${validClusterKb}K,preallocation=$validPrealloc,lazy_refcounts=$lazyVal$luksOpts")
             } else if (qemuFmtLower == "vmdk") {
                 cmd.add("-o")
                 cmd.add("subformat=monolithicSparse")

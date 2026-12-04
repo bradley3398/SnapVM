@@ -2,18 +2,23 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -80,9 +85,16 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import android.app.PictureInPictureParams
+import android.content.Intent
+import android.content.res.Configuration
+import android.util.Rational
+import com.example.engine.ExternalDisplayHelper
 import com.example.engine.QemuProcessState
 import com.example.engine.VmAssetId
+import com.example.engine.VmExternalDisplayPresentation
 import com.example.ui.screens.DisksAndSnapshotsScreen
+import com.example.ui.screens.IsolatedVmDisplayCanvas
 import com.example.ui.screens.VmDriversBottomSheet
 import com.example.ui.screens.DisplayAndConsoleScreen
 import com.example.ui.screens.MachinesScreen
@@ -103,17 +115,101 @@ import com.example.viewmodel.AppTab
 import com.example.viewmodel.PickedSafFile
 import com.example.viewmodel.VmManagerViewModel
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+    companion object {
+        const val ACTION_LAUNCH_PINNED_VM = "com.example.ACTION_LAUNCH_PINNED_VM"
+        const val EXTRA_LAUNCH_VM_ID = "extra_launch_vm_id"
+    }
+
     private val vmViewModel: VmManagerViewModel by viewModels()
+    private var isInPipMode by mutableStateOf(false)
+
+    fun authenticateBiometric(title: String, onSuccess: () -> Unit) {
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val canAuth = BiometricManager.from(this).canAuthenticate(authenticators)
+        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+            onSuccess()
+            return
+        }
+        try {
+            val executor = ContextCompat.getMainExecutor(this)
+            val prompt = BiometricPrompt(
+                this,
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        onSuccess()
+                    }
+                }
+            )
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle("Verify device biometric or screen lock to continue")
+                .setAllowedAuthenticators(authenticators)
+                .build()
+            prompt.authenticate(info)
+        } catch (_: Exception) {
+            onSuccess()
+        }
+    }
+
+    fun enterVmPictureInPictureMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val pinnedVmId = intent?.getIntExtra(EXTRA_LAUNCH_VM_ID, -1) ?: -1
+        if (pinnedVmId > 0) {
+            vmViewModel.launchVmById(pinnedVmId)
+        }
         setContent {
             val osTheme by vmViewModel.osTheme.collectAsStateWithLifecycle()
             MyApplicationTheme(osTheme = osTheme) {
-                SnapVmStudioApp(vmViewModel = vmViewModel)
+                SnapVmStudioApp(
+                    vmViewModel = vmViewModel,
+                    isInPipMode = isInPipMode,
+                    onEnterPipMode = { enterVmPictureInPictureMode() },
+                    onAuthenticateBiometric = { title, ok -> authenticateBiometric(title, ok) }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val pinnedVmId = intent.getIntExtra(EXTRA_LAUNCH_VM_ID, -1)
+        if (pinnedVmId > 0) {
+            vmViewModel.launchVmById(pinnedVmId)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipMode = isInPictureInPictureMode
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val state = vmViewModel.processState.value
+        val active = state == QemuProcessState.RUNNING || state == QemuProcessState.STARTING
+        if (active && vmViewModel.selectedTab.value == AppTab.DISPLAY_CONSOLE) {
+            enterVmPictureInPictureMode()
         }
     }
 
@@ -135,7 +231,10 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun SnapVmStudioApp(
-    vmViewModel: VmManagerViewModel = viewModel()
+    vmViewModel: VmManagerViewModel = viewModel(),
+    isInPipMode: Boolean = false,
+    onEnterPipMode: () -> Unit = {},
+    onAuthenticateBiometric: (String, () -> Unit) -> Unit = { _, ok -> ok() }
 ) {
     val context = LocalContext.current
     val virtualMachines by vmViewModel.virtualMachines.collectAsStateWithLifecycle()
@@ -201,6 +300,114 @@ fun SnapVmStudioApp(
     val startVmsMuted by vmViewModel.startVmsMuted.collectAsStateWithLifecycle()
     val hostBenchmarkResult by vmViewModel.hostBenchmarkResult.collectAsStateWithLifecycle()
     val hostBenchmarkRunning by vmViewModel.hostBenchmarkRunning.collectAsStateWithLifecycle()
+    val thermalThrottleEnabled by vmViewModel.thermalThrottleEnabled.collectAsStateWithLifecycle()
+    val thermalThresholdC by vmViewModel.thermalThresholdC.collectAsStateWithLifecycle()
+    val thermalThrottleAction by vmViewModel.thermalThrottleAction.collectAsStateWithLifecycle()
+    val thermalThrottledFps by vmViewModel.thermalThrottledFps.collectAsStateWithLifecycle()
+    val thermalThrottledVcpuCap by vmViewModel.thermalThrottledVcpuCap.collectAsStateWithLifecycle()
+    val thermalThrottleStatus by vmViewModel.thermalThrottleStatus.collectAsStateWithLifecycle()
+    val renderScale by vmViewModel.renderScale.collectAsStateWithLifecycle()
+    val isSandboxSession by vmViewModel.isSandboxSession.collectAsStateWithLifecycle()
+    val shareServerRunning by vmViewModel.shareServerRunning.collectAsStateWithLifecycle()
+    val shareServerGuestUrl by vmViewModel.shareServerGuestUrl.collectAsStateWithLifecycle()
+    val shareServerWebDavPath by vmViewModel.shareServerWebDavPath.collectAsStateWithLifecycle()
+    val shareServerFiles by vmViewModel.shareServerFiles.collectAsStateWithLifecycle()
+    val shareServerRootLabel by vmViewModel.shareServerRootLabel.collectAsStateWithLifecycle()
+    val usbDevices by vmViewModel.usbDevices.collectAsStateWithLifecycle()
+    val micCapturing by vmViewModel.micCapturing.collectAsStateWithLifecycle()
+    val micLevel by vmViewModel.micLevel.collectAsStateWithLifecycle()
+    val externalDisplays by vmViewModel.externalDisplays.collectAsStateWithLifecycle()
+    val isExternalDisplayProjected by vmViewModel.isExternalDisplayProjected.collectAsStateWithLifecycle()
+    val activeExternalDisplayId by vmViewModel.activeExternalDisplayId.collectAsStateWithLifecycle()
+    val box64RunnerOutput by vmViewModel.box64RunnerOutput.collectAsStateWithLifecycle()
+    val customMacros by vmViewModel.customMacros.collectAsStateWithLifecycle()
+    val displayShaderFilter by vmViewModel.displayShaderFilter.collectAsStateWithLifecycle()
+    val arrSyncEnabled by vmViewModel.arrSyncEnabled.collectAsStateWithLifecycle()
+    val hapticsEnabled by vmViewModel.hapticsEnabled.collectAsStateWithLifecycle()
+    val autoSuspendOnLockEnabled by vmViewModel.autoSuspendOnLockEnabled.collectAsStateWithLifecycle()
+    val kioskPinCode by vmViewModel.kioskPinCode.collectAsStateWithLifecycle()
+    val kioskLocked by vmViewModel.kioskLocked.collectAsStateWithLifecycle()
+    val activeMonitorIndex by vmViewModel.activeMonitorIndex.collectAsStateWithLifecycle()
+    val activeSlotIndex by vmViewModel.activeSlotIndex.collectAsStateWithLifecycle()
+    val secondaryProcessState by vmViewModel.secondaryProcessState.collectAsStateWithLifecycle()
+    val secondaryActiveVmName by vmViewModel.secondaryActiveVmName.collectAsStateWithLifecycle()
+    val crashDiagnosis by vmViewModel.crashDiagnosis.collectAsStateWithLifecycle()
+    val audioVolume by vmViewModel.audioVolume.collectAsStateWithLifecycle()
+    val audioLatencyMode by vmViewModel.audioLatencyMode.collectAsStateWithLifecycle()
+    val pttMicActive by vmViewModel.pttMicActive.collectAsStateWithLifecycle()
+    val batteryState by vmViewModel.batteryState.collectAsStateWithLifecycle()
+    val webcamState by vmViewModel.webcamState.collectAsStateWithLifecycle()
+    val lanStreamState by vmViewModel.lanStreamState.collectAsStateWithLifecycle()
+    val isRecordingVm by vmViewModel.isRecordingVm.collectAsStateWithLifecycle()
+    val recordingElapsedSeconds by vmViewModel.recordingElapsedSeconds.collectAsStateWithLifecycle()
+    val hostGpuProbe by vmViewModel.hostGpuProbe.collectAsStateWithLifecycle()
+    val installedTurnipDrivers by vmViewModel.installedTurnipDrivers.collectAsStateWithLifecycle()
+    val activeTurnipDriverId by vmViewModel.activeTurnipDriverId.collectAsStateWithLifecycle()
+    val turnipTuDebugSysmem by vmViewModel.turnipTuDebugSysmem.collectAsStateWithLifecycle()
+    val turnipAutoInstallBusy by vmViewModel.turnipAutoInstallBusy.collectAsStateWithLifecycle()
+    val lastOcrResult by vmViewModel.lastOcrResult.collectAsStateWithLifecycle()
+    val lastBenchmarkCard by vmViewModel.lastBenchmarkCard.collectAsStateWithLifecycle()
+
+    if (isInPipMode) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            IsolatedVmDisplayCanvas(
+                useNativeSurfaceRenderer = useNativeSurfaceRenderer,
+                vncClient = vmViewModel.displayVncClient,
+                vncTargetFps = vncTargetFps,
+                renderScale = renderScale,
+                scalingMode = scalingMode,
+                cursorMode = cursorMode,
+                trackpadX = 0f,
+                trackpadY = 0f,
+                trackpadDraggingButton = false,
+                vncActiveButtonMask = vncActiveButtonMask,
+                displayShaderFilter = displayShaderFilter,
+                arrSyncEnabled = arrSyncEnabled
+            )
+        }
+        return
+    }
+
+    var activePresentation by remember { mutableStateOf<VmExternalDisplayPresentation?>(null) }
+    DisposableEffect(isExternalDisplayProjected, activeExternalDisplayId, context) {
+        var presentation: VmExternalDisplayPresentation? = null
+        val targetDisplayId = activeExternalDisplayId
+        if (isExternalDisplayProjected && targetDisplayId != null) {
+            val extDisplay = ExternalDisplayHelper.findDisplayById(context, targetDisplayId)
+            val activityCtx = (context as? Activity) ?: context
+            if (extDisplay != null) {
+                presentation = VmExternalDisplayPresentation(
+                    outerContext = activityCtx,
+                    display = extDisplay,
+                    vncClient = vmViewModel.displayVncClient,
+                    targetFps = vncTargetFps,
+                    renderScale = renderScale
+                ).also {
+                    try {
+                        it.show()
+                    } catch (_: Exception) {
+                    }
+                }
+                activePresentation = presentation
+            }
+        }
+        onDispose {
+            try {
+                presentation?.dismiss()
+            } catch (_: Exception) {
+            }
+            if (activePresentation == presentation) {
+                activePresentation = null
+            }
+        }
+    }
+    LaunchedEffect(vncTargetFps, renderScale, activePresentation) {
+        activePresentation?.updateDisplaySettings(vncTargetFps, renderScale)
+    }
 
     var openCreateVmFromSetup by remember { mutableStateOf(false) }
     var driversSheetVmId by remember { mutableStateOf<Int?>(null) }
@@ -244,8 +451,8 @@ fun SnapVmStudioApp(
         }
     }
 
-    // Request Android Sustained Performance Mode, Keep Screen On + up to 120 Hz Display Refresh Rate while VM is active
-    DisposableEffect(processState, vncTargetFps, keepScreenOnWhenVmActive, sustainedPerformanceMode, context) {
+    // Request Android Sustained Performance Mode, Keep Screen On + ARR/120 Hz Display Refresh Rate while VM is active
+    DisposableEffect(processState, vncTargetFps, arrSyncEnabled, keepScreenOnWhenVmActive, sustainedPerformanceMode, context) {
         val window = (context as? Activity)?.window
         val vmActive = processState == QemuProcessState.RUNNING || processState == QemuProcessState.STARTING
         if (window != null) {
@@ -258,6 +465,12 @@ fun SnapVmStudioApp(
         if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
                 window.setSustainedPerformanceMode(vmActive && sustainedPerformanceMode)
+            } catch (_: Exception) {
+            }
+        }
+        if (window != null && Build.VERSION.SDK_INT >= 35) {
+            try {
+                window.isFrameRatePowerSavingsBalanced = arrSyncEnabled
             } catch (_: Exception) {
             }
         }
@@ -391,16 +604,72 @@ fun SnapVmStudioApp(
         }
     }
 
+    val cloudConfigExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) vmViewModel.exportCloudConfigBackupToUri(uri)
+    }
+
+    val cloudConfigImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) vmViewModel.importCloudConfigBackupFromUri(uri)
+    }
+
+    val customTurnipPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) vmViewModel.importCustomTurnipDriver(uri)
+    }
+
+    val folderToIsoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) vmViewModel.buildIsoFromFolderTree(treeUri, "SNAPVM_DATA")
+    }
+
+    var pendingSafExportTarget by remember { mutableStateOf<Pair<com.example.data.VirtualMachineEntity, Boolean>?>(null) }
+    val snapVmExportSafLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val target = pendingSafExportTarget
+        if (uri != null && target != null) {
+            vmViewModel.exportVmConfigPackage(target.first, target.second, uri)
+        }
+        pendingSafExportTarget = null
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                vmViewModel.ensureVncConnectedIfVmRunning()
+            when (event) {
+                Lifecycle.Event.ON_START -> vmViewModel.onHostAppBackgroundChanged(false)
+                Lifecycle.Event.ON_RESUME -> vmViewModel.ensureVncConnectedIfVmRunning()
+                Lifecycle.Event.ON_STOP -> vmViewModel.onHostAppBackgroundChanged(true)
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(context) {
+        val screenOffReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                    vmViewModel.onHostScreenLockedOrCall()
+                }
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        ContextCompat.registerReceiver(context, screenOffReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose {
+            try {
+                context.unregisterReceiver(screenOffReceiver)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -632,6 +901,11 @@ fun SnapVmStudioApp(
                                         cpuModel = req.cpuModel,
                                         nativeSpeedMode = req.nativeSpeedMode,
                                         tpm2Enabled = req.tpm2Enabled,
+                                        l2CacheSizeMb = req.l2CacheSizeMb,
+                                        displayRenderScale = req.displayRenderScale,
+                                        useUnixSocketVnc = req.useUnixSocketVnc,
+                                        autoWarmResumeEnabled = req.autoWarmResumeEnabled,
+                                        micPassthroughEnabled = req.micPassthroughEnabled,
                                         customCliFlags = req.customCliFlags,
                                         launchImmediately = req.launchNow
                                     )
@@ -712,7 +986,61 @@ fun SnapVmStudioApp(
                                 vmRuntimeErrors = vmRuntimeErrors,
                                 onClearVmRuntimeErrors = { vmId -> vmViewModel.clearVmRuntimeErrors(vmId) },
                                 onCopyCrashReport = { vmViewModel.copyCrashLogsToClipboard(context) },
-                                onOpenDisplayTab = { vmViewModel.selectTab(AppTab.DISPLAY_CONSOLE) }
+                                onOpenDisplayTab = { vmViewModel.selectTab(AppTab.DISPLAY_CONSOLE) },
+                                onLaunchVmOptions = { vm, bypassWarm, sandbox ->
+                                    vmViewModel.launchVm(
+                                        vm = vm,
+                                        bypassWarmBoot = bypassWarm,
+                                        sandboxSnapshotMode = sandbox
+                                    )
+                                },
+                                onClearWarmBootTag = { vm -> vmViewModel.clearWarmBootTag(vm) },
+                                onCloneVmMode = { vm, linked -> vmViewModel.cloneVm(vm, linkedClone = linked) },
+                                onPinShortcut = { vm -> vmViewModel.pinVmShortcutToHome(context, vm) },
+                                onConvertVmDisk = { vm, targetFmt -> vmViewModel.convertVmDiskAndAttach(vm, targetFmt) },
+                                onResizeLocalDisk = { path, addGb -> vmViewModel.resizeLocalDisk(path, addGb) },
+                                onCompactLocalDisk = { path -> vmViewModel.compactLocalQcow2Disk(path) },
+                                onCheckLocalDisk = { path -> vmViewModel.checkLocalDisk(path) },
+                                onRepairLocalDisk = { path -> vmViewModel.repairLocalQcow2Disk(path) },
+                                snapshots = snapshots,
+                                onToggleAutoCheckpoint = { vm, enabled ->
+                                    vmViewModel.updateVm(vm.copy(autoCheckpointOnBoot = enabled))
+                                },
+                                onCreateSnapshotForVm = { vmId, tag, desc ->
+                                    vmViewModel.createSnapshot(vmId, tag, desc)
+                                },
+                                onRestoreSnapshot = { snap -> vmViewModel.restoreSnapshot(snap) },
+                                onDeleteSnapshot = { snap -> vmViewModel.deleteSnapshot(snap) },
+                                onExportSnapVmToDownloads = { vm, includeDisk ->
+                                    vmViewModel.exportVmConfigPackage(vm, includeDiskImage = includeDisk)
+                                },
+                                onExportSnapVmPickSaf = { vm, includeDisk ->
+                                    pendingSafExportTarget = vm to includeDisk
+                                    val safeName = vm.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                    snapVmExportSafLauncher.launch("${safeName}.snapvm")
+                                },
+                                onLaunchVmInSlot2 = { vm -> vmViewModel.launchVmInSecondSlot(vm) },
+                                onLaunchVmWithLuksPassphrase = { vm, pass ->
+                                    vmViewModel.launchVm(vm = vm, luksPassphrase = pass)
+                                },
+                                onAuthenticateBiometric = onAuthenticateBiometric,
+                                onToggleWidgetPin = { vm -> vmViewModel.toggleVmWidgetPin(vm) },
+                                onPauseAssetDownload = { id -> vmViewModel.pauseVmAssetDownload(id) },
+                                onGenerateWindowsUnattendedIso = { cfg, onDone ->
+                                    val targetId = activeVm?.id ?: 0
+                                    vmViewModel.generateWindowsUnattendedIso(targetId, cfg, onDone)
+                                },
+                                onGenerateLinuxCloudInitIso = { cfg, onDone ->
+                                    val targetId = activeVm?.id ?: 0
+                                    vmViewModel.generateLinuxCloudInitIso(targetId, cfg, onDone)
+                                },
+                                onResetUefiNvram = { vmId ->
+                                    virtualMachines.firstOrNull { it.id == vmId }?.let { vmViewModel.resetVmNvram(it) }
+                                },
+                                onRecommendHardware = { osFam, arch ->
+                                    val rec = vmViewModel.recommendHardwareForHost(osFam, arch)
+                                    Triple(rec.cpuCores, rec.ramLimitMb, rec.summaryLine)
+                                }
                             )
                         }
 
@@ -729,15 +1057,21 @@ fun SnapVmStudioApp(
                                 onResetDiskTargetDirectoryClick = {
                                     vmViewModel.resetDiskTargetDirectoryToInternal()
                                 },
-                                onCreateVirtualDisk = { name, fmt, sizeGb, clusterKb, prealloc, lazyRef ->
+                                onCreateVirtualDisk = { name, fmt, sizeGb, clusterKb, prealloc, lazyRef, encryptedLuks, luksPassphrase ->
                                     vmViewModel.createNewVirtualDisk(
                                         name = name,
                                         format = fmt,
                                         sizeGb = sizeGb,
                                         clusterSizeKb = clusterKb,
                                         preallocation = prealloc,
-                                        lazyRefcounts = lazyRef
+                                        lazyRefcounts = lazyRef,
+                                        encryptedLuks = encryptedLuks,
+                                        luksPassphrase = luksPassphrase.takeIf { it.isNotBlank() }
                                     )
+                                },
+                                onLinkedCloneLocalDisk = { basePath ->
+                                    val baseFileName = java.io.File(basePath).nameWithoutExtension
+                                    vmViewModel.createLinkedCloneLocalDisk(basePath, "${baseFileName}_linked_${System.currentTimeMillis() % 10000}")
                                 },
                                 onDeleteLocalDisk = { path ->
                                     vmViewModel.deleteLocalVirtualDisk(path)
@@ -784,72 +1118,16 @@ fun SnapVmStudioApp(
                                 telemetry = processTelemetry,
                                 hostSpecs = hostSpecs,
                                 showNetworkStatus = showNetworkStatus,
-                                onToggleShowNetworkStatus = { vmViewModel.toggleNetworkStatus(it) }
+                                onToggleShowNetworkStatus = { vmViewModel.toggleNetworkStatus(it) },
+                                thermalThrottleStatus = thermalThrottleStatus
                             )
                         }
 
                         AppTab.DISPLAY_CONSOLE -> {
-                            DisplayAndConsoleScreen(
+                            SnapVmDisplayTabHost(
+                                vmViewModel = vmViewModel,
                                 activeVm = activeVm,
-                                processState = processState,
-                                activePid = activePid,
-                                activeCommandLine = activeCommandLine,
-                                consoleLogs = consoleLogs,
-                                vmRuntimeErrors = activeVm?.let { vmRuntimeErrors[it.id] }.orEmpty(),
-                                lastError = lastError,
-                                onClearVmErrors = { activeVm?.let { vmViewModel.clearVmRuntimeErrors(it.id) } },
-                                serialConsoleText = serialConsoleText,
-                                onSendSerialText = { text -> vmViewModel.sendSerialText(text) },
-                                vncConnectionState = vncConnectionState,
-                                vncClient = vmViewModel.displayVncClient,
-                                useNativeSurfaceRenderer = useNativeSurfaceRenderer,
-                                onToggleNativeSurfaceRenderer = { vmViewModel.toggleNativeSurfaceRenderer() },
-                                onOpenExternalDisplay = { mode, port -> vmViewModel.openExternalDisplayClient(context, mode, port) },
-                                vncCurrentFps = vncCurrentFps,
-                                vncTargetFps = vncTargetFps,
-                                vncTurboVideoMode = vncTurboVideoMode,
-                                vncActiveButtonMask = vncActiveButtonMask,
-                                audioStreaming = audioStreaming,
-                                audioMuted = audioMuted,
-                                isImmersiveFullscreen = isImmersiveFullscreen,
-                                scalingMode = scalingMode,
-                                cursorMode = cursorMode,
-                                onToggleFullscreen = { vmViewModel.setImmersiveFullscreen(it) },
-                                onCycleScalingMode = { vmViewModel.cycleScalingMode() },
-                                onToggleCursorMode = { vmViewModel.toggleCursorMode() },
-                                onCycleTargetFps = { vmViewModel.cycleVncTargetFps() },
-                                onToggleTurboVideoMode = { vmViewModel.toggleVncTurboVideoMode() },
-                                onToggleAudioMute = { vmViewModel.toggleAudioMute() },
-                                onPasteClipboardToVm = { vmViewModel.pasteAndroidClipboardToVm(context) },
-                                onTypeClipboardViaQmp = { vmViewModel.typeClipboardViaQmp(context) },
-                                onSendMacro = { macro -> vmViewModel.sendDisplayMacro(macro) },
-                                onQmpBalloonReclaim = { vmViewModel.reclaimGuestRamViaQmpBalloon() },
-                                onQmpWakeup = { vmViewModel.systemWakeupViaQmp() },
-                                liveInspector = liveInspector,
-                                onRefreshLiveInspector = { vmViewModel.refreshLiveInspector() },
-                                onSetGuestNicLink = { up -> vmViewModel.setGuestNicLink(up) },
-                                onInjectGuestNmi = { vmViewModel.injectGuestNmi() },
-                                onConnectVnc = { port -> vmViewModel.connectVnc(port) },
-                                onDisconnectVnc = { vmViewModel.disconnectVnc() },
-                                onSendVncPointer = { mask, x, y -> vmViewModel.sendVncPointer(mask, x, y) },
-                                onSetVncPointerButton = { bit, pressed -> vmViewModel.setVncPointerButtonState(bit, pressed) },
-                                onSendVncKeyWithModifiers = { keysym, ctrl, alt, shift, superWin ->
-                                    vmViewModel.sendVncKeyWithModifiers(keysym, ctrl, alt, shift, superWin)
-                                },
-                                onSendVncKeyRaw = { keysym, down -> vmViewModel.sendVncKey(keysym, down) },
-                                onSendVncText = { text -> vmViewModel.sendVncText(text) },
-                                onSendCtrlAltDel = { vmViewModel.sendVncCtrlAltDel() },
-                                onSendBootAnyKey = { vmViewModel.sendBootAnyKeyPulse() },
-                                onMoveToBackground = {
-                                    vmViewModel.notifyBackgroundRunning()
-                                    (context as? Activity)?.moveTaskToBack(true)
-                                },
-                                onQmpPause = { vmViewModel.pauseActiveVmViaQmp() },
-                                onQmpResume = { vmViewModel.resumeActiveVmViaQmp() },
-                                onQmpReset = { vmViewModel.resetActiveVmViaQmp() },
-                                onQmpAcpiPowerdown = { vmViewModel.acpiPowerdownViaQmp() },
-                                onQmpScreenshot = { vmViewModel.captureVmScreenshotViaQmp() },
-                                onRunCustomHmpCommand = { cmd -> vmViewModel.runCustomHmpCommand(cmd) },
+                                onEnterPipMode = onEnterPipMode,
                                 onHotSwapIsoClick = {
                                     mountTargetVm = activeVm
                                     currentSafTarget = SafPickerTarget.MOUNT_VM_ISO
@@ -862,131 +1140,44 @@ fun SnapVmStudioApp(
                                         safPickerLauncher.launch(arrayOf("*/*"))
                                     }
                                 },
-                                onMountVirtioDriversClick = {
-                                    vmViewModel.mountVirtioDriversIsoForVm(activeVm)
-                                },
                                 onMountDiskClick = {
                                     mountTargetVm = activeVm
                                     currentSafTarget = SafPickerTarget.MOUNT_VM_DISK
                                     safPickerLauncher.launch(arrayOf("*/*"))
-                                },
-                                onRelaunchVmClick = { vmViewModel.relaunchActiveVm() },
-                                snapshots = snapshots,
-                                onSaveSnapshot = { tag ->
-                                    activeVm?.let { vmViewModel.createSnapshot(it.id, tag, "QMP Live Snapshot") }
-                                },
-                                onLoadSnapshot = { snap -> vmViewModel.restoreSnapshot(snap) },
-                                onDeleteSnapshot = { snap -> vmViewModel.deleteSnapshot(snap) },
-                                onEjectIsoClick = { vmViewModel.ejectActiveIsoViaQmp() },
-                                onClearLogs = { vmViewModel.clearConsoleLogs() },
-                                onCopyLogs = { vmViewModel.copyCrashLogsToClipboard(context) },
-                                onShareLogs = { vmViewModel.shareCrashLogs(context) }
+                                }
                             )
                         }
 
                         AppTab.SETUP_ASSETS_LICENSES -> {
-                            ToolsAndSettingsScreen(
-                                selectedSection = toolsHubSection,
-                                onSelectSection = { vmViewModel.setToolsHubSection(it) },
-                                hostSpecs = hostSpecs,
-                                preFlightStatus = preFlightStatus,
-                                onDemandModules = onDemandModules,
-                                managedAssets = managedAssets,
-                                createdLocalDisks = createdLocalDisks,
-                                qemuFileInventory = qemuFileInventory,
-                                storageBreakdown = storageBreakdown,
-                                binaryProbeResults = binaryProbeResults,
-                                binaryProbeRunning = binaryProbeRunning,
-                                localPortProbes = localPortProbes,
-                                qemuImgInfoOutput = qemuImgInfoOutput,
-                                osTheme = osTheme,
-                                showWelcomeOnLaunch = showWelcomeOnLaunch,
-                                keepScreenOnWhenVmActive = keepScreenOnWhenVmActive,
-                                sustainedPerformanceMode = sustainedPerformanceMode,
-                                autoFullscreenOnLaunch = autoFullscreenOnLaunch,
-                                vncTargetFps = vncTargetFps,
-                                vncTurboVideoMode = vncTurboVideoMode,
-                                diskTargetDirectoryName = diskTargetDirectoryName,
-                                onSelectOsTheme = { vmViewModel.setOsTheme(it) },
-                                onSetShowWelcomeOnLaunch = { vmViewModel.setShowWelcomeOnLaunch(it) },
-                                onReopenWelcomeScreen = { vmViewModel.reopenWelcomeScreen() },
-                                onSetKeepScreenOnWhenVmActive = { vmViewModel.setKeepScreenOnWhenVmActive(it) },
-                                onSetSustainedPerformanceMode = { vmViewModel.setSustainedPerformanceMode(it) },
-                                onSetAutoFullscreenOnLaunch = { vmViewModel.setAutoFullscreenOnLaunch(it) },
-                                onSetTargetFps = { vmViewModel.setTargetFpsSetting(it) },
-                                onSetTurboVideo = { vmViewModel.setTurboVideoSetting(it) },
+                            SnapVmToolsTabHost(
+                                vmViewModel = vmViewModel,
                                 onPickDiskTargetDirectoryClick = {
                                     diskTargetDirectoryPickerLauncher.launch(null)
                                 },
-                                onResetDiskTargetDirectoryClick = {
-                                    vmViewModel.resetDiskTargetDirectoryToInternal()
-                                },
-                                onRunBinaryProbes = { vmViewModel.runQemuBinaryProbes() },
-                                onRunLocalPortScan = { vmViewModel.runLocalPortScan() },
-                                onRunQemuImgInfo = { path -> vmViewModel.runQemuImgInfoOnPath(path) },
-                                onReExtractAllQemuFiles = { vmViewModel.reExtractAllQemuFiles() },
-                                onClearSafCache = { vmViewModel.clearSafStagingCache() },
-                                onClearTempFiles = { vmViewModel.clearTempAudioAndScreenshots() },
-                                onExportFullDiagnostic = { ctx -> vmViewModel.exportFullSystemDiagnostic(ctx) },
-                                onRefreshCheck = { vmViewModel.refreshPreFlight() },
-                                onRequestOnDemandModule = { mod ->
-                                    vmViewModel.requestOnDemandEngineModule(mod)
-                                },
-                                onUpdateAssetUrlOrHash = { id, url, sha ->
-                                    vmViewModel.updateAssetUrlOrExpectedSha(id, url, sha)
-                                },
-                                onDownloadAsset = { id ->
-                                    vmViewModel.downloadVmAsset(id)
-                                },
-                                onCancelAssetDownload = { id ->
-                                    vmViewModel.cancelVmAssetDownload(id)
-                                },
-                                onDeleteAsset = { id ->
-                                    vmViewModel.deleteVmAsset(id)
-                                },
-                                cvbiImportProgress = cvbiImportProgress,
                                 onImportCvbiClick = {
                                     currentSafTarget = SafPickerTarget.IMPORT_VECTRAS_CVBI
                                     safPickerLauncher.launch(arrayOf("*/*"))
-                                },
-                                onCreateVmFromAsset = { id, launch ->
-                                    vmViewModel.createQuickVmFromDownloadedAsset(id, launch)
                                 },
                                 onCreateVmClick = {
                                     vmViewModel.selectTab(AppTab.MACHINES)
                                     openCreateVmFromSetup = true
                                 },
-                                savedVms = virtualMachines,
-                                hostBenchmarkResult = hostBenchmarkResult,
-                                hostBenchmarkRunning = hostBenchmarkRunning,
-                                onRunHostBenchmark = { vmViewModel.runHostCpuBenchmark() },
-                                onAutoFixVm = { vm -> vmViewModel.autoOptimizeVm(vm) },
-                                onAutoFixAllVms = { vmViewModel.autoFixAllVms() },
-                                onBoostAllVms = { vmViewModel.boostAllVmsToMaxSpeed() },
-                                onCheckLocalDisk = { path -> vmViewModel.checkLocalDisk(path) },
-                                onCompactLocalDisk = { path -> vmViewModel.compactLocalQcow2Disk(path) },
-                                useNativeSurfaceRenderer = useNativeSurfaceRenderer,
-                                onToggleNativeSurfaceRenderer = { vmViewModel.toggleNativeSurfaceRenderer() },
-                                globalSpeedOverrideEnabled = globalSpeedOverrideEnabled,
-                                globalSpeedProfile = globalSpeedProfile,
-                                globalTcgTbSizeMb = globalTcgTbSizeMb,
-                                globalDiskCacheMode = globalDiskCacheMode,
-                                globalDiskAioMode = globalDiskAioMode,
-                                globalIoThreadEnabled = globalIoThreadEnabled,
-                                globalPinPerformanceCores = globalPinPerformanceCores,
-                                globalFastTrimDiscard = globalFastTrimDiscard,
-                                globalRamPreallocEnabled = globalRamPreallocEnabled,
-                                startVmsMuted = startVmsMuted,
-                                onSetGlobalSpeedOverrideEnabled = { vmViewModel.setGlobalSpeedOverrideEnabled(it) },
-                                onSetGlobalSpeedProfile = { vmViewModel.setGlobalSpeedProfile(it) },
-                                onSetGlobalTcgTbSizeMb = { vmViewModel.setGlobalTcgTbSizeMb(it) },
-                                onSetGlobalDiskCacheMode = { vmViewModel.setGlobalDiskCacheMode(it) },
-                                onSetGlobalDiskAioMode = { vmViewModel.setGlobalDiskAioMode(it) },
-                                onSetGlobalIoThreadEnabled = { vmViewModel.setGlobalIoThreadEnabled(it) },
-                                onSetGlobalPinPerformanceCores = { vmViewModel.setGlobalPinPerformanceCores(it) },
-                                onSetGlobalFastTrimDiscard = { vmViewModel.setGlobalFastTrimDiscard(it) },
-                                onSetGlobalRamPreallocEnabled = { vmViewModel.setGlobalRamPreallocEnabled(it) },
-                                onSetStartVmsMuted = { vmViewModel.setStartVmsMuted(it) }
+                                onImportCustomTurnip = {
+                                    customTurnipPickerLauncher.launch(arrayOf("application/zip", "*/*"))
+                                },
+                                onImportSnapVmClick = {
+                                    currentSafTarget = SafPickerTarget.IMPORT_SNAPVM
+                                    safPickerLauncher.launch(arrayOf("*/*"))
+                                },
+                                onExportCloudConfigBackupClick = {
+                                    cloudConfigExportLauncher.launch("snapvm_cloud_backup.json")
+                                },
+                                onImportCloudConfigBackupClick = {
+                                    cloudConfigImportLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                onBuildFolderToIsoClick = {
+                                    folderToIsoPickerLauncher.launch(null)
+                                }
                             )
                         }
                     }
@@ -1018,6 +1209,441 @@ fun SnapVmStudioApp(
             )
         }
     }
+}
+
+@Composable
+private fun SnapVmDisplayTabHost(
+    vmViewModel: VmManagerViewModel,
+    activeVm: com.example.data.VirtualMachineEntity?,
+    onEnterPipMode: () -> Unit,
+    onHotSwapIsoClick: () -> Unit,
+    onMountDriversIsoClick: () -> Unit,
+    onMountDiskClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val processState by vmViewModel.processState.collectAsStateWithLifecycle()
+    val activePid by vmViewModel.activePid.collectAsStateWithLifecycle()
+    val activeCommandLine by vmViewModel.activeCommandLine.collectAsStateWithLifecycle()
+    val consoleLogs by vmViewModel.consoleLogs.collectAsStateWithLifecycle()
+    val vmRuntimeErrors by vmViewModel.vmRuntimeErrors.collectAsStateWithLifecycle()
+    val lastError by vmViewModel.lastError.collectAsStateWithLifecycle()
+    val serialConsoleText by vmViewModel.serialConsoleText.collectAsStateWithLifecycle()
+    val vncConnectionState by vmViewModel.vncConnectionState.collectAsStateWithLifecycle()
+    val useNativeSurfaceRenderer by vmViewModel.useNativeSurfaceRenderer.collectAsStateWithLifecycle()
+    val vncCurrentFps by vmViewModel.vncCurrentFps.collectAsStateWithLifecycle()
+    val vncTargetFps by vmViewModel.vncTargetFps.collectAsStateWithLifecycle()
+    val vncTurboVideoMode by vmViewModel.vncTurboVideoMode.collectAsStateWithLifecycle()
+    val vncActiveButtonMask by vmViewModel.vncActiveButtonMask.collectAsStateWithLifecycle()
+    val audioStreaming by vmViewModel.audioStreaming.collectAsStateWithLifecycle()
+    val audioMuted by vmViewModel.audioMuted.collectAsStateWithLifecycle()
+    val isImmersiveFullscreen by vmViewModel.isImmersiveFullscreen.collectAsStateWithLifecycle()
+    val scalingMode by vmViewModel.scalingMode.collectAsStateWithLifecycle()
+    val cursorMode by vmViewModel.cursorMode.collectAsStateWithLifecycle()
+    val liveInspector by vmViewModel.liveInspector.collectAsStateWithLifecycle()
+    val snapshots by vmViewModel.snapshots.collectAsStateWithLifecycle()
+    val thermalThrottleStatus by vmViewModel.thermalThrottleStatus.collectAsStateWithLifecycle()
+    val renderScale by vmViewModel.renderScale.collectAsStateWithLifecycle()
+    val isSandboxSession by vmViewModel.isSandboxSession.collectAsStateWithLifecycle()
+    val externalDisplays by vmViewModel.externalDisplays.collectAsStateWithLifecycle()
+    val isExternalDisplayProjected by vmViewModel.isExternalDisplayProjected.collectAsStateWithLifecycle()
+    val shareServerRunning by vmViewModel.shareServerRunning.collectAsStateWithLifecycle()
+    val shareServerGuestUrl by vmViewModel.shareServerGuestUrl.collectAsStateWithLifecycle()
+    val shareServerWebDavPath by vmViewModel.shareServerWebDavPath.collectAsStateWithLifecycle()
+    val shareServerFiles by vmViewModel.shareServerFiles.collectAsStateWithLifecycle()
+    val shareServerRootLabel by vmViewModel.shareServerRootLabel.collectAsStateWithLifecycle()
+    val usbDevices by vmViewModel.usbDevices.collectAsStateWithLifecycle()
+    val micCapturing by vmViewModel.micCapturing.collectAsStateWithLifecycle()
+    val micLevel by vmViewModel.micLevel.collectAsStateWithLifecycle()
+    val customMacros by vmViewModel.customMacros.collectAsStateWithLifecycle()
+    val displayShaderFilter by vmViewModel.displayShaderFilter.collectAsStateWithLifecycle()
+    val arrSyncEnabled by vmViewModel.arrSyncEnabled.collectAsStateWithLifecycle()
+    val hapticsEnabled by vmViewModel.hapticsEnabled.collectAsStateWithLifecycle()
+    val crashDiagnosis by vmViewModel.crashDiagnosis.collectAsStateWithLifecycle()
+    val lanStreamState by vmViewModel.lanStreamState.collectAsStateWithLifecycle()
+    val isRecordingVm by vmViewModel.isRecordingVm.collectAsStateWithLifecycle()
+    val recordingElapsedSeconds by vmViewModel.recordingElapsedSeconds.collectAsStateWithLifecycle()
+    val webcamState by vmViewModel.webcamState.collectAsStateWithLifecycle()
+    val batteryState by vmViewModel.batteryState.collectAsStateWithLifecycle()
+    val lastOcrResult by vmViewModel.lastOcrResult.collectAsStateWithLifecycle()
+    val lastBenchmarkCard by vmViewModel.lastBenchmarkCard.collectAsStateWithLifecycle()
+    val audioVolume by vmViewModel.audioVolume.collectAsStateWithLifecycle()
+    val audioLatencyMode by vmViewModel.audioLatencyMode.collectAsStateWithLifecycle()
+    val pttMicActive by vmViewModel.pttMicActive.collectAsStateWithLifecycle()
+    val kioskLocked by vmViewModel.kioskLocked.collectAsStateWithLifecycle()
+    val activeMonitorIndex by vmViewModel.activeMonitorIndex.collectAsStateWithLifecycle()
+    val activeSlotIndex by vmViewModel.activeSlotIndex.collectAsStateWithLifecycle()
+    val secondaryActiveVmName by vmViewModel.secondaryActiveVmName.collectAsStateWithLifecycle()
+    val secondaryProcessState by vmViewModel.secondaryProcessState.collectAsStateWithLifecycle()
+
+    DisplayAndConsoleScreen(
+        activeVm = activeVm,
+        processState = processState,
+        activePid = activePid,
+        activeCommandLine = activeCommandLine,
+        consoleLogs = consoleLogs,
+        vmRuntimeErrors = activeVm?.let { vmRuntimeErrors[it.id] }.orEmpty(),
+        lastError = lastError,
+        onClearVmErrors = { activeVm?.let { vmViewModel.clearVmRuntimeErrors(it.id) } },
+        serialConsoleText = serialConsoleText,
+        onSendSerialText = { text -> vmViewModel.sendSerialText(text) },
+        vncConnectionState = vncConnectionState,
+        vncClient = vmViewModel.displayVncClient,
+        useNativeSurfaceRenderer = useNativeSurfaceRenderer,
+        onToggleNativeSurfaceRenderer = { vmViewModel.toggleNativeSurfaceRenderer() },
+        onOpenExternalDisplay = { mode, port -> vmViewModel.openExternalDisplayClient(context, mode, port) },
+        vncCurrentFps = vncCurrentFps,
+        vncTargetFps = vncTargetFps,
+        vncTurboVideoMode = vncTurboVideoMode,
+        vncActiveButtonMask = vncActiveButtonMask,
+        audioStreaming = audioStreaming,
+        audioMuted = audioMuted,
+        isImmersiveFullscreen = isImmersiveFullscreen,
+        scalingMode = scalingMode,
+        cursorMode = cursorMode,
+        onToggleFullscreen = { vmViewModel.setImmersiveFullscreen(it) },
+        onCycleScalingMode = { vmViewModel.cycleScalingMode() },
+        onToggleCursorMode = { vmViewModel.toggleCursorMode() },
+        onCycleTargetFps = { vmViewModel.cycleVncTargetFps() },
+        onToggleTurboVideoMode = { vmViewModel.toggleVncTurboVideoMode() },
+        onToggleAudioMute = { vmViewModel.toggleAudioMute() },
+        onPasteClipboardToVm = { vmViewModel.pasteAndroidClipboardToVm(context) },
+        onTypeClipboardViaQmp = { vmViewModel.typeClipboardViaQmp(context) },
+        onSendMacro = { macro -> vmViewModel.sendDisplayMacro(macro) },
+        onQmpBalloonReclaim = { vmViewModel.reclaimGuestRamViaQmpBalloon() },
+        onQmpWakeup = { vmViewModel.systemWakeupViaQmp() },
+        liveInspector = liveInspector,
+        onRefreshLiveInspector = { vmViewModel.refreshLiveInspector() },
+        onSetGuestNicLink = { up -> vmViewModel.setGuestNicLink(up) },
+        onInjectGuestNmi = { vmViewModel.injectGuestNmi() },
+        onConnectVnc = { port -> vmViewModel.connectVnc(port) },
+        onDisconnectVnc = { vmViewModel.disconnectVnc() },
+        onSendVncPointer = { mask, x, y -> vmViewModel.sendVncPointer(mask, x, y) },
+        onSetVncPointerButton = { bit, pressed -> vmViewModel.setVncPointerButtonState(bit, pressed) },
+        onSendVncKeyWithModifiers = { keysym, ctrl, alt, shift, superWin ->
+            vmViewModel.sendVncKeyWithModifiers(keysym, ctrl, alt, shift, superWin)
+        },
+        onSendVncKeyRaw = { keysym, down -> vmViewModel.sendVncKey(keysym, down) },
+        onSendVncText = { text -> vmViewModel.sendVncText(text) },
+        onSendCtrlAltDel = { vmViewModel.sendVncCtrlAltDel() },
+        onSendBootAnyKey = { vmViewModel.sendBootAnyKeyPulse() },
+        onMoveToBackground = {
+            vmViewModel.notifyBackgroundRunning()
+            (context as? Activity)?.moveTaskToBack(true)
+        },
+        onQmpPause = { vmViewModel.pauseActiveVmViaQmp() },
+        onQmpResume = { vmViewModel.resumeActiveVmViaQmp() },
+        onQmpReset = { vmViewModel.resetActiveVmViaQmp() },
+        onQmpAcpiPowerdown = { vmViewModel.acpiPowerdownViaQmp() },
+        onQmpScreenshot = { vmViewModel.captureVmScreenshotViaQmp() },
+        onRunCustomHmpCommand = { cmd -> vmViewModel.runCustomHmpCommand(cmd) },
+        onHotSwapIsoClick = onHotSwapIsoClick,
+        onMountDriversIsoClick = onMountDriversIsoClick,
+        onMountVirtioDriversClick = { vmViewModel.mountVirtioDriversIsoForVm(activeVm) },
+        onMountDiskClick = onMountDiskClick,
+        onRelaunchVmClick = { vmViewModel.relaunchActiveVm() },
+        snapshots = snapshots,
+        onSaveSnapshot = { tag ->
+            activeVm?.let { vmViewModel.createSnapshot(it.id, tag, "QMP Live Snapshot") }
+        },
+        onLoadSnapshot = { snap -> vmViewModel.restoreSnapshot(snap) },
+        onDeleteSnapshot = { snap -> vmViewModel.deleteSnapshot(snap) },
+        onEjectIsoClick = { vmViewModel.ejectActiveIsoViaQmp() },
+        onClearLogs = { vmViewModel.clearConsoleLogs() },
+        onCopyLogs = { vmViewModel.copyCrashLogsToClipboard(context) },
+        onShareLogs = { vmViewModel.shareCrashLogs(context) },
+        thermalThrottleStatus = thermalThrottleStatus,
+        renderScale = renderScale,
+        isSandboxSession = isSandboxSession,
+        onWarmBootSaveExit = { vmViewModel.saveWarmBootAndExit(activeVm) },
+        onCycleRenderScale = {
+            vmViewModel.setRenderScale(if (renderScale < 0.9f) 1.0f else 0.75f)
+        },
+        onEnterPipMode = onEnterPipMode,
+        externalDisplays = externalDisplays,
+        isExternalDisplayProjected = isExternalDisplayProjected,
+        onToggleExternalDisplay = { vmViewModel.toggleExternalDisplayProjection() },
+        onSendRelativePointerDelta = { dx, dy, mask ->
+            vmViewModel.sendRelativePointerDelta(dx, dy, mask)
+        },
+        shareServerRunning = shareServerRunning,
+        shareServerGuestUrl = shareServerGuestUrl,
+        shareServerWebDavPath = shareServerWebDavPath,
+        shareServerFiles = shareServerFiles,
+        shareServerRootLabel = shareServerRootLabel,
+        onStartShareServer = { vmViewModel.startShareServer() },
+        onStopShareServer = { vmViewModel.stopShareServer() },
+        onRefreshShareServer = { vmViewModel.refreshShareServerFiles() },
+        onUploadUriToShareServer = { uri -> vmViewModel.uploadUriToShareServer(uri) },
+        onDeleteShareServerFile = { rel -> vmViewModel.deleteShareServerFile(rel) },
+        usbDevices = usbDevices,
+        micCapturing = micCapturing,
+        micLevel = micLevel,
+        onRefreshUsbDevices = { vmViewModel.refreshUsbDevices() },
+        onRequestUsbPermission = { devId -> vmViewModel.requestUsbPermission(devId) },
+        onSetMicPassthrough = { enabled -> vmViewModel.setMicPassthrough(enabled) },
+        customMacros = customMacros,
+        onAddCustomMacro = { label, combo -> vmViewModel.addCustomMacro(label, combo) },
+        onDeleteCustomMacro = { id -> vmViewModel.deleteCustomMacro(id) },
+        onSendCustomMacro = { macro -> vmViewModel.sendCustomMacro(macro) },
+        displayShaderFilter = displayShaderFilter,
+        onSelectDisplayShaderFilter = { vmViewModel.setDisplayShaderFilter(it) },
+        arrSyncEnabled = arrSyncEnabled,
+        hapticsEnabled = hapticsEnabled,
+        onTriggerKeyHaptic = { vmViewModel.triggerKeyHaptic() },
+        onTriggerGamepadHaptic = { vmViewModel.triggerGamepadHaptic() },
+        crashDiagnosis = crashDiagnosis,
+        onAutoFixAndRelaunch = { vmViewModel.autoFixAndRelaunchVm() },
+        lanRemoteState = lanStreamState,
+        onToggleLanStream = { enabled -> vmViewModel.toggleLanVncStreaming(enabled) },
+        isRecordingVm = isRecordingVm,
+        recordingElapsedSeconds = recordingElapsedSeconds,
+        onToggleRecording = { vmViewModel.toggleLiveRecording() },
+        webcamState = webcamState,
+        onToggleWebcam = {
+            vmViewModel.toggleWebcamBridge(!webcamState.isStreaming, lifecycleOwner)
+        },
+        onSwitchWebcamCamera = { vmViewModel.switchWebcamCamera(lifecycleOwner) },
+        batterySnapshot = batteryState,
+        lastOcrResult = lastOcrResult,
+        onCaptureOcr = { vmViewModel.captureGuestScreenshotAndOcr() },
+        onDismissOcr = { vmViewModel.dismissOcrResult() },
+        lastBenchmarkCard = lastBenchmarkCard,
+        onGenerateBenchmarkCard = { vmViewModel.generateBenchmarkFlexCard() },
+        onDismissBenchmarkCard = { vmViewModel.dismissBenchmarkFlexCard() },
+        audioVolume = audioVolume,
+        audioLatencyMode = audioLatencyMode,
+        pttMicActive = pttMicActive,
+        onAudioVolumeChange = { vmViewModel.setAudioVolume(it) },
+        onAudioLatencyModeChange = { vmViewModel.setAudioLatencyMode(it) },
+        onPttMicChange = { vmViewModel.setPttMicActive(it) },
+        gamepadConfig = remember(activeVm?.gamepadLayoutJson) {
+            com.example.engine.GamepadOverlayConfig.fromJson(activeVm?.gamepadLayoutJson)
+        },
+        onSaveGamepadConfig = { cfg ->
+            activeVm?.let { vmViewModel.saveVmGamepadLayout(it.id, cfg) }
+        },
+        kioskModeLocked = kioskLocked,
+        onLockKiosk = { vmViewModel.lockKioskMode() },
+        onUnlockKiosk = { pin -> vmViewModel.unlockKioskMode(pin) },
+        activeVirtualMonitor = activeMonitorIndex + 1,
+        onSelectVirtualMonitor = { mon1Based -> vmViewModel.selectVirtualMonitor(mon1Based - 1) },
+        activeSlotIndex = activeSlotIndex + 1,
+        secondaryVmName = secondaryActiveVmName,
+        secondaryProcessState = secondaryProcessState,
+        onSwitchVmSlot = { slot1Based -> vmViewModel.switchActiveVmSlot(slot1Based - 1) },
+        onStopSlot2 = { vmViewModel.stopSecondarySlotVm() },
+        onPingGuestAgent = { vmViewModel.pingGuestAgent() },
+        onSyncGuestClock = { vmViewModel.syncGuestAgentClock() },
+        onExportCrashDump = { vmViewModel.exportWindowsCrashDump() }
+    )
+}
+
+@Composable
+private fun SnapVmToolsTabHost(
+    vmViewModel: VmManagerViewModel,
+    onPickDiskTargetDirectoryClick: () -> Unit,
+    onImportCvbiClick: () -> Unit,
+    onCreateVmClick: () -> Unit,
+    onImportCustomTurnip: () -> Unit,
+    onImportSnapVmClick: () -> Unit,
+    onExportCloudConfigBackupClick: () -> Unit,
+    onImportCloudConfigBackupClick: () -> Unit,
+    onBuildFolderToIsoClick: () -> Unit
+) {
+    val toolsHubSection by vmViewModel.toolsHubSection.collectAsStateWithLifecycle()
+    val hostSpecs by vmViewModel.hostSpecs.collectAsStateWithLifecycle()
+    val preFlightStatus by vmViewModel.preFlightStatus.collectAsStateWithLifecycle()
+    val onDemandModules by vmViewModel.onDemandModules.collectAsStateWithLifecycle()
+    val managedAssets by vmViewModel.managedAssets.collectAsStateWithLifecycle()
+    val createdLocalDisks by vmViewModel.createdLocalDisks.collectAsStateWithLifecycle()
+    val qemuFileInventory by vmViewModel.qemuFileInventory.collectAsStateWithLifecycle()
+    val storageBreakdown by vmViewModel.storageBreakdown.collectAsStateWithLifecycle()
+    val binaryProbeResults by vmViewModel.binaryProbeResults.collectAsStateWithLifecycle()
+    val binaryProbeRunning by vmViewModel.binaryProbeRunning.collectAsStateWithLifecycle()
+    val localPortProbes by vmViewModel.localPortProbes.collectAsStateWithLifecycle()
+    val qemuImgInfoOutput by vmViewModel.qemuImgInfoOutput.collectAsStateWithLifecycle()
+    val osTheme by vmViewModel.osTheme.collectAsStateWithLifecycle()
+    val showWelcomeOnLaunch by vmViewModel.showWelcomeOnLaunch.collectAsStateWithLifecycle()
+    val keepScreenOnWhenVmActive by vmViewModel.keepScreenOnWhenVmActive.collectAsStateWithLifecycle()
+    val sustainedPerformanceMode by vmViewModel.sustainedPerformanceMode.collectAsStateWithLifecycle()
+    val autoFullscreenOnLaunch by vmViewModel.autoFullscreenOnLaunch.collectAsStateWithLifecycle()
+    val vncTargetFps by vmViewModel.vncTargetFps.collectAsStateWithLifecycle()
+    val vncTurboVideoMode by vmViewModel.vncTurboVideoMode.collectAsStateWithLifecycle()
+    val diskTargetDirectoryName by vmViewModel.diskTargetDirectoryName.collectAsStateWithLifecycle()
+    val cvbiImportProgress by vmViewModel.cvbiImportProgress.collectAsStateWithLifecycle()
+    val virtualMachines by vmViewModel.virtualMachines.collectAsStateWithLifecycle()
+    val hostBenchmarkResult by vmViewModel.hostBenchmarkResult.collectAsStateWithLifecycle()
+    val hostBenchmarkRunning by vmViewModel.hostBenchmarkRunning.collectAsStateWithLifecycle()
+    val useNativeSurfaceRenderer by vmViewModel.useNativeSurfaceRenderer.collectAsStateWithLifecycle()
+    val globalSpeedOverrideEnabled by vmViewModel.globalSpeedOverrideEnabled.collectAsStateWithLifecycle()
+    val globalSpeedProfile by vmViewModel.globalSpeedProfile.collectAsStateWithLifecycle()
+    val globalTcgTbSizeMb by vmViewModel.globalTcgTbSizeMb.collectAsStateWithLifecycle()
+    val globalDiskCacheMode by vmViewModel.globalDiskCacheMode.collectAsStateWithLifecycle()
+    val globalDiskAioMode by vmViewModel.globalDiskAioMode.collectAsStateWithLifecycle()
+    val globalIoThreadEnabled by vmViewModel.globalIoThreadEnabled.collectAsStateWithLifecycle()
+    val globalPinPerformanceCores by vmViewModel.globalPinPerformanceCores.collectAsStateWithLifecycle()
+    val globalFastTrimDiscard by vmViewModel.globalFastTrimDiscard.collectAsStateWithLifecycle()
+    val globalRamPreallocEnabled by vmViewModel.globalRamPreallocEnabled.collectAsStateWithLifecycle()
+    val startVmsMuted by vmViewModel.startVmsMuted.collectAsStateWithLifecycle()
+    val thermalThrottleEnabled by vmViewModel.thermalThrottleEnabled.collectAsStateWithLifecycle()
+    val thermalThresholdC by vmViewModel.thermalThresholdC.collectAsStateWithLifecycle()
+    val thermalThrottleAction by vmViewModel.thermalThrottleAction.collectAsStateWithLifecycle()
+    val thermalThrottledFps by vmViewModel.thermalThrottledFps.collectAsStateWithLifecycle()
+    val thermalThrottledVcpuCap by vmViewModel.thermalThrottledVcpuCap.collectAsStateWithLifecycle()
+    val thermalThrottleStatus by vmViewModel.thermalThrottleStatus.collectAsStateWithLifecycle()
+    val shareServerRunning by vmViewModel.shareServerRunning.collectAsStateWithLifecycle()
+    val shareServerGuestUrl by vmViewModel.shareServerGuestUrl.collectAsStateWithLifecycle()
+    val shareServerWebDavPath by vmViewModel.shareServerWebDavPath.collectAsStateWithLifecycle()
+    val shareServerFiles by vmViewModel.shareServerFiles.collectAsStateWithLifecycle()
+    val shareServerRootLabel by vmViewModel.shareServerRootLabel.collectAsStateWithLifecycle()
+    val usbDevices by vmViewModel.usbDevices.collectAsStateWithLifecycle()
+    val micCapturing by vmViewModel.micCapturing.collectAsStateWithLifecycle()
+    val micLevel by vmViewModel.micLevel.collectAsStateWithLifecycle()
+    val box64RunnerOutput by vmViewModel.box64RunnerOutput.collectAsStateWithLifecycle()
+    val hostGpuProbe by vmViewModel.hostGpuProbe.collectAsStateWithLifecycle()
+    val installedTurnipDrivers by vmViewModel.installedTurnipDrivers.collectAsStateWithLifecycle()
+    val activeTurnipDriverId by vmViewModel.activeTurnipDriverId.collectAsStateWithLifecycle()
+    val turnipTuDebugSysmem by vmViewModel.turnipTuDebugSysmem.collectAsStateWithLifecycle()
+    val turnipAutoInstallBusy by vmViewModel.turnipAutoInstallBusy.collectAsStateWithLifecycle()
+    val arrSyncEnabled by vmViewModel.arrSyncEnabled.collectAsStateWithLifecycle()
+    val hapticsEnabled by vmViewModel.hapticsEnabled.collectAsStateWithLifecycle()
+    val autoSuspendOnLockEnabled by vmViewModel.autoSuspendOnLockEnabled.collectAsStateWithLifecycle()
+    val kioskPinCode by vmViewModel.kioskPinCode.collectAsStateWithLifecycle()
+
+    ToolsAndSettingsScreen(
+        selectedSection = toolsHubSection,
+        onSelectSection = { vmViewModel.setToolsHubSection(it) },
+        hostSpecs = hostSpecs,
+        preFlightStatus = preFlightStatus,
+        onDemandModules = onDemandModules,
+        managedAssets = managedAssets,
+        createdLocalDisks = createdLocalDisks,
+        qemuFileInventory = qemuFileInventory,
+        storageBreakdown = storageBreakdown,
+        binaryProbeResults = binaryProbeResults,
+        binaryProbeRunning = binaryProbeRunning,
+        localPortProbes = localPortProbes,
+        qemuImgInfoOutput = qemuImgInfoOutput,
+        osTheme = osTheme,
+        showWelcomeOnLaunch = showWelcomeOnLaunch,
+        keepScreenOnWhenVmActive = keepScreenOnWhenVmActive,
+        sustainedPerformanceMode = sustainedPerformanceMode,
+        autoFullscreenOnLaunch = autoFullscreenOnLaunch,
+        vncTargetFps = vncTargetFps,
+        vncTurboVideoMode = vncTurboVideoMode,
+        diskTargetDirectoryName = diskTargetDirectoryName,
+        onSelectOsTheme = { vmViewModel.setOsTheme(it) },
+        onSetShowWelcomeOnLaunch = { vmViewModel.setShowWelcomeOnLaunch(it) },
+        onReopenWelcomeScreen = { vmViewModel.reopenWelcomeScreen() },
+        onSetKeepScreenOnWhenVmActive = { vmViewModel.setKeepScreenOnWhenVmActive(it) },
+        onSetSustainedPerformanceMode = { vmViewModel.setSustainedPerformanceMode(it) },
+        onSetAutoFullscreenOnLaunch = { vmViewModel.setAutoFullscreenOnLaunch(it) },
+        onSetTargetFps = { vmViewModel.setTargetFpsSetting(it) },
+        onSetTurboVideo = { vmViewModel.setTurboVideoSetting(it) },
+        onPickDiskTargetDirectoryClick = onPickDiskTargetDirectoryClick,
+        onResetDiskTargetDirectoryClick = { vmViewModel.resetDiskTargetDirectoryToInternal() },
+        onRunBinaryProbes = { vmViewModel.runQemuBinaryProbes() },
+        onRunLocalPortScan = { vmViewModel.runLocalPortScan() },
+        onRunQemuImgInfo = { path -> vmViewModel.runQemuImgInfoOnPath(path) },
+        onReExtractAllQemuFiles = { vmViewModel.reExtractAllQemuFiles() },
+        onClearSafCache = { vmViewModel.clearSafStagingCache() },
+        onClearTempFiles = { vmViewModel.clearTempAudioAndScreenshots() },
+        onExportFullDiagnostic = { ctx -> vmViewModel.exportFullSystemDiagnostic(ctx) },
+        onRefreshCheck = { vmViewModel.refreshPreFlight() },
+        onRequestOnDemandModule = { mod -> vmViewModel.requestOnDemandEngineModule(mod) },
+        onUpdateAssetUrlOrHash = { id, url, sha -> vmViewModel.updateAssetUrlOrExpectedSha(id, url, sha) },
+        onDownloadAsset = { id -> vmViewModel.downloadVmAsset(id) },
+        onCancelAssetDownload = { id -> vmViewModel.cancelVmAssetDownload(id) },
+        onDeleteAsset = { id -> vmViewModel.deleteVmAsset(id) },
+        cvbiImportProgress = cvbiImportProgress,
+        onImportCvbiClick = onImportCvbiClick,
+        onCreateVmFromAsset = { id, launch -> vmViewModel.createQuickVmFromDownloadedAsset(id, launch) },
+        onCreateVmClick = onCreateVmClick,
+        savedVms = virtualMachines,
+        hostBenchmarkResult = hostBenchmarkResult,
+        hostBenchmarkRunning = hostBenchmarkRunning,
+        onRunHostBenchmark = { vmViewModel.runHostCpuBenchmark() },
+        onAutoFixVm = { vm -> vmViewModel.autoOptimizeVm(vm) },
+        onAutoFixAllVms = { vmViewModel.autoFixAllVms() },
+        onBoostAllVms = { vmViewModel.boostAllVmsToMaxSpeed() },
+        onCheckLocalDisk = { path -> vmViewModel.checkLocalDisk(path) },
+        onCompactLocalDisk = { path -> vmViewModel.compactLocalQcow2Disk(path) },
+        useNativeSurfaceRenderer = useNativeSurfaceRenderer,
+        onToggleNativeSurfaceRenderer = { vmViewModel.toggleNativeSurfaceRenderer() },
+        globalSpeedOverrideEnabled = globalSpeedOverrideEnabled,
+        globalSpeedProfile = globalSpeedProfile,
+        globalTcgTbSizeMb = globalTcgTbSizeMb,
+        globalDiskCacheMode = globalDiskCacheMode,
+        globalDiskAioMode = globalDiskAioMode,
+        globalIoThreadEnabled = globalIoThreadEnabled,
+        globalPinPerformanceCores = globalPinPerformanceCores,
+        globalFastTrimDiscard = globalFastTrimDiscard,
+        globalRamPreallocEnabled = globalRamPreallocEnabled,
+        startVmsMuted = startVmsMuted,
+        onSetGlobalSpeedOverrideEnabled = { vmViewModel.setGlobalSpeedOverrideEnabled(it) },
+        onSetGlobalSpeedProfile = { vmViewModel.setGlobalSpeedProfile(it) },
+        onSetGlobalTcgTbSizeMb = { vmViewModel.setGlobalTcgTbSizeMb(it) },
+        onSetGlobalDiskCacheMode = { vmViewModel.setGlobalDiskCacheMode(it) },
+        onSetGlobalDiskAioMode = { vmViewModel.setGlobalDiskAioMode(it) },
+        onSetGlobalIoThreadEnabled = { vmViewModel.setGlobalIoThreadEnabled(it) },
+        onSetGlobalPinPerformanceCores = { vmViewModel.setGlobalPinPerformanceCores(it) },
+        onSetGlobalFastTrimDiscard = { vmViewModel.setGlobalFastTrimDiscard(it) },
+        onSetGlobalRamPreallocEnabled = { vmViewModel.setGlobalRamPreallocEnabled(it) },
+        onSetStartVmsMuted = { vmViewModel.setStartVmsMuted(it) },
+        thermalThrottleEnabled = thermalThrottleEnabled,
+        thermalThresholdC = thermalThresholdC,
+        thermalThrottleAction = thermalThrottleAction,
+        thermalThrottledFps = thermalThrottledFps,
+        thermalThrottledVcpuCap = thermalThrottledVcpuCap,
+        thermalThrottleStatus = thermalThrottleStatus,
+        onSetThermalThrottleEnabled = { vmViewModel.setThermalThrottleEnabled(it) },
+        onSetThermalThresholdC = { vmViewModel.setThermalThresholdC(it) },
+        onSetThermalThrottleAction = { vmViewModel.setThermalThrottleAction(it) },
+        onSetThermalThrottledFps = { vmViewModel.setThermalThrottledFps(it) },
+        onSetThermalThrottledVcpuCap = { vmViewModel.setThermalThrottledVcpuCap(it) },
+        shareServerRunning = shareServerRunning,
+        shareServerGuestUrl = shareServerGuestUrl,
+        shareServerWebDavPath = shareServerWebDavPath,
+        shareServerFiles = shareServerFiles,
+        shareServerRootLabel = shareServerRootLabel,
+        onStartShareServer = { vmViewModel.startShareServer() },
+        onStopShareServer = { vmViewModel.stopShareServer() },
+        onUploadUriToShareServer = { uri -> vmViewModel.uploadUriToShareServer(uri) },
+        onDeleteShareServerFile = { rel -> vmViewModel.deleteShareServerFile(rel) },
+        usbDevices = usbDevices,
+        micCapturing = micCapturing,
+        micLevel = micLevel,
+        onRefreshUsbDevices = { vmViewModel.refreshUsbDevices() },
+        onRequestUsbPermission = { devId -> vmViewModel.requestUsbPermission(devId) },
+        onSetMicPassthrough = { enabled -> vmViewModel.setMicPassthrough(enabled) },
+        box64RunnerOutput = box64RunnerOutput,
+        onRunBox64QuickElf = { path, args -> vmViewModel.runBox64QuickElf(path, args) },
+        hostGpuProbe = hostGpuProbe,
+        installedTurnipDrivers = installedTurnipDrivers,
+        activeTurnipDriverId = activeTurnipDriverId,
+        turnipTuDebugSysmem = turnipTuDebugSysmem,
+        turnipAutoInstallBusy = turnipAutoInstallBusy,
+        onCheckTurnipUpdates = { vmViewModel.checkForTurnipUpdates() },
+        onImportCustomTurnip = onImportCustomTurnip,
+        onSelectVulkanDriver = { id -> vmViewModel.selectVulkanDriver(id) },
+        onDeleteVulkanDriver = { id -> vmViewModel.deleteVulkanDriver(id) },
+        onSetTuDebugSysmem = { enabled -> vmViewModel.setTuDebugSysmem(enabled) },
+        arrSyncEnabled = arrSyncEnabled,
+        onSetArrSyncEnabled = { vmViewModel.setArrSyncEnabled(it) },
+        hapticsEnabled = hapticsEnabled,
+        onSetHapticsEnabled = { vmViewModel.setHapticsEnabled(it) },
+        autoSuspendOnLockEnabled = autoSuspendOnLockEnabled,
+        onSetAutoSuspendOnLockEnabled = { vmViewModel.setAutoSuspendOnLockEnabled(it) },
+        kioskPin = kioskPinCode,
+        onSetKioskPin = { vmViewModel.setKioskPin(it) },
+        onCleanCacheAndSockets = { vmViewModel.clearCacheAndSockets() },
+        onImportSnapVmClick = onImportSnapVmClick,
+        onExportCloudConfigBackupClick = onExportCloudConfigBackupClick,
+        onImportCloudConfigBackupClick = onImportCloudConfigBackupClick,
+        onBuildFolderToIsoClick = onBuildFolderToIsoClick,
+        onPauseAssetDownload = { id -> vmViewModel.pauseVmAssetDownload(id) }
+    )
 }
 
 @Composable

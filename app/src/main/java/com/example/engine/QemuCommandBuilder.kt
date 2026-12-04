@@ -86,7 +86,8 @@ data class VmConfigurationPreset(
     val cpuModel: String = "AUTO_FAST",
     val audioDevice: String = "intel-hda",
     val audioBackend: String = "android_live",
-    val displayResolution: String = "1280x720"
+    val displayResolution: String = "1280x720",
+    val recommendedL2CacheMb: Int = 0
 )
 
 object QemuCommandBuilder {
@@ -156,9 +157,10 @@ object QemuCommandBuilder {
     )
 
     val GPU_ACCEL_MODES = listOf(
-        "VIRGL_OPENGL_ES" to "VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
+        "VIRGL_OPENGL_ES" to "Standard VirGL 3D (Linux Mesa + Win11 viogpu3d/Triton)",
+        "VIRGL_HOST_BLOBS" to "OpenGL 4.6 Host Blobs (hostmem=2G, blob)",
+        "VULKAN_VENUS" to "Experimental Venus Vulkan 3D (hostmem=2G, blob, venus)",
         "VIRTIO_2D" to "2D High-Res (Win7/Win11 viogpudo)",
-        "VULKAN_VENUS" to "Vulkan Venus 3D (hostmem=2G, blob + venus)",
         "AERO_WDDM_3D" to "Win7 QXL 128MB High-Res + Mesa3D (OpenGL/D3D Apps)",
         "ZINK_TURNIP" to "Mesa Turnip + Zink (Adreno Vulkan -> GL)",
         "RUTABAGA_VULKAN" to "Rutabaga GFXStream Vulkan"
@@ -347,6 +349,7 @@ object QemuCommandBuilder {
         "dc390" to "Tekram DC-390 PCI Fast SCSI",
         "virtio-scsi" to "VirtIO-SCSI Multi-Queue + TRIM (vioscsi)",
         "ide" to "Intel PIIX4 Dual-Channel IDE / PATA",
+        "ufs" to "QEMU 11.1 UFS 4.1 Flash Storage (Write Booster)",
         "sdhci-pci" to "SDHCI PCI SD/eMMC Card Reader",
         "usb-storage" to "USB 3.0 Mass Storage Bot/UASP"
     )
@@ -398,6 +401,8 @@ object QemuCommandBuilder {
         "neoverse-n1" to "ARM Neoverse-N1 (ARMv8.2 Server)",
         "a64fx" to "Fujitsu A64FX (ARMv8.2 SVE High-Throughput)",
         "max" to "QEMU Max ISA Features",
+        "max-v9" to "ARM64 Max ARMv9 ISA (SVE2 / PAuth)",
+        "max-v8" to "ARM64 Max ARMv8 Compat (No SVE/SME — Legacy/32-bit Safe)",
         "GraniteRapids" to "Intel Xeon Granite Rapids (x86_64 AVX-512 Workstation)",
         "SapphireRapids" to "Intel Xeon Sapphire Rapids (x86_64 Server/Desktop)",
         "Icelake-Client" to "Intel Core Ice Lake-Client (x86_64 AVX2)",
@@ -468,7 +473,7 @@ object QemuCommandBuilder {
                 "SNAPDRAGON_8CX_GEN2_SQ2", "RENEGADE_SDM845", "RENEGADE_SM8250_865",
                 "AMPERE_ALTRA", "AUTO_FAST", "cortex-a78ae", "cortex-a76", "cortex-a72",
                 "cortex-a710", "cortex-a57", "cortex-a55", "cortex-a53", "neoverse-v1",
-                "neoverse-n2", "neoverse-n1", "a64fx", "max", "host"
+                "neoverse-n2", "neoverse-n1", "a64fx", "max", "max-v9", "max-v8", "host"
             )
             ARCH_I386 -> setOf(
                 "AUTO_FAST", "X86_ARM64_DYNAREC", "max", "pentium3",
@@ -510,7 +515,7 @@ object QemuCommandBuilder {
         val allowed = when (architecture) {
             ARCH_AARCH64 -> setOf(
                 "virtio-blk", "virtio-scsi", "pvscsi", "nvme",
-                "ahci", "usb-storage", "sdhci-pci"
+                "ahci", "ufs", "usb-storage", "sdhci-pci"
             )
             else -> STORAGE_CONTROLLER_OPTIONS.map { it.first }.toSet()
         }
@@ -695,7 +700,8 @@ object QemuCommandBuilder {
             usbController = "qemu-xhci",
             hidDeviceMode = "USB_TABLET_KBD",
             cpuModel = "SNAPDRAGON_X2_ELITE",
-            audioDevice = "intel-hda"
+            audioDevice = "intel-hda",
+            recommendedL2CacheMb = -1
         ),
         VmConfigurationPreset(
             id = "RENEGADE_WOA_SNAPDRAGON",
@@ -843,7 +849,8 @@ object QemuCommandBuilder {
             usbController = "qemu-xhci",
             hidDeviceMode = "USB_TABLET_KBD",
             cpuModel = "AUTO_FAST",
-            audioDevice = "intel-hda"
+            audioDevice = "intel-hda",
+            recommendedL2CacheMb = -1
         ),
         VmConfigurationPreset(
             id = "WIN7_AERO_3D_X64",
@@ -1105,7 +1112,8 @@ object QemuCommandBuilder {
             cpuModel = "EPYC-Genoa",
             audioDevice = "virtio-sound-pci",
             audioBackend = "android_live",
-            displayResolution = "1280x720"
+            displayResolution = "1280x720",
+            recommendedL2CacheMb = -1
         ),
         VmConfigurationPreset(
             id = "ALMALINUX_9_ARM64_WORKSTATION",
@@ -1306,7 +1314,14 @@ object QemuCommandBuilder {
         availableHostRamMb: Int? = null,
         qemuBinarySupportsEglGl: Boolean = false,
         audioStreamWavPath: String? = null,
-        qemuCapabilities: QemuCapabilities = QemuCapabilities()
+        qemuCapabilities: QemuCapabilities = QemuCapabilities(),
+        vncUnixSocketPath: String? = null,
+        loadVmTag: String? = null,
+        sandboxSnapshotMode: Boolean = false,
+        luksPassphrase: String? = null,
+        lanVncBindAll: Boolean = false,
+        pcapOutputPath: String? = null,
+        adBlockDnsPort: Int? = null
     ): List<String> {
         val binaryPath = File(nativeLibraryDir, binaryFileNameForArch(vm.architecture)).absolutePath
         val args = mutableListOf<String>()
@@ -1337,10 +1352,15 @@ object QemuCommandBuilder {
         }
 
         val maxSafeTbMb = if (availableHostRamMb != null && availableHostRamMb > 768) {
-            val ceiling = if (availableHostRamMb >= 6144) 768 else 512
+            val ceiling = when {
+                availableHostRamMb >= 10240 -> 1536
+                availableHostRamMb >= 8192 -> 1024
+                availableHostRamMb >= 6144 -> 768
+                else -> 512
+            }
             ((availableHostRamMb * 0.18).toInt()).coerceIn(256, ceiling)
         } else {
-            512
+            1024
         }
         val requestedTbMb = if (vm.nativeSpeedMode) vm.tcgTbSizeMb.coerceAtLeast(384) else vm.tcgTbSizeMb
         val tbSize = requestedTbMb.coerceIn(128, maxSafeTbMb)
@@ -1375,12 +1395,14 @@ object QemuCommandBuilder {
         )
         val usesHardwareGlInQemu = effectiveSupportsEglGl &&
             (effectiveGpuMode == "VIRGL_OPENGL_ES" ||
+                effectiveGpuMode == "VIRGL_HOST_BLOBS" ||
                 effectiveGpuMode == "AERO_WDDM_3D" ||
                 effectiveGpuMode == "VULKAN_VENUS" ||
                 effectiveGpuMode == "ZINK_TURNIP" ||
                 effectiveGpuMode == "RUTABAGA_VULKAN")
-        val usesMemfdBacking = (isExplicitVirglCard && (effectiveGpuMode == "VULKAN_VENUS" || effectiveGpuMode == "RUTABAGA_VULKAN")) ||
-            (effectiveSupportsEglGl && (effectiveGpuMode == "VULKAN_VENUS" || effectiveGpuMode == "RUTABAGA_VULKAN"))
+        val usesMemfdBacking = vm.useMemfdBackend ||
+            (isExplicitVirglCard && (effectiveGpuMode == "VIRGL_HOST_BLOBS" || effectiveGpuMode == "VULKAN_VENUS" || effectiveGpuMode == "RUTABAGA_VULKAN")) ||
+            (effectiveSupportsEglGl && (effectiveGpuMode == "VIRGL_HOST_BLOBS" || effectiveGpuMode == "VULKAN_VENUS" || effectiveGpuMode == "RUTABAGA_VULKAN"))
 
         // Native-Speed CPU Model Selection + Qualcomm Snapdragon ARM PC Hardware Profiles
         // Under TCG (!useKvm), ARMv8.2 `cortex-a76` (with LSE atomics, FP16, DotProd) avoids
@@ -1506,7 +1528,21 @@ object QemuCommandBuilder {
             null
         }
 
+        val arm64VectorFlag = if (isArm64 && !useKvm && !vm.arm64Aarch64Off) {
+            when (vm.arm64VectorMode.uppercase()) {
+                "SVE_128" -> "sve=on,sve128=on"
+                "SVE_256" -> "sve=on,sve256=on"
+                "SME_FP8" -> "sve=on,sme=on,fp8=on"
+                else -> ""
+            }
+        } else {
+            ""
+        }
+
         val resolvedBaseCpu = when {
+            isArm64 && !useKvm && vm.arm64Aarch64Off -> "max"
+            isArm64 && !useKvm && arm64VectorFlag.isNotEmpty() -> "max"
+            isArm64 && (vm.cpuModel == "max-v9" || vm.cpuModel == "max-v8") -> "max"
             isWindowsArm64 && !useKvm -> "max"
             useKvm && (vm.cpuModel == "AUTO_FAST" || vm.cpuModel == "host" || snapdragonProfile != null) -> "host"
             snapdragonProfile != null -> snapdragonProfile.tcgCpuModel
@@ -1527,8 +1563,13 @@ object QemuCommandBuilder {
 
         val cleanExtraCpuFlags = vm.cpuExtraFlags.trim().trim(',')
         // On ARM64 TCG: Windows 11 ARM64 uses `-cpu max,pauth-impdef=on` (skips slow crypto PAC traps).
-        // For Linux / other ARM64 guests with `-cpu max`, disable PAuth/SVE/SME for maximum TCG speed.
+        // For Linux / other ARM64 guests with `-cpu max`, disable PAuth/SVE/SME for maximum TCG speed
+        // unless explicit ARM64 SVE/SME/FP8 vector mode is requested.
         val arm64FastFlag = when {
+            isArm64 && !useKvm && vm.arm64Aarch64Off -> "aarch64=off"
+            isArm64 && !useKvm && arm64VectorFlag.isNotEmpty() -> "pauth-impdef=on,$arm64VectorFlag"
+            isArm64 && !useKvm && vm.cpuModel == "max-v8" -> "pauth=off,sve=off,sme=off,lpa2=off"
+            isArm64 && !useKvm && vm.cpuModel == "max-v9" -> "pauth-impdef=on"
             isWindowsArm64 && !useKvm -> "pauth-impdef=on"
             isArm64 && !useKvm && resolvedBaseCpu == "max" && vm.nativeSpeedMode && !cleanExtraCpuFlags.contains("pauth") ->
                 "pauth=off,sve=off,sme=off,lpa2=off"
@@ -1609,6 +1650,7 @@ object QemuCommandBuilder {
             useLegacyPcMachine -> {
                 val pcOpts = StringBuilder("pc")
                 if (vm.noHpetOnX86) pcOpts.append(",hpet=off")
+                if (usesMemfdBacking) pcOpts.append(",memory-backend=mem0")
                 args.add("-machine")
                 args.add(pcOpts.toString())
                 args.add("-cpu")
@@ -1619,7 +1661,11 @@ object QemuCommandBuilder {
                 }
             }
             else -> {
-                val gic = if (isWindowsArm64) 3 else vm.gicVersion.coerceIn(2, 3)
+                val gic = when {
+                    isWindowsArm64 -> 3
+                    vm.experimentalGicV5 -> 5
+                    else -> vm.gicVersion.coerceIn(2, 3)
+                }
                 val virtOpts = StringBuilder("virt,gic-version=$gic,highmem=on")
                 if (gic == 3 && !isWindowsArm64) {
                     virtOpts.append(",its=on")
@@ -1707,15 +1753,34 @@ object QemuCommandBuilder {
         }
         val isLegacyBiosMode = vm.bootloaderMode.startsWith("SEABIOS_") ||
             vm.bootloaderMode in setOf("QBOOT_FAST", "LINUXBOOT_DMA", "MULTIBOOT_DMA", "PVH_DIRECT", "PXE_NETWORK_BOOT")
+        if (vm.nativeSpeedMode &&
+            !isLegacyBiosMode &&
+            !isPreVistaWindows &&
+            vm.hidDeviceMode != "PS2_LEGACY" &&
+            !vm.customCliFlags.contains("-nodefaults")
+        ) {
+            args.add("-nodefaults")
+        }
+        val splashPath = vm.bootSplashImagePath?.trim()?.takeIf { it.isNotEmpty() }
+        val splashSuffix = if (splashPath != null) ",splash=${escapeQemuOpt(splashPath)}" else ""
         if (isX86Family || isLegacyBiosMode) {
             args.add("-boot")
+            val splashTimeMs = if (vm.bootloaderMode.startsWith("UEFI", ignoreCase = true) || splashPath != null) 5000 else 3000
             args.add(
-                if (vm.bootMenuEnabled) "order=$safeBootOrder,menu=on,splash-time=3000"
-                else "order=$safeBootOrder"
+                if (vm.bootMenuEnabled) "order=$safeBootOrder,menu=on,splash-time=$splashTimeMs$splashSuffix"
+                else "order=$safeBootOrder$splashSuffix"
             )
-        } else if (safeBootOrder != "dc" || vm.bootMenuEnabled) {
+        } else if (safeBootOrder != "dc" || vm.bootMenuEnabled || splashPath != null) {
             args.add("-boot")
-            args.add("order=$safeBootOrder")
+            args.add(
+                if (vm.bootMenuEnabled) "order=$safeBootOrder,menu=on,splash-time=5000$splashSuffix"
+                else "order=$safeBootOrder$splashSuffix"
+            )
+        }
+        val shimPath = vm.arm64ShimPath?.trim()?.takeIf { it.isNotEmpty() }
+        if (isArm64 && shimPath != null) {
+            args.add("-shim")
+            args.add(shimPath)
         }
 
         // Direct Linux Kernel Bootloader (-kernel / -initrd / -dtb / -append)
@@ -1852,6 +1917,10 @@ object QemuCommandBuilder {
                 args.add("-device")
                 args.add("dc390,id=dcscsi0")
             }
+            "ufs" -> {
+                args.add("-device")
+                args.add("ufs,id=ufs0")
+            }
             "sdhci-pci" -> {
                 args.add("-device")
                 args.add("sdhci-pci,id=sdhci0")
@@ -1860,11 +1929,24 @@ object QemuCommandBuilder {
 
         val cdBootIdx = if (safeBootOrder.startsWith("d")) 1 else 2
         val diskBootIdx = if (safeBootOrder.startsWith("d")) 2 else 1
-        val primaryIsIso = primaryImagePath.isNotBlank() && vm.primaryImageFormat.equals("ISO", ignoreCase = true)
+        val remoteIsoJsonSpec = vm.remoteIsoUrl
+            ?.takeIf { RemoteHttpIsoValidator.isValidHttpOrHttpsUrl(it) }
+            ?.let { RemoteHttpIsoValidator.buildQemuJsonBlockSpec(it) }
+        val effectivePrimaryPath = if (primaryImagePath.isBlank() && remoteIsoJsonSpec != null) {
+            remoteIsoJsonSpec
+        } else {
+            primaryImagePath
+        }
+        val effectivePrimaryFormat = if (primaryImagePath.isBlank() && remoteIsoJsonSpec != null) {
+            "ISO"
+        } else {
+            vm.primaryImageFormat
+        }
+        val primaryIsIso = effectivePrimaryPath.isNotBlank() && effectivePrimaryFormat.equals("ISO", ignoreCase = true)
 
-        if (primaryImagePath.isNotBlank()) {
-            val safePrimaryPath = escapeQemuOpt(primaryImagePath)
-            when (vm.primaryImageFormat.uppercase()) {
+        if (effectivePrimaryPath.isNotBlank()) {
+            val safePrimaryPath = escapeQemuOpt(effectivePrimaryPath)
+            when (effectivePrimaryFormat.uppercase()) {
                 "ISO" -> {
                     args.add("-drive")
                     args.add("file=$safePrimaryPath,media=cdrom,readonly=on,if=none,id=cd0")
@@ -1902,11 +1984,34 @@ object QemuCommandBuilder {
                         else -> "raw"
                     }
                     val trimSuffix = if (vm.fastTrimDiscard) ",discard=unmap,detect-zeroes=unmap" else ""
+                    val qcow2CacheSuffix = if (fmt == "qcow2") {
+                        resolveQcow2CacheOpts(vm, availableHostRamMb)
+                    } else {
+                        ""
+                    }
+                    // Stability Lock: when QCOW2 L2/refcount caching is active, force writeback + threads
+                    // (never cache=none or aio=native) so Android VFS/SAF FDs stay crash-proof.
+                    val effectiveDriveCache = if (fmt == "qcow2" && qcow2CacheSuffix.isNotEmpty()) {
+                        "writeback"
+                    } else {
+                        safeCacheMode
+                    }
+                    val effectiveDriveAio = if (fmt == "qcow2" && qcow2CacheSuffix.isNotEmpty()) {
+                        "threads"
+                    } else {
+                        safeAioMode
+                    }
+                    val usesLuksSecret = fmt == "qcow2" && vm.luksEncrypted && !luksPassphrase.isNullOrBlank()
+                    if (usesLuksSecret) {
+                        args.add("-object")
+                        args.add("secret,id=disksec0,data=${escapeQemuOpt(luksPassphrase!!)}")
+                    }
+                    val luksSuffix = if (usesLuksSecret) ",encrypt.key-secret=disksec0" else ""
                     args.add("-drive")
                     if (isWindowsArm64 && effectiveStorageCtrl == "nvme") {
-                        args.add("file=$safePrimaryPath,if=none,id=nvme0,format=$fmt,cache=$safeCacheMode,aio=$safeAioMode$trimSuffix")
+                        args.add("file=$safePrimaryPath,if=none,id=nvme0,format=$fmt,cache=$effectiveDriveCache,aio=$effectiveDriveAio$trimSuffix$qcow2CacheSuffix$luksSuffix")
                     } else {
-                        args.add("file=$safePrimaryPath,format=$fmt,if=none,id=drive0,cache=$safeCacheMode,aio=$safeAioMode$trimSuffix")
+                        args.add("file=$safePrimaryPath,format=$fmt,if=none,id=drive0,cache=$effectiveDriveCache,aio=$effectiveDriveAio$trimSuffix$qcow2CacheSuffix$luksSuffix")
                     }
 
                     when (effectiveStorageCtrl) {
@@ -1920,6 +2025,12 @@ object QemuCommandBuilder {
                                 args.add("-device")
                                 args.add("nvme-ns,drive=drive0,bus=nvme0,bootindex=$diskBootIdx")
                             }
+                        }
+                        "ufs" -> {
+                            args.add("-device")
+                            val wbOpt = if (vm.ufsWriteBoosterEnabled) ",write-booster=on" else ""
+                            val hidOpt = if (vm.ufsHidEnabled) ",hid=on" else ""
+                            args.add("ufs-lu,drive=drive0,bus=ufs0,lun=0$wbOpt$hidOpt")
                         }
                         "virtio-scsi" -> {
                             args.add("-device")
@@ -2007,10 +2118,12 @@ object QemuCommandBuilder {
                     args.add("scsi-cd,drive=cdrom0,bus=scsi0.0,id=scsi_cdrom0$bootIdxSuffix")
             }
         }
-        if (!driverIsoPath.isNullOrBlank()) {
+        val effectiveSecondaryIso = driverIsoPath?.takeIf { it.isNotBlank() }
+            ?: if (primaryImagePath.isNotBlank()) remoteIsoJsonSpec else null
+        if (!effectiveSecondaryIso.isNullOrBlank()) {
             val cdDriveId = if (isWindowsArm64) "cd0" else "cdrom0"
             args.add("-drive")
-            args.add("file=${escapeQemuOpt(driverIsoPath)},if=none,id=$cdDriveId,media=cdrom,readonly=on")
+            args.add("file=${escapeQemuOpt(effectiveSecondaryIso)},if=none,id=$cdDriveId,media=cdrom,readonly=on")
             if (isWindowsArm64 && usbBusName != null) {
                 args.add("-device")
                 args.add("usb-storage,bus=$usbBusName,drive=$cdDriveId")
@@ -2023,6 +2136,43 @@ object QemuCommandBuilder {
             appendCdrom0DeviceArg(includeBootIndex = false)
         }
 
+        // Auto-mount Windows Unattended Setup ISO & Linux Cloud-Init `cidata` ISO when generated
+        val unattendPath = vm.unattendedIsoPath?.takeIf { it.isNotBlank() }
+        if (unattendPath != null) {
+            args.add("-drive")
+            args.add("file=${escapeQemuOpt(unattendPath)},if=none,id=unattend_cd0,media=cdrom,readonly=on")
+            args.add("-device")
+            if (isWindowsArm64 && usbBusName != null) {
+                args.add("usb-storage,bus=$usbBusName,drive=unattend_cd0,removable=on")
+            } else if (isX86Family && effectiveStorageCtrl == "ide") {
+                args.add("ide-cd,drive=unattend_cd0")
+            } else {
+                args.add("scsi-cd,drive=unattend_cd0,bus=scsi0.0")
+            }
+        }
+        val cloudInitPath = vm.cloudInitIsoPath?.takeIf { it.isNotBlank() }
+        if (cloudInitPath != null) {
+            args.add("-drive")
+            args.add("file=${escapeQemuOpt(cloudInitPath)},if=none,id=cidata0,media=cdrom,readonly=on")
+            args.add("-device")
+            if (isWindowsArm64 && usbBusName != null) {
+                args.add("usb-storage,bus=$usbBusName,drive=cidata0,removable=on")
+            } else if (isX86Family && effectiveStorageCtrl == "ide") {
+                args.add("ide-cd,drive=cidata0")
+            } else {
+                args.add("scsi-cd,drive=cidata0,bus=scsi0.0")
+            }
+        }
+
+        // Optional NFS Network Disk mount (`nfs://host/export/image.img`)
+        val nfsUrl = vm.nfsDiskUrl?.trim()?.takeIf { it.startsWith("nfs://", ignoreCase = true) }
+        if (nfsUrl != null) {
+            args.add("-drive")
+            args.add("file=${escapeQemuOpt(nfsUrl)},if=none,id=nfs0,format=raw,cache=writeback,aio=threads")
+            args.add("-device")
+            args.add("virtio-blk-pci,drive=nfs0")
+        }
+
         // Virtual Graphics Adapter & 3D Acceleration Pipeline (Crash-Proof Architecture Matching)
         // CRITICAL for Windows 11 ARM64: Windows bootmgfw.efi / winload.efi / BasicDisplay.sys CANNOT
         // flush frames to virtio-gpu-pci after UEFI ExitBootServices() (causes permanent freeze on the
@@ -2031,12 +2181,17 @@ object QemuCommandBuilder {
         val (xres, yres) = parseResolution(vm.displayResolution)
         val requestedVga = vm.vgaCard.ifBlank { if (isWindowsArm64) "ramfb" else if (isArm64) "virtio-gpu-pci" else "virtio-vga" }
         val isAero3dActive = vm.enable3dAcceleration || vm.gpuAccelMode == "AERO_WDDM_3D"
-        val isVirgl3dProfile = (isWindowsArm64 && vm.virglOpenGlEs) || isExplicitVirglCard
+        val isVirgl3dProfile = (isWindowsArm64 && vm.virglOpenGlEs) || isExplicitVirglCard ||
+            (effectiveSupportsEglGl && (effectiveGpuMode == "VIRGL_HOST_BLOBS" || effectiveGpuMode == "VULKAN_VENUS"))
         val isVenusToggleActive = effectiveGpuMode == "VULKAN_VENUS"
+        val isHostBlobsActive = effectiveGpuMode == "VIRGL_HOST_BLOBS"
+        val gpuMaxOutputs = vm.virtualDisplayCount.coerceIn(1, 2)
+        val multiOutOpt = if (gpuMaxOutputs > 1) ",max_outputs=$gpuMaxOutputs" else ""
+        val nativeContextOpt = if (vm.nativeContextGpuEnabled) ",drm-native-context=on" else ""
         var emittedEglHeadlessDisplay = false
 
         if (isVirgl3dProfile) {
-            // Always pass `-vga none` for VirGL / Venus / Rutabaga 3D profiles so no secondary VGA scanout conflicts
+            // Always pass `-vga none` for VirGL / HostBlobs / Venus / Rutabaga 3D profiles so no secondary VGA scanout conflicts
             args.add("-vga")
             args.add("none")
             when {
@@ -2047,10 +2202,15 @@ object QemuCommandBuilder {
                 else -> {
                     val useVgaGlDevice = isX86Family && (requestedVga == "virtio-vga-gl" || requestedVga == "virtio-vga-venus")
                     val glDeviceBase = if (useVgaGlDevice) "virtio-vga-gl" else "virtio-gpu-gl-pci"
-                    val glDeviceArg = if (isVenusToggleActive) {
-                        "$glDeviceBase,id=gpu0,hostmem=2G,blob=true,venus=true,xres=$xres,yres=$yres"
-                    } else {
-                        "$glDeviceBase,id=gpu0,xres=$xres,yres=$yres"
+                    val glDeviceArg = when {
+                        isVenusToggleActive ->
+                            "$glDeviceBase,id=gpu0,hostmem=2G,blob=true,venus=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
+                        isHostBlobsActive ->
+                            "$glDeviceBase,id=gpu0,hostmem=2G,blob=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
+                        vm.nativeContextGpuEnabled ->
+                            "$glDeviceBase,id=gpu0,hostmem=2G,blob=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
+                        else ->
+                            "$glDeviceBase,id=gpu0$multiOutOpt,xres=$xres,yres=$yres"
                     }
                     args.add("-device")
                     args.add(glDeviceArg)
@@ -2064,10 +2224,13 @@ object QemuCommandBuilder {
             args.add("none")
             when {
                 isX86Family && (requestedVga == "virtio-vga-gl" || requestedVga == "virtio-vga-venus") -> {
-                    val vgaGlArg = if (isVenusToggleActive) {
-                        "virtio-vga-gl,id=gpu0,hostmem=2G,blob=true,venus=true,xres=$xres,yres=$yres"
-                    } else {
-                        "virtio-vga-gl,id=gpu0,xres=$xres,yres=$yres"
+                    val vgaGlArg = when {
+                        isVenusToggleActive ->
+                            "virtio-vga-gl,id=gpu0,hostmem=2G,blob=true,venus=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
+                        isHostBlobsActive || vm.nativeContextGpuEnabled ->
+                            "virtio-vga-gl,id=gpu0,hostmem=2G,blob=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
+                        else ->
+                            "virtio-vga-gl,id=gpu0$multiOutOpt,xres=$xres,yres=$yres"
                     }
                     args.add("-device")
                     args.add(vgaGlArg)
@@ -2078,11 +2241,15 @@ object QemuCommandBuilder {
                 }
                 isVenusToggleActive -> {
                     args.add("-device")
-                    args.add("virtio-gpu-gl-pci,id=gpu0,hostmem=2G,blob=true,venus=true,xres=$xres,yres=$yres")
+                    args.add("virtio-gpu-gl-pci,id=gpu0,hostmem=2G,blob=true,venus=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres")
+                }
+                isHostBlobsActive || vm.nativeContextGpuEnabled -> {
+                    args.add("-device")
+                    args.add("virtio-gpu-gl-pci,id=gpu0,hostmem=2G,blob=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres")
                 }
                 else -> {
                     args.add("-device")
-                    args.add("virtio-gpu-gl-pci,id=gpu0,xres=$xres,yres=$yres")
+                    args.add("virtio-gpu-gl-pci,id=gpu0$multiOutOpt,xres=$xres,yres=$yres")
                 }
             }
             args.add("-display")
@@ -2108,11 +2275,11 @@ object QemuCommandBuilder {
             when (safeCard) {
                 "virtio-gpu-pci", "virtio-gpu-gl-venus", "virtio-gpu-rutabaga" -> {
                     args.add("-device")
-                    args.add("virtio-gpu-pci,edid=on,max_outputs=1,xres=$xres,yres=$yres")
+                    args.add("virtio-gpu-pci,edid=on,max_outputs=$gpuMaxOutputs,xres=$xres,yres=$yres")
                 }
                 "virtio-vga", "virtio-vga-venus" -> {
                     args.add("-device")
-                    args.add("virtio-vga,edid=on,max_outputs=1,xres=$xres,yres=$yres")
+                    args.add("virtio-vga,edid=on,max_outputs=$gpuMaxOutputs,xres=$xres,yres=$yres")
                 }
                 "ramfb" -> {
                     args.add("-device")
@@ -2229,13 +2396,22 @@ object QemuCommandBuilder {
             args.add("port=$spicePort,addr=127.0.0.1,disable-ticketing=on,image-compression=off,streaming-video=all,playback-compression=off,max-refresh-rate=60")
         }
 
+        val useUnixVnc = !lanVncBindAll && vm.useUnixSocketVnc && !vncUnixSocketPath.isNullOrBlank()
+        val vncTarget = when {
+            lanVncBindAll -> "0.0.0.0:$vncIdx"
+            useUnixVnc -> "unix:${escapeQemuOpt(vncUnixSocketPath!!)}"
+            else -> "127.0.0.1:$vncIdx"
+        }
         val vncOptions = when {
+            lanVncBindAll -> "$vncTarget,password=on,share=force-shared"
             backendUpper == DISPLAY_SDL2 || (backendUpper == DISPLAY_SDL_NATIVE && !useNativeSdlGl) ->
-                "127.0.0.1:$vncIdx,share=force-shared,non-adaptive=on"
+                "$vncTarget,share=force-shared,non-adaptive=on"
             backendUpper == DISPLAY_SPICE || backendUpper == DISPLAY_RDP ->
-                "127.0.0.1:$vncIdx,share=force-shared"
+                "$vncTarget,share=force-shared"
+            useUnixVnc ->
+                "$vncTarget,share=force-shared,non-adaptive=on"
             else ->
-                "127.0.0.1:$vncIdx"
+                vncTarget
         }
         args.add("-vnc")
         args.add(vncOptions)
@@ -2250,6 +2426,12 @@ object QemuCommandBuilder {
         // DNS (fec0::3) or marks Ethernet as "No Internet access" in NCSI.
         if (vm.ethernetEnabled) {
             val netdevBuilder = StringBuilder("user,id=net0,ipv4=on,ipv6=off,net=10.0.2.0/24,host=10.0.2.2,dhcpstart=10.0.2.15,dns=10.0.2.3")
+            if (vm.networkProfile.equals("AIR_GAPPED", ignoreCase = true)) {
+                netdevBuilder.append(",restrict=on")
+            }
+            if (vm.adBlockDnsEnabled && adBlockDnsPort != null && adBlockDnsPort > 0) {
+                netdevBuilder.append(",guestfwd=udp:10.0.2.53:53-tcp:127.0.0.1:$adBlockDnsPort")
+            }
             val parsedForwards = parseHostForwardRules(vm.portForwardRules).toMutableList()
             if (backendUpper == DISPLAY_RDP && parsedForwards.none { it.endsWith("-:3389") }) {
                 val rdpHostPort = rdpHostPortForDisplayPort(port)
@@ -2282,9 +2464,23 @@ object QemuCommandBuilder {
                 val romSuffix = if (isArm64 && safeNic != "virtio-net-pci") ",romfile=" else ""
                 args.add("$safeNic,netdev=net0$romSuffix")
             }
+
+            if (vm.pcapCaptureEnabled || !pcapOutputPath.isNullOrBlank()) {
+                val pcapFile = pcapOutputPath?.takeIf { it.isNotBlank() } ?: "vm_${vm.id}_capture.pcap"
+                args.add("-object")
+                args.add("filter-dump,id=f0,netdev=net0,file=${escapeQemuOpt(pcapFile)}")
+            }
         } else {
             args.add("-nic")
             args.add("none")
+        }
+
+        // Virtual VM-to-VM Multicast LAN Switch (`-netdev socket,mcast=230.0.0.1:1234`)
+        if (vm.networkProfile.equals("VM_TO_VM_LAN", ignoreCase = true)) {
+            args.add("-netdev")
+            args.add("socket,id=vmlan0,mcast=230.0.0.1:1234")
+            args.add("-device")
+            args.add("virtio-net-pci,netdev=vmlan0")
         }
 
         // Shared Folder via VirtIO-9P (virtfs)
@@ -2469,16 +2665,29 @@ object QemuCommandBuilder {
             }
         }
 
-        // Host-synchronized RTC Clock
+        // Optional Windows Guest Crash-Dump Metadata Device (`-device vmcoreinfo`)
+        if (vm.vmcoreinfoEnabled) {
+            args.add("-device")
+            args.add("vmcoreinfo")
+        }
+
+        // Host-synchronized RTC Clock (optional driftfix=slew for Windows/Linux clock skew immunity)
         if (vm.rtcHostClock && !vm.customCliFlags.contains("-rtc")) {
             args.add("-rtc")
-            args.add("base=localtime,clock=host")
+            args.add(if (vm.rtcDriftfixSlew) "base=utc,clock=host,driftfix=slew" else "base=localtime,clock=host")
         }
 
         // QMP Local Unix Socket for live pause/resume/reset/powerdown/snapshots/ISO hot-swap/screendump
         if (!qmpSocketPath.isNullOrBlank()) {
-            args.add("-qmp")
-            args.add("unix:$qmpSocketPath,server,nowait")
+            if (vm.dynamicMonitorQmpObject) {
+                args.add("-chardev")
+                args.add("socket,id=qmpchar0,path=$qmpSocketPath,server=on,wait=off")
+                args.add("-mon")
+                args.add("chardev=qmpchar0,mode=control")
+            } else {
+                args.add("-qmp")
+                args.add("unix:$qmpSocketPath,server,nowait")
+            }
         }
 
         args.add("-serial")
@@ -2490,7 +2699,39 @@ object QemuCommandBuilder {
         val customTokens = tokenizeCustomFlags(vm.customCliFlags)
         args.addAll(customTokens)
 
+        // Sandbox / No-Save Boot (-snapshot): writes go to a temporary overlay discarded at poweroff
+        if (sandboxSnapshotMode && !args.contains("-snapshot")) {
+            args.add("-snapshot")
+        }
+
+        // Instant Warm-Boot snapshot resume (-loadvm <tag>) when present and not bypassed
+        val safeLoadTag = loadVmTag?.trim()?.replace(Regex("[^A-Za-z0-9_.-]"), "")
+        if (!safeLoadTag.isNullOrBlank() && !sandboxSnapshotMode) {
+            args.add("-loadvm")
+            args.add(safeLoadTag)
+        }
+
         return args
+    }
+
+    /**
+     * Resolves QCOW2 L2 & Refcount RAM cache options so Windows 10/11 random 4K I/O
+     * avoids metadata thrashing inside QCOW2 cluster tables.
+     */
+    fun resolveQcow2CacheOpts(vm: VirtualMachineEntity, availableHostRamMb: Int?): String {
+        val rawMb = vm.l2CacheSizeMb
+        if (rawMb == 0) return ""
+        val l2Mb = if (rawMb < 0) {
+            when {
+                (availableHostRamMb ?: 0) >= 8192 -> 32
+                (availableHostRamMb ?: 0) >= 4096 -> 16
+                else -> 8
+            }
+        } else {
+            rawMb.coerceIn(4, 64)
+        }
+        val refMb = (l2Mb / 4).coerceIn(2, 16)
+        return ",l2-cache-size=${l2Mb}M,refcount-cache-size=${refMb}M,cache-clean-interval=900"
     }
 
     /** QEMU splits option values on ',', so literal commas in paths must be escaped as ',,'. */

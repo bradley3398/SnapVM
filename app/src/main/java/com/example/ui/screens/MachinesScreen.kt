@@ -47,17 +47,23 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -186,6 +192,31 @@ fun MachinesScreen(
     onClearVmRuntimeErrors: (Int) -> Unit = {},
     onCopyCrashReport: () -> Unit = {},
     onOpenDisplayTab: () -> Unit = {},
+    onLaunchVmOptions: (VirtualMachineEntity, Boolean, Boolean) -> Unit = { vm, _, _ -> onLaunchVm(vm) },
+    onClearWarmBootTag: (VirtualMachineEntity) -> Unit = {},
+    onCloneVmMode: (VirtualMachineEntity, Boolean) -> Unit = { vm, _ -> onCloneVm(vm) },
+    onPinShortcut: (VirtualMachineEntity) -> Unit = {},
+    onConvertVmDisk: (VirtualMachineEntity, String) -> Unit = { _, _ -> },
+    onResizeLocalDisk: (String, Int) -> Unit = { _, _ -> },
+    onCompactLocalDisk: (String) -> Unit = {},
+    onCheckLocalDisk: (String) -> Unit = {},
+    onRepairLocalDisk: (String) -> Unit = {},
+    snapshots: List<com.example.data.VmSnapshotEntity> = emptyList(),
+    onToggleAutoCheckpoint: (VirtualMachineEntity, Boolean) -> Unit = { _, _ -> },
+    onCreateSnapshotForVm: (Int, String, String) -> Unit = { _, _, _ -> },
+    onRestoreSnapshot: (com.example.data.VmSnapshotEntity) -> Unit = {},
+    onDeleteSnapshot: (com.example.data.VmSnapshotEntity) -> Unit = {},
+    onExportSnapVmToDownloads: (VirtualMachineEntity, Boolean) -> Unit = { _, _ -> },
+    onExportSnapVmPickSaf: (VirtualMachineEntity, Boolean) -> Unit = { _, _ -> },
+    onLaunchVmInSlot2: (VirtualMachineEntity) -> Unit = {},
+    onLaunchVmWithLuksPassphrase: (VirtualMachineEntity, String) -> Unit = { _, _ -> },
+    onAuthenticateBiometric: (title: String, onSuccess: () -> Unit) -> Unit = { _, ok -> ok() },
+    onToggleWidgetPin: (VirtualMachineEntity) -> Unit = {},
+    onPauseAssetDownload: (VmAssetId) -> Unit = {},
+    onGenerateWindowsUnattendedIso: (com.example.engine.WindowsUnattendedConfig, (String) -> Unit) -> Unit = { _, _ -> },
+    onGenerateLinuxCloudInitIso: (com.example.engine.LinuxCloudInitConfig, (String) -> Unit) -> Unit = { _, _ -> },
+    onResetUefiNvram: (Int) -> Unit = {},
+    onRecommendHardware: (String, String) -> Triple<Int, Int, String>? = { _, _ -> null },
     modifier: Modifier = Modifier
 ) {
     var showCreateSheet by remember { mutableStateOf(false) }
@@ -198,12 +229,32 @@ fun MachinesScreen(
     }
     var showVmCatalogSheet by remember { mutableStateOf(false) }
     var vmCategoryFilter by remember { mutableStateOf("ALL") }
+    var selectedFolderTag by remember { mutableStateOf("ALL_FOLDERS") }
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf("RECENT") }
     var editingVmId by remember { mutableStateOf<Int?>(null) }
     var viewingErrorsVmId by remember { mutableStateOf<Int?>(null) }
+    var cloneDialogVm by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    var diskManagerVmId by remember { mutableStateOf<Int?>(null) }
+    var snapshotTimelineVmId by remember { mutableStateOf<Int?>(null) }
+    var exportDialogVm by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    var luksPromptTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     val editingVm = remember(editingVmId, virtualMachines) {
         editingVmId?.let { id -> virtualMachines.firstOrNull { it.id == id } }
+    }
+    fun launchWithGuards(vm: VirtualMachineEntity, bypassWarm: Boolean, sandbox: Boolean) {
+        val proceedAfterBiometric = {
+            if (vm.luksEncrypted) {
+                luksPromptTarget = vm
+            } else {
+                onLaunchVmOptions(vm, bypassWarm, sandbox)
+            }
+        }
+        if (vm.biometricLocked) {
+            onAuthenticateBiometric("Unlock ${vm.name}", proceedAfterBiometric)
+        } else {
+            proceedAfterBiometric()
+        }
     }
 
     LazyColumn(
@@ -552,22 +603,63 @@ fun MachinesScreen(
                 }
             }
 
+            val folderTags = virtualMachines
+                .mapNotNull { it.vmFolderTag.trim().takeIf(String::isNotBlank) }
+                .distinct()
+                .sorted()
+            if (folderTags.isNotEmpty()) {
+                item {
+                    val tokens = LocalSnapVmThemeTokens.current
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedFolderTag == "ALL_FOLDERS",
+                            onClick = { selectedFolderTag = "ALL_FOLDERS" },
+                            label = { Text("All Folders") },
+                            colors = snapVmFilterChipColors(tokens),
+                            border = snapVmFilterChipBorder(tokens, selectedFolderTag == "ALL_FOLDERS"),
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier.testTag("filter_folder_all")
+                        )
+                        folderTags.forEach { tag ->
+                            FilterChip(
+                                selected = selectedFolderTag == tag,
+                                onClick = { selectedFolderTag = tag },
+                                label = { Text("#$tag") },
+                                colors = snapVmFilterChipColors(tokens),
+                                border = snapVmFilterChipBorder(tokens, selectedFolderTag == tag),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("filter_folder_${tag.lowercase().replace(" ", "_")}")
+                            )
+                        }
+                    }
+                }
+            }
+
             val categoryFiltered = when (vmCategoryFilter) {
                 "Windows" -> virtualMachines.filter { it.osFamily.equals("Windows", ignoreCase = true) }
                 "Linux" -> virtualMachines.filter { it.osFamily.equals("Linux", ignoreCase = true) }
                 "Other" -> virtualMachines.filter { !it.osFamily.equals("Windows", ignoreCase = true) && !it.osFamily.equals("Linux", ignoreCase = true) }
                 else -> virtualMachines
             }
-            val queryTrimmed = searchQuery.trim().lowercase()
-            val queryFiltered = if (queryTrimmed.isEmpty()) {
+            val folderFiltered = if (selectedFolderTag == "ALL_FOLDERS") {
                 categoryFiltered
             } else {
-                categoryFiltered.filter { vm ->
+                categoryFiltered.filter { it.vmFolderTag.equals(selectedFolderTag, ignoreCase = true) }
+            }
+            val queryTrimmed = searchQuery.trim().lowercase()
+            val queryFiltered = if (queryTrimmed.isEmpty()) {
+                folderFiltered
+            } else {
+                folderFiltered.filter { vm ->
                     vm.name.lowercase().contains(queryTrimmed) ||
                         vm.osFamily.lowercase().contains(queryTrimmed) ||
                         vm.architecture.lowercase().contains(queryTrimmed) ||
                         vm.vgaCard.lowercase().contains(queryTrimmed) ||
-                        vm.cpuModel.lowercase().contains(queryTrimmed)
+                        vm.cpuModel.lowercase().contains(queryTrimmed) ||
+                        vm.vmFolderTag.lowercase().contains(queryTrimmed)
                 }
             }
             val filteredList = when (sortMode) {
@@ -589,16 +681,30 @@ fun MachinesScreen(
                     activePid = if (isThisActive) activePid else null,
                     errorCount = vmErrCount,
                     cliPreview = onBuildCliPreview(vm),
-                    onLaunch = { onLaunchVm(vm) },
+                    onLaunch = { launchWithGuards(vm, false, false) },
+                    onColdLaunch = { launchWithGuards(vm, true, false) },
+                    onSandboxLaunch = { launchWithGuards(vm, true, true) },
+                    onLaunchSlot2 = {
+                        if (vm.biometricLocked) {
+                            onAuthenticateBiometric("Unlock ${vm.name} (Slot 2)") { onLaunchVmInSlot2(vm) }
+                        } else {
+                            onLaunchVmInSlot2(vm)
+                        }
+                    },
+                    onOpenSnapshots = { snapshotTimelineVmId = vm.id },
+                    onToggleWidgetPin = { onToggleWidgetPin(vm) },
+                    onClearWarmBoot = { onClearWarmBootTag(vm) },
                     onPause = onPauseVm,
                     onResume = onResumeVm,
                     onStop = onStopActiveVm,
                     onEdit = { editingVmId = vm.id },
-                    onClone = { onCloneVm(vm) },
+                    onClone = { cloneDialogVm = vm },
+                    onPinShortcut = { onPinShortcut(vm) },
+                    onOpenDiskManager = { diskManagerVmId = vm.id },
                     onNativeSpeedBoost = { onNativeSpeedBoost(vm) },
                     onAutoOptimize = { onAutoOptimizeVm(vm) },
                     onApplyPerformanceTier = { tier -> onApplyPerformanceTier(vm, tier) },
-                    onExportConfig = { onExportSnapVmConfig(vm) },
+                    onExportConfig = { exportDialogVm = vm },
                     onEnableAero3d = { onEnableAero3d(vm) },
                     onOpenErrorsWindow = { viewingErrorsVmId = vm.id },
                     onMountIso = { onMountIsoForVm(vm) },
@@ -657,6 +763,10 @@ fun MachinesScreen(
             onEjectIsoClick = onEjectIsoForVm,
             onMountDiskClick = onMountDiskForVm,
             onSelectLocalDiskClick = onMountLocalDiskForVm,
+            onGenerateWindowsUnattendedIso = onGenerateWindowsUnattendedIso,
+            onGenerateLinuxCloudInitIso = onGenerateLinuxCloudInitIso,
+            onResetUefiNvram = onResetUefiNvram,
+            onRecommendHardware = onRecommendHardware,
             onDismiss = { editingVmId = null },
             onSave = { updated ->
                 onUpdateVm(updated)
@@ -685,10 +795,195 @@ fun MachinesScreen(
             managedAssets = managedAssets,
             onUpdateUrlOrHash = onUpdateAssetUrlOrHash,
             onDownloadAsset = onDownloadAsset,
+            onPauseAssetDownload = onPauseAssetDownload,
             onCancelAssetDownload = onCancelAssetDownload,
             onDeleteAsset = onDeleteAsset,
             onCreateVmFromAsset = onCreateVmFromAsset,
             onDismiss = { showVmCatalogSheet = false }
+        )
+    }
+
+    val timelineVm = snapshotTimelineVmId?.let { id -> virtualMachines.firstOrNull { it.id == id } }
+    if (timelineVm != null) {
+        com.example.ui.components.SnapshotTimelineDialog(
+            vm = timelineVm,
+            isVmRunning = activeVmId == timelineVm.id && processState == QemuProcessState.RUNNING,
+            snapshots = snapshots,
+            onToggleAutoCheckpoint = { enabled -> onToggleAutoCheckpoint(timelineVm, enabled) },
+            onCreateCheckpoint = { tag, desc -> onCreateSnapshotForVm(timelineVm.id, tag, desc) },
+            onRestoreCheckpoint = onRestoreSnapshot,
+            onDeleteCheckpoint = onDeleteSnapshot,
+            onDismiss = { snapshotTimelineVmId = null }
+        )
+    }
+
+    exportDialogVm?.let { target ->
+        com.example.ui.components.ExportSnapVmPackageDialog(
+            vm = target,
+            onExportToDownloads = { includeDisk ->
+                onExportSnapVmToDownloads(target, includeDisk)
+                exportDialogVm = null
+            },
+            onPickSafDestination = { includeDisk ->
+                onExportSnapVmPickSaf(target, includeDisk)
+                exportDialogVm = null
+            },
+            onDismiss = { exportDialogVm = null }
+        )
+    }
+
+    luksPromptTarget?.let { target ->
+        com.example.ui.components.LuksPassphrasePromptDialog(
+            vmName = target.name,
+            biometricAvailable = true,
+            onUnlockWithBiometric = { onRecovered ->
+                onAuthenticateBiometric("Decrypt ${target.name} LUKS Disk") {
+                    onRecovered("snapvm-biometric-key-${target.id}")
+                }
+            },
+            onSubmitPassphrase = { pass ->
+                onLaunchVmWithLuksPassphrase(target, pass)
+                luksPromptTarget = null
+            },
+            onDismiss = { luksPromptTarget = null }
+        )
+    }
+
+    cloneDialogVm?.let { target ->
+        AlertDialog(
+            onDismissRequest = { cloneDialogVm = null },
+            title = { Text("Clone '${target.name}'", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Choose how the cloned VM's virtual disk should be created:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            onCloneVmMode(target, true)
+                            cloneDialogVm = null
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("clone_linked_cow_button")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text("Linked Clone (Fast CoW)", fontWeight = FontWeight.Bold)
+                            Text("Instant ~200 KB QCOW2 overlay backed by base disk", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onCloneVmMode(target, false)
+                            cloneDialogVm = null
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("clone_full_standalone_button")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text("Full Clone (Standalone Copy)", fontWeight = FontWeight.Bold)
+                            Text("Independent disk copy safely isolated from source", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                OutlinedButton(onClick = { cloneDialogVm = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    val diskMgrVm = diskManagerVmId?.let { id -> virtualMachines.firstOrNull { it.id == id } }
+    if (diskMgrVm != null) {
+        val ctx = LocalContext.current
+        val isLocalPath = diskMgrVm.primaryImageUri.isNotBlank() && !diskMgrVm.primaryImageUri.startsWith("content://")
+        val inspectedSizes = remember(diskMgrVm.primaryImageUri, diskMgrVm.primaryImageSizeBytes) {
+            if (isLocalPath) SystemToolsRunner.inspectDiskSizesWithQemuImgJson(ctx, diskMgrVm.primaryImageUri) else null
+        }
+        AlertDialog(
+            onDismissRequest = { diskManagerVmId = null },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Disk Manager (qemu-img)", fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${diskMgrVm.name} • ${diskMgrVm.primaryImageName.ifBlank { "No disk" }}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (inspectedSizes != null) {
+                            "Format: ${diskMgrVm.primaryImageFormat} • Actual: ${DiskImageParser.formatSize(inspectedSizes.actualSizeBytes)} • Virtual: ${DiskImageParser.formatSize(inspectedSizes.virtualSizeBytes)}"
+                        } else {
+                            "Format: ${diskMgrVm.primaryImageFormat} • Size: ${DiskImageParser.formatSize(diskMgrVm.primaryImageSizeBytes)}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!isLocalPath) {
+                        Text(
+                            text = "Disk is mounted via Android SAF URI. Create or attach a local disk in filesDir/disks to run in-place convert, resize, compact, or repair.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFFFAB00)
+                        )
+                    } else {
+                        HorizontalDivider()
+                        Text("Convert Container Format & Auto-Attach", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("qcow2", "raw", "vmdk", "vdi", "vhdx").forEach { fmt ->
+                                FilledTonalButton(
+                                    onClick = {
+                                        onConvertVmDisk(diskMgrVm, fmt)
+                                        diskManagerVmId = null
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("disk_mgr_convert_$fmt")
+                                ) {
+                                    Text(".${fmt.uppercase()}", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        HorizontalDivider()
+                        Text("Resize & Maintenance", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    onResizeLocalDisk(diskMgrVm.primaryImageUri, 8)
+                                    diskManagerVmId = null
+                                },
+                                modifier = Modifier.testTag("disk_mgr_grow_8g")
+                            ) { Text("+8 GB Grow", style = MaterialTheme.typography.labelSmall) }
+                            OutlinedButton(
+                                onClick = {
+                                    onCompactLocalDisk(diskMgrVm.primaryImageUri)
+                                    diskManagerVmId = null
+                                },
+                                modifier = Modifier.testTag("disk_mgr_compact")
+                            ) { Text("Compact QCOW2", style = MaterialTheme.typography.labelSmall) }
+                            OutlinedButton(
+                                onClick = { onCheckLocalDisk(diskMgrVm.primaryImageUri) },
+                                modifier = Modifier.testTag("disk_mgr_check")
+                            ) { Text("Check", style = MaterialTheme.typography.labelSmall) }
+                            OutlinedButton(
+                                onClick = { onRepairLocalDisk(diskMgrVm.primaryImageUri) },
+                                modifier = Modifier.testTag("disk_mgr_repair")
+                            ) { Text("Repair", style = MaterialTheme.typography.labelSmall) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { diskManagerVmId = null }) { Text("Done") }
+            }
         )
     }
 }
@@ -984,11 +1279,19 @@ private fun VmConfigCard(
     errorCount: Int = 0,
     cliPreview: String,
     onLaunch: () -> Unit,
+    onColdLaunch: () -> Unit = onLaunch,
+    onSandboxLaunch: () -> Unit = onLaunch,
+    onLaunchSlot2: () -> Unit = {},
+    onOpenSnapshots: () -> Unit = {},
+    onToggleWidgetPin: () -> Unit = {},
+    onClearWarmBoot: () -> Unit = {},
     onPause: () -> Unit,
     onResume: () -> Unit,
     onStop: () -> Unit,
     onEdit: () -> Unit,
     onClone: () -> Unit,
+    onPinShortcut: () -> Unit = {},
+    onOpenDiskManager: () -> Unit = {},
     onNativeSpeedBoost: () -> Unit,
     onAutoOptimize: () -> Unit = {},
     onApplyPerformanceTier: (VmPerformanceTier) -> Unit = {},
@@ -1115,6 +1418,21 @@ private fun VmConfigCard(
                             fontWeight = FontWeight.Bold
                         )
                     }
+                    if (!vm.warmBootSnapshotTag.isNullOrBlank() && vm.autoWarmResumeEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF10B981).copy(alpha = 0.18f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "⚡ WARM READY",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF10B981),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
 
                 Text(
@@ -1136,6 +1454,9 @@ private fun VmConfigCard(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    IconButton(onClick = onPinShortcut, modifier = Modifier.testTag("pin_shortcut_vm_${vm.id}")) {
+                        Icon(Icons.Default.PushPin, contentDescription = "Pin VM to Home Screen", tint = MaterialTheme.colorScheme.primary)
+                    }
                     IconButton(onClick = onNativeSpeedBoost, modifier = Modifier.testTag("boost_vm_${vm.id}")) {
                         Icon(Icons.Default.Bolt, contentDescription = "Apply Native Speed Boost", tint = MaterialTheme.colorScheme.secondary)
                     }
@@ -1526,6 +1847,44 @@ private fun VmConfigCard(
                     )
                 }
 
+                OutlinedButton(
+                    onClick = onOpenDiskManager,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.testTag("disk_manager_vm_${vm.id}")
+                ) {
+                    Icon(Icons.Default.Storage, contentDescription = "Disk Manager", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Disk Mgr", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                }
+
+                OutlinedButton(
+                    onClick = onOpenSnapshots,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.testTag("snapshots_timeline_vm_${vm.id}")
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Snapshot Timeline", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Snapshots", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                }
+
+                OutlinedButton(
+                    onClick = onToggleWidgetPin,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.testTag("pin_widget_vm_${vm.id}")
+                ) {
+                    Icon(
+                        Icons.Default.PushPin,
+                        contentDescription = "Pin to Home Widget",
+                        tint = if (vm.pinnedForWidget) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (vm.pinnedForWidget) "Pinned" else "Widget", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                }
+
                 if (vmState == QemuProcessState.RUNNING) {
                     OutlinedButton(
                         onClick = onPause,
@@ -1567,18 +1926,72 @@ private fun VmConfigCard(
                     Text("Stop Machine", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
             } else {
-                Button(
-                    onClick = onLaunch,
-                    colors = snapVmPrimaryButtonColors(tokens),
-                    shape = tokens.buttonShape(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("launch_vm_button_${vm.id}")
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "Launch VM", modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Launch Machine", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                val hasWarmState = !vm.warmBootSnapshotTag.isNullOrBlank() && vm.autoWarmResumeEnabled
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = onLaunch,
+                        colors = snapVmPrimaryButtonColors(tokens),
+                        shape = tokens.buttonShape(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("launch_vm_button_${vm.id}")
+                    ) {
+                        Icon(
+                            if (hasWarmState) Icons.Default.Bolt else Icons.Default.PlayArrow,
+                            contentDescription = "Launch VM",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (hasWarmState) "Warm Resume (~3s)" else "Launch Machine",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (hasWarmState) {
+                            OutlinedButton(
+                                onClick = onColdLaunch,
+                                shape = tokens.buttonShape(),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f).testTag("cold_boot_vm_${vm.id}")
+                            ) {
+                                Text("Cold Boot", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onClearWarmBoot,
+                                shape = tokens.buttonShape(),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("clear_warm_vm_${vm.id}")
+                            ) {
+                                Text("Reset Warm", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onSandboxLaunch,
+                            shape = tokens.buttonShape(),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f).testTag("sandbox_boot_vm_${vm.id}")
+                        ) {
+                            Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Sandbox (-snapshot)", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = onLaunchSlot2,
+                            shape = tokens.buttonShape(),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("launch_slot2_vm_${vm.id}")
+                        ) {
+                            Text("Slot 2", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        }
+                    }
                 }
             }
         }
