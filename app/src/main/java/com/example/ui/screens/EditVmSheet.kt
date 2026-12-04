@@ -50,6 +50,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -152,6 +153,66 @@ fun EditVmBottomSheet(
     var hyperVEnlightenments by remember(vm.id) { mutableStateOf(vm.hyperVEnlightenments) }
     var cpuExtraFlags by remember(vm.id) { mutableStateOf(vm.cpuExtraFlags) }
     var customFlags by remember(vm.id) { mutableStateOf(vm.customCliFlags) }
+
+    LaunchedEffect(
+        vm.driverIsoUri,
+        vm.primaryImageUri,
+        vm.architecture,
+        vm.bootloaderMode,
+        vm.storageController,
+        vm.cpuModel,
+        vm.vgaCard,
+        vm.nicModel,
+        vm.audioDevice,
+        vm.usbController,
+        vm.ramLimitMb,
+        vm.cpuCores,
+        vm.hyperVEnlightenments
+    ) {
+        engineType = vm.engineType
+        architecture = vm.architecture
+        displayBackend = vm.displayBackend
+        gpuAccelMode = vm.gpuAccelMode
+        vulkanIcdMode = vm.vulkanIcdMode
+        displayResolution = vm.displayResolution
+        virgl = vm.virglOpenGlEs
+        turnipZink = vm.turnipZinkEnabled
+        cores = vm.cpuCores.toFloat().coerceIn(1f, maxCores.toFloat())
+        ramMb = vm.ramLimitMb.toFloat().coerceIn(256f, maxRamMb.toFloat())
+        useKvm = vm.useKvmIfAvailable
+        vGpu = vm.vGpuEnabled
+        bootloaderMode = vm.bootloaderMode
+        bootOrder = vm.bootOrder
+        bootMenuEnabled = vm.bootMenuEnabled
+        audioBackend = if (vm.audioBackend.lowercase() in QemuCommandBuilder.SUPPORTED_QEMU_AUDIO_BACKENDS) vm.audioBackend else "android_live"
+        audioDevice = vm.audioDevice
+        vgaCard = vm.vgaCard
+        enable3dAcceleration = vm.enable3dAcceleration
+        nicModel = vm.nicModel
+        storageController = vm.storageController
+        usbController = vm.usbController
+        hidDeviceMode = vm.hidDeviceMode
+        cpuModel = vm.cpuModel
+        nativeSpeedMode = vm.nativeSpeedMode
+        tpm2Enabled = vm.tpm2Enabled
+        tcgTbSizeMb = vm.tcgTbSizeMb
+        diskCacheMode = vm.diskCacheMode
+        ioThreadEnabled = vm.ioThreadEnabled
+        virtioMultiQueue = vm.virtioMultiQueue
+        virtioRngEnabled = vm.virtioRngEnabled
+        usbXhciEnabled = vm.usbXhciEnabled
+        guestAgentEnabled = vm.guestAgentEnabled
+        virtioInputEnabled = vm.virtioInputEnabled
+        gicVersion = vm.gicVersion
+        rtcHostClock = vm.rtcHostClock
+        pinPerformanceCores = vm.pinPerformanceCores
+        fastTrimDiscard = vm.fastTrimDiscard
+        ramPreallocEnabled = vm.ramPreallocEnabled
+        noHpetOnX86 = vm.noHpetOnX86
+        hyperVEnlightenments = vm.hyperVEnlightenments
+        cpuExtraFlags = vm.cpuExtraFlags
+        customFlags = vm.customCliFlags
+    }
 
     fun buildUpdatedVm(): VirtualMachineEntity = vm.copy(
         engineType = engineType,
@@ -320,6 +381,14 @@ fun EditVmBottomSheet(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (!vm.driverIsoName.isNullOrBlank()) {
+                                    Text(
+                                        text = "Hardware: $architecture • $cpuModel • $bootloaderMode • $storageController • $vgaCard • $nicModel • ${cores.roundToInt()}c/${ramMb.roundToInt()}MB",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.testTag("edit_vm_iso_hardware_summary")
+                                    )
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     FilledTonalButton(
                                         onClick = { onMountIsoClick(vm) },

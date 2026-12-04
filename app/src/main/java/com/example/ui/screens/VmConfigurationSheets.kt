@@ -59,6 +59,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,6 +81,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.engine.DiskImageInfo
 import com.example.engine.DiskImageParser
 import com.example.engine.HostSystemSpecs
+import com.example.engine.IsoOsDetectionResult
 import com.example.engine.QemuCommandBuilder
 import com.example.engine.QemuPreFlightStatus
 import com.example.engine.VirtualizationEngineType
@@ -298,18 +300,82 @@ fun CreateVmBottomSheet(
     var portForwardRules by remember { mutableStateOf("tcp::2222-:22,tcp::8080-:80") }
     var sharedFolderMode by remember { mutableStateOf("virtio-9p") }
     var customCliFlags by remember { mutableStateOf("") }
+    var userEditedName by remember { mutableStateOf(false) }
+    var lastAutoAppliedIsoUri by remember { mutableStateOf<String?>(null) }
+
+    val activeDetectedPair: Pair<String, IsoOsDetectionResult>? = remember(pickedPrimary, pickedDriver) {
+        when {
+            pickedPrimary?.detectedOs != null && !pickedPrimary.detectedOs.isDriverOrUtilityIso ->
+                pickedPrimary.uriString to pickedPrimary.detectedOs
+            pickedDriver?.detectedOs != null && !pickedDriver.detectedOs.isDriverOrUtilityIso ->
+                pickedDriver.uriString to pickedDriver.detectedOs
+            else -> null
+        }
+    }
+    val activeDetectedOs: IsoOsDetectionResult? = activeDetectedPair?.second
+
+    LaunchedEffect(activeDetectedPair?.first) {
+        val (isoUri, detected) = activeDetectedPair ?: return@LaunchedEffect
+        if (isoUri == lastAutoAppliedIsoUri) return@LaunchedEffect
+        lastAutoAppliedIsoUri = isoUri
+        selectedPresetId = "ISO_AUTO_${detected.osId}"
+        osFamily = detected.osFamily
+        engineType = VirtualizationEngineType.QEMU
+        architecture = detected.architecture
+        coresSlider = detected.recommendedCores.coerceIn(1, maxCores).toFloat()
+        ramSliderMb = detected.recommendedRamMb.coerceIn(256, maxRamMb).toFloat()
+        bootloaderMode = detected.bootloaderMode
+        biosFirmwareOption = "AUTO"
+        bootOrder = "dc"
+        cpuModel = detected.cpuModel
+        vgaCard = detected.vgaCard
+        enable3dAcceleration = detected.enable3dAcceleration
+        virglOpenGlEs = detected.enable3dAcceleration
+        vGpuEnabled = true
+        gpuAccelMode = detected.gpuAccelMode
+        storageController = detected.storageController
+        nicModel = detected.nicModel
+        audioDevice = detected.audioDevice
+        usbController = detected.usbController
+        usbXhciEnabled = detected.usbController != "none"
+        hidDeviceMode = detected.hidDeviceMode
+        hyperVEnlightenments = detected.hyperVEnlightenments
+        noHpetOnX86 = detected.noHpetOnX86
+        virtioRngEnabled = detected.virtioRngEnabled
+        virtioBalloonEnabled = detected.virtioBalloonEnabled
+        tpm2Enabled = detected.tpm2Enabled
+        displayResolution = detected.displayResolution
+        cpuExtraFlags = if (detected.architecture == QemuCommandBuilder.ARCH_AARCH64) "pmu=off" else ""
+        inlineDiskName = detected.inlineDiskNameHint
+        inlineDiskSizeGb = detected.recommendedDiskSizeGb.toFloat()
+        kernelCmdline = if (detected.architecture == QemuCommandBuilder.ARCH_AARCH64) {
+            "console=ttyAMA0 root=/dev/vda1 rw"
+        } else {
+            "console=ttyS0 root=/dev/vda1 rw"
+        }
+        if (!userEditedName) {
+            name = detected.recommendedVmName
+        }
+        onSelectOsTheme(detected.recommendedTheme)
+    }
 
     val effectiveBios: PickedSafFile? = when (biosFirmwareOption) {
         "NONE" -> null
         "CUSTOM_SAF" -> pickedBios
         else -> pickedBios ?: when {
-            bootloaderMode == "SEABIOS_LEGACY" -> autoLinkedSeaBios
+            bootloaderMode.startsWith("SEABIOS_") || architecture == QemuCommandBuilder.ARCH_I386 -> autoLinkedSeaBios
             architecture == QemuCommandBuilder.ARCH_AARCH64 -> autoLinkedArm64Uefi
             architecture == QemuCommandBuilder.ARCH_X86_64 -> autoLinkedX86Uefi
             else -> null
         }
     }
-    val effectiveDriverIso: PickedSafFile? = pickedDriver ?: autoLinkedVirtioWinIso
+    val effectiveDriverIso: PickedSafFile? = pickedDriver ?: if (
+        osFamily.equals("Windows", ignoreCase = true) && activeDetectedOs?.osId != "WIN98_X86"
+    ) {
+        autoLinkedVirtioWinIso
+    } else {
+        null
+    }
     val parsedPort = displayPortText.toIntOrNull()?.coerceIn(5900, 65535) ?: 5900
 
     fun buildRequest(launchNow: Boolean, primary: PickedSafFile) = CreateVmRequest(
@@ -568,6 +634,7 @@ fun CreateVmBottomSheet(
                                     FilterChip(
                                         selected = selectedPresetId == preset.id,
                                         onClick = {
+                                            userEditedName = false
                                             selectedPresetId = preset.id
                                             name = preset.defaultVmName
                                             osFamily = preset.osFamily
@@ -601,6 +668,9 @@ fun CreateVmBottomSheet(
                                             audioDevice = preset.audioDevice
                                             audioBackend = preset.audioBackend
                                             displayResolution = preset.displayResolution
+                                            hyperVEnlightenments = preset.osFamily.equals("Windows", ignoreCase = true) &&
+                                                !preset.id.startsWith("WINXP") &&
+                                                !preset.id.contains("WIN98")
                                             nativeSpeedMode = true
                                             inlineDiskName = preset.id.lowercase() + "_disk"
                                             inlineDiskSizeGb = preset.recommendedDiskSizeGb.toFloat()
@@ -631,7 +701,10 @@ fun CreateVmBottomSheet(
                         ) {
                             OutlinedTextField(
                                 value = name,
-                                onValueChange = { name = it },
+                                onValueChange = {
+                                    userEditedName = true
+                                    name = it
+                                },
                                 label = { Text("VM Name") },
                                 singleLine = true,
                                 modifier = Modifier
@@ -706,6 +779,47 @@ fun CreateVmBottomSheet(
                             icon = Icons.Default.Storage,
                             accentSecondary = true
                         ) {
+                            if (activeDetectedOs != null) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                                        .border(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                                        .padding(10.dp)
+                                        .testTag("iso_auto_detected_card"),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = "Detected OS",
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Detected: ${activeDetectedOs.displayTitle}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                    Text(
+                                        text = activeDetectedOs.detectionSource,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                    )
+                                    Text(
+                                        text = "Hardware: ${activeDetectedOs.hardwareSummary}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
                             SafPickerRow(
                                 title = "Primary Disk or Boot ISO (.qcow2, .iso, .img) *",
                                 pickedFile = pickedPrimary,

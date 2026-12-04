@@ -58,6 +58,12 @@ import androidx.compose.ui.unit.dp
 import com.example.data.VirtualMachineEntity
 import com.example.data.VmSnapshotEntity
 import com.example.engine.DiskImageInfo
+import com.example.ui.theme.LocalSnapVmThemeTokens
+import com.example.ui.theme.SnapVmWindowHeaderStrip
+import com.example.ui.theme.buttonShape
+import com.example.ui.theme.nestedPanelShape
+import com.example.ui.theme.snapVmCardChrome
+import com.example.ui.theme.snapVmPrimaryButtonColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -108,6 +114,8 @@ fun DisksAndSnapshotsScreen(
     var snapshotDesc by remember { mutableStateOf("Baseline state before kernel/driver update") }
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
 
+    val tokens = LocalSnapVmThemeTokens.current
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -120,9 +128,7 @@ fun DisksAndSnapshotsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), RoundedCornerShape(18.dp))
+                    .snapVmCardChrome(tokens, isHighlighted = true)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -349,11 +355,8 @@ fun DisksAndSnapshotsScreen(
                                 lazyRefcounts
                             )
                         },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.secondary,
-                            contentColor = MaterialTheme.colorScheme.onSecondary
-                        ),
-                        shape = RoundedCornerShape(10.dp),
+                        colors = snapVmPrimaryButtonColors(tokens),
+                        shape = tokens.buttonShape(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1.25f)
@@ -372,7 +375,7 @@ fun DisksAndSnapshotsScreen(
 
                     OutlinedButton(
                         onClick = onInspectSafDiskClick,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = tokens.buttonShape(),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -386,7 +389,7 @@ fun DisksAndSnapshotsScreen(
 
                 OutlinedButton(
                     onClick = onHotSwapIsoClick,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = tokens.buttonShape(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("disk_tab_hotswap_iso_button")
@@ -444,9 +447,7 @@ fun DisksAndSnapshotsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                    .snapVmCardChrome(tokens)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -513,11 +514,8 @@ fun DisksAndSnapshotsScreen(
                             val targetId = if (selectedVmIdForSnap != -1) selectedVmIdForSnap else virtualMachines.first().id
                             onCreateSnapshot(targetId, snapshotTag, snapshotDesc)
                         },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        shape = RoundedCornerShape(10.dp),
+                        colors = snapVmPrimaryButtonColors(tokens),
+                        shape = tokens.buttonShape(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("create_snapshot_button")
@@ -545,9 +543,7 @@ fun DisksAndSnapshotsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .snapVmCardChrome(tokens)
                         .padding(12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -606,12 +602,11 @@ private fun DiskInfoRowCard(
     onRepairQcow2: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val tokens = LocalSnapVmThemeTokens.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+            .snapVmCardChrome(tokens)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {

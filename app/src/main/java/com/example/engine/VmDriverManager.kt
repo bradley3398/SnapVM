@@ -368,7 +368,9 @@ class VmDriverManager(
         val rec = mutableSetOf<VmDriverPackageId>()
         val isArm64 = vm.architecture == QemuCommandBuilder.ARCH_AARCH64
         val is32Bit = vm.architecture == QemuCommandBuilder.ARCH_I386
-        val nameLow = "${vm.name} ${vm.primaryImageName}".lowercase()
+        val nameLow = "${vm.name} ${vm.primaryImageName} ${vm.driverIsoName.orEmpty()}".lowercase()
+        val isWinXp = nameLow.contains("winxp") || nameLow.contains("win xp") || nameLow.contains("windows xp") ||
+            nameLow.contains("xp x64") || nameLow.contains("xpx64") || nameLow.contains("server 2003") || nameLow.contains("win2003")
         val isWin7 = nameLow.contains("win7") || nameLow.contains("win 7") || nameLow.contains("windows 7") || nameLow.contains("vista")
         val isWin = vm.osFamily.equals("Windows", ignoreCase = true) || nameLow.contains("win")
 
@@ -378,6 +380,16 @@ class VmDriverManager(
             rec.add(VmDriverPackageId.VIRTIO_WIN_COMPLETE_ISO)
             rec.add(VmDriverPackageId.WINFSP_VIRTIOFS_WIN)
             rec.add(VmDriverPackageId.VIRTUAL_DISPLAY_120HZ_HDR)
+            return rec
+        }
+
+        if (isWin && isWinXp) {
+            rec.add(VmDriverPackageId.SOFTGPU_DIRECTX_AERO)
+            rec.add(VmDriverPackageId.VIRTIO_WIN_COMPLETE_ISO)
+            if (vm.vgaCard == "vmware-svga") {
+                rec.add(VmDriverPackageId.VMWARE_TOOLS_WIN7_XPDM)
+            }
+            rec.add(if (is32Bit) VmDriverPackageId.QEMU_GUEST_AGENT_X86 else VmDriverPackageId.QEMU_GUEST_AGENT_X64)
             return rec
         }
 

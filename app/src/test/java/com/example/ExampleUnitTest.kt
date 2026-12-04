@@ -1411,7 +1411,288 @@ class ExampleUnitTest {
         assertTrue(fixed.vgaCard in armGpus)
         assertTrue(fixed.cpuModel in armCpus || fixed.cpuModel == "AUTO_FAST")
     }
+
+    private fun buildSyntheticIsoImage(
+        volumeId: String,
+        publisherId: String = "",
+        rootDirs: List<String> = emptyList(),
+        rootFiles: List<String> = emptyList(),
+        efiBootFiles: List<String> = emptyList(),
+        dotDiskInfo: String? = null
+    ): ByteArray {
+        val sectorSize = 2048
+        var nextLba = 20
+        val rootDirLba = 18
+
+        // Allocate LBAs for subdirectories and optional /.disk/info payload
+        val efiDirLba = if (efiBootFiles.isNotEmpty()) nextLba++ else -1
+        val bootDirLba = if (efiBootFiles.isNotEmpty()) nextLba++ else -1
+        val dotDiskDirLba = if (dotDiskInfo != null) nextLba++ else -1
+        val dotDiskInfoFileLba = if (dotDiskInfo != null) nextLba++ else -1
+        val totalSectors = (nextLba + 2).coerceAtLeast(24)
+        val image = ByteArray(totalSectors * sectorSize)
+
+        fun writeLe32Be32(buf: ByteArray, offset: Int, value: Int) {
+            java.nio.ByteBuffer.wrap(buf, offset, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(value)
+            java.nio.ByteBuffer.wrap(buf, offset + 4, 4).order(java.nio.ByteOrder.BIG_ENDIAN).putInt(value)
+        }
+
+        fun writeDirRecord(
+            buf: ByteArray,
+            sectorOffset: Int,
+            name: String,
+            extentLba: Int,
+            dataLen: Int,
+            isDir: Boolean
+        ): Int {
+            val nameBytes = name.toByteArray(Charsets.US_ASCII)
+            val pad = if (nameBytes.size % 2 == 0) 1 else 0
+            val recLen = 33 + nameBytes.size + pad
+            buf[sectorOffset] = recLen.toByte()
+            writeLe32Be32(buf, sectorOffset + 2, extentLba)
+            writeLe32Be32(buf, sectorOffset + 10, dataLen)
+            buf[sectorOffset + 25] = if (isDir) 0x02.toByte() else 0x00.toByte()
+            buf[sectorOffset + 32] = nameBytes.size.toByte()
+            System.arraycopy(nameBytes, 0, buf, sectorOffset + 33, nameBytes.size)
+            return recLen
+        }
+
+        // Sector 16: Primary Volume Descriptor (\x01CD001\x01)
+        val pvdOff = 16 * sectorSize
+        image[pvdOff] = 1
+        System.arraycopy("CD001".toByteArray(Charsets.US_ASCII), 0, image, pvdOff + 1, 5)
+        image[pvdOff + 6] = 1
+        val volPadded = volumeId.padEnd(32, ' ').take(32).toByteArray(Charsets.US_ASCII)
+        System.arraycopy(volPadded, 0, image, pvdOff + 40, 32)
+        if (publisherId.isNotBlank()) {
+            val pubPadded = publisherId.padEnd(128, ' ').take(128).toByteArray(Charsets.US_ASCII)
+            System.arraycopy(pubPadded, 0, image, pvdOff + 318, 128)
+        }
+        // Root Directory Record at PVD + 156
+        image[pvdOff + 156] = 34
+        writeLe32Be32(image, pvdOff + 156 + 2, rootDirLba)
+        writeLe32Be32(image, pvdOff + 156 + 10, sectorSize)
+        image[pvdOff + 156 + 25] = 0x02
+
+        // Sector 17: Volume Descriptor Set Terminator (\xFFCD001\x01)
+        val termOff = 17 * sectorSize
+        image[termOff] = 0xFF.toByte()
+        System.arraycopy("CD001".toByteArray(Charsets.US_ASCII), 0, image, termOff + 1, 5)
+        image[termOff + 6] = 1
+
+        // Sector 18: Root Directory entries
+        var rPos = rootDirLba * sectorSize
+        rootDirs.forEach { dirName ->
+            rPos += writeDirRecord(image, rPos, dirName, 21, sectorSize, isDir = true)
+        }
+        rootFiles.forEach { fileName ->
+            rPos += writeDirRecord(image, rPos, "$fileName;1", 21, 16, isDir = false)
+        }
+        if (efiDirLba >= 0) {
+            rPos += writeDirRecord(image, rPos, "EFI", efiDirLba, sectorSize, isDir = true)
+            var ePos = efiDirLba * sectorSize
+            ePos += writeDirRecord(image, ePos, "BOOT", bootDirLba, sectorSize, isDir = true)
+            var bPos = bootDirLba * sectorSize
+            efiBootFiles.forEach { bootFile ->
+                bPos += writeDirRecord(image, bPos, "$bootFile;1", 21, 64, isDir = false)
+            }
+        }
+        if (dotDiskDirLba >= 0 && dotDiskInfo != null) {
+            rPos += writeDirRecord(image, rPos, ".DISK", dotDiskDirLba, sectorSize, isDir = true)
+            val infoBytes = dotDiskInfo.toByteArray(Charsets.UTF_8)
+            var dPos = dotDiskDirLba * sectorSize
+            writeDirRecord(image, dPos, "INFO;1", dotDiskInfoFileLba, infoBytes.size, isDir = false)
+            System.arraycopy(infoBytes, 0, image, dotDiskInfoFileLba * sectorSize, infoBytes.size.coerceAtMost(sectorSize))
+        }
+
+        return image
+    }
+
+    @Test
+    fun `iso os detector identifies windows xp x64 xp x86 win11 arm64 ubuntu and protects driver isos`() {
+        // 1. Windows XP Professional x64 Edition (opaque filename, identified strictly via ISO-9660 /AMD64 + /I386 + /WIN51AP)
+        val xpX64Bytes = buildSyntheticIsoImage(
+            volumeId = "ARMPXVOL_EN",
+            publisherId = "MICROSOFT CORPORATION",
+            rootDirs = listOf("AMD64", "I386"),
+            rootFiles = listOf("WIN51", "WIN51AP", "SETUP.EXE")
+        )
+        val xpX64Detected = com.example.engine.IsoOsDetector.inspectBytes("opaque_installer.iso", xpX64Bytes)
+        assertEquals("WINXP_X64", xpX64Detected.osId)
+        assertEquals("Windows", xpX64Detected.osFamily)
+        assertEquals(QemuCommandBuilder.ARCH_X86_64, xpX64Detected.architecture)
+        assertEquals("SEABIOS_LEGACY", xpX64Detected.bootloaderMode)
+        assertEquals("ide", xpX64Detected.storageController)
+        assertEquals("core2duo", xpX64Detected.cpuModel)
+        assertEquals("std", xpX64Detected.vgaCard)
+        assertEquals("rtl8139", xpX64Detected.nicModel)
+        assertEquals("AC97", xpX64Detected.audioDevice)
+        assertEquals("piix3-usb-uhci", xpX64Detected.usbController)
+        assertFalse(xpX64Detected.hyperVEnlightenments)
+        assertFalse(xpX64Detected.isDriverOrUtilityIso)
+
+        val baseVm = VirtualMachineEntity(
+            name = "Generic VM",
+            osFamily = "Linux",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 4,
+            ramLimitMb = 3072,
+            primaryImageUri = "/sdcard/xp_x64.qcow2",
+            primaryImageName = "xp_x64.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 24_000_000_000L,
+            driverIsoUri = "content://xp_x64.iso",
+            driverIsoName = "opaque_installer.iso"
+        )
+        val configuredXpX64Vm = xpX64Detected.applyToVm(baseVm, maxHostCores = 8, safeMaxRamMb = 4096)
+            .copy(name = xpX64Detected.recommendedVmName)
+        val xpX64Cmd = QemuCommandBuilder.buildCommand(
+            vm = configuredXpX64Vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/xp_x64.qcow2",
+            driverIsoPath = "/sdcard/xp_x64.iso",
+            uefiBiosPath = "/data/files/qemu-share/bios-256k.bin"
+        )
+        assertTrue(xpX64Cmd[0].endsWith("libqemu-system-x86_64.so"))
+        assertTrue(xpX64Cmd.any { it == "pc" || it.startsWith("pc,") })
+        assertTrue(xpX64Cmd.contains("core2duo"))
+        assertTrue(xpX64Cmd.contains("ide-hd,drive=drive0,bootindex=2"))
+        assertTrue(xpX64Cmd.contains("ide-cd,drive=cdrom0,id=scsi_cdrom0,bootindex=1"))
+        assertTrue(xpX64Cmd.contains("rtl8139,netdev=net0"))
+        assertTrue(xpX64Cmd.contains("AC97,audiodev=snd0"))
+        assertTrue(xpX64Cmd.contains("piix3-usb-uhci,id=uhci"))
+        assertFalse(xpX64Cmd.any { it.contains("hv-time") })
+
+        // Verify WINXP_X64_EDITION preset exists and VmBootHealthAdvisor auto-fixes broken XP x64 config
+        assertTrue(QemuCommandBuilder.VM_PRESETS.any { it.id == "WINXP_X64_EDITION" })
+        val brokenXpX64 = configuredXpX64Vm.copy(
+            bootloaderMode = "UEFI_EDK2",
+            storageController = "nvme",
+            usbController = "qemu-xhci",
+            hyperVEnlightenments = true
+        )
+        val host = com.example.engine.HostSystemSpecs(
+            socLabel = "Snapdragon 8 Gen 3",
+            supportedAbis = listOf("arm64-v8a"),
+            cpuCoreCount = 8,
+            totalRamMb = 8192,
+            availableRamMb = 4096,
+            hostNetworkConnected = true,
+            hostNetworkTransport = "Wi-Fi",
+            hostRxBytes = 0L,
+            hostTxBytes = 0L
+        )
+        val xpAudit = com.example.engine.VmBootHealthAdvisor.auditVm(brokenXpX64, host)
+        assertTrue(xpAudit.canAutoOptimize)
+        val xpFixed = com.example.engine.VmBootHealthAdvisor.applyAutoOptimize(brokenXpX64, host)
+        assertEquals("SEABIOS_LEGACY", xpFixed.bootloaderMode)
+        assertEquals("ide", xpFixed.storageController)
+        assertEquals("piix3-usb-uhci", xpFixed.usbController)
+        assertFalse(xpFixed.hyperVEnlightenments)
+
+        // 2. Windows XP 32-bit (/I386 + /WIN51IP without /AMD64)
+        val xpX86Bytes = buildSyntheticIsoImage(
+            volumeId = "GRTMPVOL_EN",
+            publisherId = "MICROSOFT CORPORATION",
+            rootDirs = listOf("I386"),
+            rootFiles = listOf("WIN51", "WIN51IP")
+        )
+        val xpX86Detected = com.example.engine.IsoOsDetector.inspectBytes("disc.iso", xpX86Bytes)
+        assertEquals("WINXP_X86", xpX86Detected.osId)
+        assertEquals(QemuCommandBuilder.ARCH_I386, xpX86Detected.architecture)
+        assertEquals("ide", xpX86Detected.storageController)
+
+        // 3. Windows 11 ARM64 (/SOURCES + /EFI/BOOT/BOOTAA64.EFI)
+        val win11ArmBytes = buildSyntheticIsoImage(
+            volumeId = "CCCOMA_A64FRE_EN-US_DV9",
+            publisherId = "MICROSOFT CORPORATION",
+            rootDirs = listOf("SOURCES"),
+            efiBootFiles = listOf("BOOTAA64.EFI")
+        )
+        val win11ArmDetected = com.example.engine.IsoOsDetector.inspectBytes("windows_installer.iso", win11ArmBytes)
+        assertEquals("WIN11_ARM64", win11ArmDetected.osId)
+        assertEquals(QemuCommandBuilder.ARCH_AARCH64, win11ArmDetected.architecture)
+        assertEquals("nvme", win11ArmDetected.storageController)
+        assertEquals("ramfb", win11ArmDetected.vgaCard)
+        assertEquals("SNAPDRAGON_X2_ELITE", win11ArmDetected.cpuModel)
+
+        // 4. Ubuntu ARM64 (/.disk/info + /EFI/BOOT/BOOTAA64.EFI)
+        val ubuntuArmBytes = buildSyntheticIsoImage(
+            volumeId = "UBUNTU 24_04 LTS ARM64",
+            efiBootFiles = listOf("BOOTAA64.EFI"),
+            dotDiskInfo = "Ubuntu 24.04.1 LTS \"Noble Numbat\" - Release arm64 (20240827)"
+        )
+        val ubuntuDetected = com.example.engine.IsoOsDetector.inspectBytes("linux.iso", ubuntuArmBytes)
+        assertEquals("Linux", ubuntuDetected.osFamily)
+        assertEquals(QemuCommandBuilder.ARCH_AARCH64, ubuntuDetected.architecture)
+        assertEquals("virtio-blk", ubuntuDetected.storageController)
+        assertEquals("virtio-gpu-pci", ubuntuDetected.vgaCard)
+
+        // 5. Driver ISO guard (virtio-win.iso must NOT overwrite guest VM hardware)
+        val virtioIsoDetected = com.example.engine.IsoOsDetector.inspectBytes("virtio-win-0.1.262.iso", ByteArray(0))
+        assertTrue(virtioIsoDetected.isDriverOrUtilityIso)
+        assertEquals(configuredXpX64Vm, virtioIsoDetected.applyToVm(configuredXpX64Vm, 8, 4096))
+    }
+
+    @Test
+    fun `verify true os theme presets tokens and color schemes`() {
+        assertEquals(6, OsVisualTheme.trueOsPresets.size)
+        assertEquals(OsVisualTheme.SNAPVM_CYBER, OsVisualTheme.fromId("UNKNOWN_ID"))
+
+        val studio = com.example.ui.theme.themeTokensFor(OsVisualTheme.SNAPVM_CYBER)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF0A0F14), studio.backgroundColor)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF00B4D8), studio.primaryAccent)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF10B981), studio.secondaryAccent)
+        assertFalse(studio.isLightSurface)
+
+        val win95 = com.example.ui.theme.themeTokensFor(OsVisualTheme.WINDOWS_95_CLASSIC)
+        assertEquals(0, win95.cardTopCornerRadius.value.toInt())
+        assertEquals(0, win95.cardBottomCornerRadius.value.toInt())
+        assertTrue(win95.hasWin95Bevel)
+        assertTrue(win95.isLightSurface)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFC0C0C0), win95.surfaceColor)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF000080), win95.headerSolidColor)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF000000), win95.textPrimary)
+
+        val xpLuna = com.example.ui.theme.themeTokensFor(OsVisualTheme.WINDOWS_XP_LUNA)
+        assertEquals(6, xpLuna.cardTopCornerRadius.value.toInt())
+        assertEquals(0, xpLuna.cardBottomCornerRadius.value.toInt())
+        assertTrue(xpLuna.isLightSurface)
+        assertTrue(xpLuna.headerGradientColors.contains(androidx.compose.ui.graphics.Color(0xFF245EDC)))
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFECE9D8), xpLuna.cardContainerColor)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF3C9E3C), xpLuna.primaryActionContainer)
+
+        val win7Aero = com.example.ui.theme.themeTokensFor(OsVisualTheme.WINDOWS_7_AERO)
+        assertEquals(8, win7Aero.cardTopCornerRadius.value.toInt())
+        assertTrue(win7Aero.isAeroGlass)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF38BDF8), win7Aero.primaryAccent)
+        assertTrue(win7Aero.specularInnerBorderColor.alpha > 0.1f)
+
+        val win11Mica = com.example.ui.theme.themeTokensFor(OsVisualTheme.WINDOWS_11_FLUENT)
+        assertEquals(8, win11Mica.cardTopCornerRadius.value.toInt())
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF202020), win11Mica.backgroundColor)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF2C2C2C), win11Mica.cardContainerColor)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF60CDFF), win11Mica.primaryAccent)
+
+        val macDark = com.example.ui.theme.themeTokensFor(OsVisualTheme.MACOS_AQUA)
+        assertEquals(10, macDark.cardTopCornerRadius.value.toInt())
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF1E1E1E), macDark.surfaceColor)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF0A84FF), macDark.primaryActionContainer)
+        assertTrue(macDark.hasTrafficLights)
+
+        OsVisualTheme.entries.forEach { preset ->
+            val scheme = com.example.ui.theme.colorSchemeForOsTheme(preset)
+            val tokens = com.example.ui.theme.themeTokensFor(preset)
+            assertEquals(tokens.theme, preset)
+            assertEquals(tokens.backgroundColor, scheme.background)
+            assertEquals(tokens.textPrimary, scheme.onSurface)
+        }
+    }
 }
+
+
 
 
 

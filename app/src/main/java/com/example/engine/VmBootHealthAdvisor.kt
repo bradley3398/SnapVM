@@ -86,31 +86,54 @@ object VmBootHealthAdvisor {
                 )
             }
 
-            // 4. I/O data-plane & cache fast-path
-            if (!vm.ioThreadEnabled || vm.diskCacheMode == "writethrough" || !vm.virtioRngEnabled) {
-                optimizable = true
-                score -= 10
-                findings += VmHealthFinding(
-                    title = "Storage I/O or RNG fast-path disabled",
-                    detail = "Enable asynchronous IOThread0, writeback cache, and virtio-rng for faster OS boot.",
-                    severity = HealthFindingSeverity.OPTIMIZATION
-                )
-            }
-
-            // 5. Windows x86/x86_64 enlightenments
+            // 4. Legacy / Pre-Vista Windows check (XP, XP x64, 2003, 2000, 98)
             val isX86 = vm.architecture == QemuCommandBuilder.ARCH_X86_64 || vm.architecture == QemuCommandBuilder.ARCH_I386
             val isWindows = vm.osFamily.equals("Windows", ignoreCase = true)
-            if (isX86 && isWindows && (!vm.hyperVEnlightenments || !vm.noHpetOnX86)) {
-                optimizable = true
-                score -= 10
-                findings += VmHealthFinding(
-                    title = "Windows x86 enlightenments off",
-                    detail = "Enabling Hyper-V enlightenments and disabling HPET reduces TCG timer overhead.",
-                    severity = HealthFindingSeverity.OPTIMIZATION
-                )
+            val hintLower = "${vm.name} ${vm.primaryImageName} ${vm.driverIsoName.orEmpty()}".lowercase()
+            val isPreVistaWindows = isWindows && listOf(
+                "winxp", "win xp", "windows xp", "windows_xp", "xp x64", "xpx64", "xp64",
+                "server 2003", "server2003", "win2003", "win 2003", "windows 2003",
+                "armpx", "crmpx", "win2000", "win 2000", "windows 2000", "win98", "win 98", "windows 98"
+            ).any { hintLower.contains(it) }
+
+            if (isPreVistaWindows && isX86) {
+                val badStorage = vm.storageController !in setOf("ide", "lsi-scsi", "am53c974")
+                val badBios = !vm.bootloaderMode.startsWith("SEABIOS_")
+                val badUsb = vm.usbController !in setOf("piix3-usb-uhci", "vt82c686b-usb-uhci", "none")
+                if (badStorage || badBios || badUsb || vm.hyperVEnlightenments) {
+                    optimizable = true
+                    score -= 18
+                    findings += VmHealthFinding(
+                        title = "Legacy Windows (XP/XP x64) needs SeaBIOS + IDE",
+                        detail = "Auto-fix switches to SeaBIOS Legacy, IDE (i440FX), Core2Duo/RTL8139, USB UHCI, and disables Hyper-V MSRs.",
+                        severity = HealthFindingSeverity.WARNING
+                    )
+                }
+            } else {
+                // 5. I/O data-plane & cache fast-path
+                if (!vm.ioThreadEnabled || vm.diskCacheMode == "writethrough" || !vm.virtioRngEnabled) {
+                    optimizable = true
+                    score -= 10
+                    findings += VmHealthFinding(
+                        title = "Storage I/O or RNG fast-path disabled",
+                        detail = "Enable asynchronous IOThread0, writeback cache, and virtio-rng for faster OS boot.",
+                        severity = HealthFindingSeverity.OPTIMIZATION
+                    )
+                }
+
+                // 6. Modern Windows x86/x86_64 enlightenments
+                if (isX86 && isWindows && (!vm.hyperVEnlightenments || !vm.noHpetOnX86)) {
+                    optimizable = true
+                    score -= 10
+                    findings += VmHealthFinding(
+                        title = "Windows x86 enlightenments off",
+                        detail = "Enabling Hyper-V enlightenments and disabling HPET reduces TCG timer overhead.",
+                        severity = HealthFindingSeverity.OPTIMIZATION
+                    )
+                }
             }
 
-            // 6. Probed SDL2 capability vs selected display backend
+            // 7. Probed SDL2 capability vs selected display backend
             if (preFlight != null &&
                 vm.displayBackend == QemuCommandBuilder.DISPLAY_SDL_NATIVE &&
                 !preFlight.capabilities.supportsNativeSdl
@@ -124,7 +147,7 @@ object VmBootHealthAdvisor {
                 )
             }
 
-            // 7. SPICE audio alignment
+            // 8. SPICE audio alignment
             if (vm.displayBackend == QemuCommandBuilder.DISPLAY_SPICE &&
                 vm.audioBackend != "none" &&
                 vm.audioBackend != "spice" &&
@@ -174,14 +197,41 @@ object VmBootHealthAdvisor {
         val isX86 = tuned.architecture == QemuCommandBuilder.ARCH_X86_64 ||
             tuned.architecture == QemuCommandBuilder.ARCH_I386
         val isWindows = tuned.osFamily.equals("Windows", ignoreCase = true)
+        val hintLower = "${tuned.name} ${tuned.primaryImageName} ${tuned.driverIsoName.orEmpty()}".lowercase()
+        val isPreVistaWindows = isWindows && isX86 && listOf(
+            "winxp", "win xp", "windows xp", "windows_xp", "xp x64", "xpx64", "xp64",
+            "server 2003", "server2003", "win2003", "win 2003", "windows 2003",
+            "armpx", "crmpx", "win2000", "win 2000", "windows 2000", "win98", "win 98", "windows 98"
+        ).any { hintLower.contains(it) }
+
+        tuned = if (isPreVistaWindows) {
+            tuned.copy(
+                bootloaderMode = "SEABIOS_LEGACY",
+                storageController = if (tuned.storageController in setOf("ide", "lsi-scsi", "am53c974")) tuned.storageController else "ide",
+                usbController = "piix3-usb-uhci",
+                cpuModel = if (tuned.cpuModel == "AUTO_FAST" || tuned.cpuModel == "max" || tuned.cpuModel.isBlank()) "core2duo" else tuned.cpuModel,
+                nicModel = if (tuned.nicModel == "virtio-net-pci" || tuned.nicModel == "e1000e") "rtl8139" else tuned.nicModel,
+                audioDevice = if (tuned.audioDevice == "intel-hda" || tuned.audioDevice == "ich9-intel-hda" || tuned.audioDevice == "virtio-sound-pci") "AC97" else tuned.audioDevice,
+                vgaCard = if (tuned.vgaCard in setOf("virtio-vga", "virtio-vga-gl", "virtio-vga-venus", "qxl-vga")) "std" else tuned.vgaCard,
+                hyperVEnlightenments = false,
+                noHpetOnX86 = true,
+                ioThreadEnabled = false,
+                virtioRngEnabled = false,
+                virtioBalloonEnabled = false,
+                diskCacheMode = if (tuned.diskCacheMode == "writethrough") "writeback" else tuned.diskCacheMode
+            )
+        } else {
+            tuned.copy(
+                ioThreadEnabled = true,
+                virtioRngEnabled = true,
+                virtioBalloonEnabled = true,
+                diskCacheMode = if (tuned.diskCacheMode == "writethrough") "writeback" else tuned.diskCacheMode,
+                hyperVEnlightenments = if (isX86 && isWindows) true else tuned.hyperVEnlightenments,
+                noHpetOnX86 = if (isX86 && isWindows) true else tuned.noHpetOnX86
+            )
+        }
 
         tuned = tuned.copy(
-            ioThreadEnabled = true,
-            virtioRngEnabled = true,
-            virtioBalloonEnabled = true,
-            diskCacheMode = if (tuned.diskCacheMode == "writethrough") "writeback" else tuned.diskCacheMode,
-            hyperVEnlightenments = if (isX86 && isWindows) true else tuned.hyperVEnlightenments,
-            noHpetOnX86 = if (isX86 && isWindows) true else tuned.noHpetOnX86,
             displayBackend = if (preFlight != null &&
                 tuned.displayBackend == QemuCommandBuilder.DISPLAY_SDL_NATIVE &&
                 !preFlight.capabilities.supportsNativeSdl

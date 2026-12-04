@@ -884,18 +884,22 @@ fun DisplayAndConsoleScreen(
                 }
             }
 
+            val hasActiveFrame = vncConnectionState is VncConnectionState.Connected &&
+                vncConnectionState.width > 0 &&
+                vncConnectionState.height > 0
+
             // Primary Edge-to-Edge Display Surface + Floating Fullscreen HUD
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .then(
-                        if (isImmersiveFullscreen) {
+                        if (isImmersiveFullscreen || hasActiveFrame) {
                             Modifier.background(Color.Black)
                         } else {
                             Modifier
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xFF05080E))
+                                .background(Color.Black)
                                 .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                         }
                     )
@@ -1104,40 +1108,11 @@ fun DisplayAndConsoleScreen(
                     .testTag("vnc_framebuffer_canvas"),
                 contentAlignment = Alignment.Center
             ) {
-                val hasActiveFrame = vncConnectionState is VncConnectionState.Connected &&
-                    vncConnectionState.width > 0 &&
-                    vncConnectionState.height > 0
-
-                if (hasActiveFrame && useNativeSurfaceRenderer) {
-                    AndroidView(
-                        factory = { ctx ->
-                            NativeDisplaySurfaceView(ctx).apply {
-                                attachClient(vncClient)
-                                updateTargetRefreshRate(vncTargetFps)
-                            }
-                        },
-                        update = { view ->
-                            view.attachClient(vncClient)
-                            view.updateTargetRefreshRate(vncTargetFps)
-                            view.updateOverlayState(
-                                scaling = scalingMode,
-                                cursor = cursorMode,
-                                cursorX = trackpadX,
-                                cursorY = trackpadY,
-                                dragging = trackpadDraggingButton,
-                                buttonMask = vncActiveButtonMask
-                            )
-                        },
-                        onRelease = { view ->
-                            view.detachClient()
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("native_display_surface_view")
-                    )
-                } else if (hasActiveFrame) {
-                    ComposeVncFramebufferLayer(
+                if (hasActiveFrame) {
+                    IsolatedVmDisplayCanvas(
+                        useNativeSurfaceRenderer = useNativeSurfaceRenderer,
                         vncClient = vncClient,
+                        vncTargetFps = vncTargetFps,
                         scalingMode = scalingMode,
                         cursorMode = cursorMode,
                         trackpadX = trackpadX,
@@ -2304,6 +2279,70 @@ internal fun mapCanvasPointToFramebuffer(
     val vx = (normX * maxFbX).toInt().coerceIn(0, maxFbX)
     val vy = (normY * maxFbY).toInt().coerceIn(0, maxFbY)
     return vx to vy
+}
+
+/**
+ * Hardware-isolated active VM display container.
+ * Intentionally avoids reading MaterialTheme, LocalOsVisualTheme, or LocalSnapVmThemeTokens
+ * and keeps the VM canvas strictly Color.Black so theme switches never recompose or drop FPS.
+ */
+@Composable
+private fun IsolatedVmDisplayCanvas(
+    useNativeSurfaceRenderer: Boolean,
+    vncClient: VncClient,
+    vncTargetFps: Int,
+    scalingMode: ResolutionScalingMode,
+    cursorMode: CursorInputMode,
+    trackpadX: Float,
+    trackpadY: Float,
+    trackpadDraggingButton: Boolean,
+    vncActiveButtonMask: Int
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .testTag("isolated_vm_display_canvas")
+    ) {
+        if (useNativeSurfaceRenderer) {
+            AndroidView(
+                factory = { ctx ->
+                    NativeDisplaySurfaceView(ctx).apply {
+                        attachClient(vncClient)
+                        updateTargetRefreshRate(vncTargetFps)
+                    }
+                },
+                update = { view ->
+                    view.attachClient(vncClient)
+                    view.updateTargetRefreshRate(vncTargetFps)
+                    view.updateOverlayState(
+                        scaling = scalingMode,
+                        cursor = cursorMode,
+                        cursorX = trackpadX,
+                        cursorY = trackpadY,
+                        dragging = trackpadDraggingButton,
+                        buttonMask = vncActiveButtonMask
+                    )
+                },
+                onRelease = { view ->
+                    view.detachClient()
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("native_display_surface_view")
+            )
+        } else {
+            ComposeVncFramebufferLayer(
+                vncClient = vncClient,
+                scalingMode = scalingMode,
+                cursorMode = cursorMode,
+                trackpadX = trackpadX,
+                trackpadY = trackpadY,
+                trackpadDraggingButton = trackpadDraggingButton,
+                vncActiveButtonMask = vncActiveButtonMask
+            )
+        }
+    }
 }
 
 /**

@@ -95,7 +95,13 @@ import com.example.engine.QemuProcessState
 import com.example.engine.VmAssetId
 import com.example.engine.VmBootHealthAdvisor
 import com.example.ui.theme.LocalOsVisualTheme
+import com.example.ui.theme.LocalSnapVmThemeTokens
 import com.example.ui.theme.OsVisualTheme
+import com.example.ui.theme.SnapVmWindowHeaderStrip
+import com.example.ui.theme.buttonShape
+import com.example.ui.theme.nestedPanelShape
+import com.example.ui.theme.snapVmCardChrome
+import com.example.ui.theme.snapVmPrimaryButtonColors
 import com.example.viewmodel.PickedSafFile
 import com.example.viewmodel.VmPerformanceTier
 
@@ -322,77 +328,88 @@ fun MachinesScreen(
 
         if (virtualMachines.isEmpty()) {
             item {
+                val tokens = LocalSnapVmThemeTokens.current
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
-                        .padding(28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .snapVmCardChrome(tokens)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Computer,
-                        contentDescription = "No Virtual Machines",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(44.dp)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "No Virtual Machines Configured",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Tap 'New VM' to pick an OS Configuration Preset, configure BIOS/UEFI/Direct-Kernel bootloader, Vulkan/OpenGL GPU acceleration, and create a virtual disk image in any folder.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    if (tokens.hasHeaderBar) {
+                        SnapVmWindowHeaderStrip(
+                            title = "Virtual Machine Library",
+                            tokens = tokens
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        FilledTonalButton(
-                            onClick = { showVmCatalogSheet = true },
-                            modifier = Modifier.testTag("empty_download_vms_button")
+                        Icon(
+                            imageVector = Icons.Default.Computer,
+                            contentDescription = "No Virtual Machines",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "No Virtual Machines Configured",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Tap 'New VM' to pick an OS Configuration Preset, configure BIOS/UEFI/Direct-Kernel bootloader, Vulkan/OpenGL GPU acceleration, and create a virtual disk image in any folder.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Download GUI VMs", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(
-                            onClick = onImportCvbiClick,
-                            enabled = !cvbiImportProgress.isImporting,
-                            modifier = Modifier.testTag("empty_import_cvbi_button")
-                        ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Import .cvbi", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(
-                            onClick = onImportSnapVmClick,
-                            modifier = Modifier.testTag("empty_import_snapvm_button")
-                        ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Import .snapvm", maxLines = 1, softWrap = false)
-                        }
-                        Button(
-                            onClick = {
-                                onClearPendingFiles()
-                                showCreateSheet = true
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier.testTag("empty_create_vm_button")
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Create VM", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            FilledTonalButton(
+                                onClick = { showVmCatalogSheet = true },
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("empty_download_vms_button")
+                            ) {
+                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Download GUI VMs", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onImportCvbiClick,
+                                enabled = !cvbiImportProgress.isImporting,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("empty_import_cvbi_button")
+                            ) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Import .cvbi", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onImportSnapVmClick,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("empty_import_snapvm_button")
+                            ) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Import .snapvm", maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                onClick = {
+                                    onClearPendingFiles()
+                                    showCreateSheet = true
+                                },
+                                colors = snapVmPrimaryButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.testTag("empty_create_vm_button")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Create VM", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
@@ -655,12 +672,11 @@ private fun OsThemeSelectorBar(
     currentTheme: OsVisualTheme,
     onSelectTheme: (OsVisualTheme) -> Unit
 ) {
+    val tokens = LocalSnapVmThemeTokens.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+            .snapVmCardChrome(tokens)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -737,32 +753,23 @@ private fun PreFlightBanner(
     onImportSnapVmClick: () -> Unit,
     onCreateVmClick: () -> Unit
 ) {
-    Box(
+    val tokens = LocalSnapVmThemeTokens.current
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.surfaceVariant,
-                        MaterialTheme.colorScheme.surface,
-                        MaterialTheme.colorScheme.background
-                    )
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)
-                    )
-                ),
-                shape = RoundedCornerShape(20.dp)
-            )
-            .padding(16.dp)
+            .snapVmCardChrome(tokens, isHighlighted = true)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (tokens.hasHeaderBar) {
+            SnapVmWindowHeaderStrip(
+                title = "SnapVM Hypervisor Pre-Flight",
+                subtitle = preFlight.recommendedAccel,
+                tokens = tokens
+            )
+        }
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -820,7 +827,7 @@ private fun PreFlightBanner(
             ) {
                 FilledTonalButton(
                     onClick = onOpenVmCatalogClick,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = tokens.buttonShape(),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier.testTag("download_vms_catalog_button")
                 ) {
@@ -837,7 +844,7 @@ private fun PreFlightBanner(
                 OutlinedButton(
                     onClick = onImportCvbiClick,
                     enabled = !isImportingCvbi,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = tokens.buttonShape(),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.testTag("import_cvbi_button")
                 ) {
@@ -852,7 +859,7 @@ private fun PreFlightBanner(
                 }
                 OutlinedButton(
                     onClick = onImportSnapVmClick,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = tokens.buttonShape(),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.testTag("import_snapvm_button")
                 ) {
@@ -867,7 +874,7 @@ private fun PreFlightBanner(
                 }
                 OutlinedButton(
                     onClick = onOpenSetupAndAssets,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = tokens.buttonShape(),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.testTag("open_setup_assets_button")
                 ) {
@@ -880,11 +887,8 @@ private fun PreFlightBanner(
                 }
                 Button(
                     onClick = onCreateVmClick,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    shape = RoundedCornerShape(12.dp),
+                    colors = snapVmPrimaryButtonColors(tokens),
+                    shape = tokens.buttonShape(),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier.testTag("create_vm_button")
                 ) {
@@ -972,6 +976,7 @@ private fun VmConfigCard(
 ) {
     var showCli by remember { mutableStateOf(false) }
     val activeOsTheme = LocalOsVisualTheme.current
+    val tokens = LocalSnapVmThemeTokens.current
 
     val statusText = when (vmState) {
         QemuProcessState.RUNNING -> "● RUNNING (PID ${activePid ?: "?"})"
@@ -988,91 +993,29 @@ private fun VmConfigCard(
         QemuProcessState.STOPPED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    val cardCorner = when (activeOsTheme) {
-        OsVisualTheme.WINDOWS_11_FLUENT -> 10.dp
-        OsVisualTheme.MACOS_AQUA -> 16.dp
-        OsVisualTheme.KALI_MATRIX -> 8.dp
-        else -> 18.dp
-    }
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(cardCorner))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(
-                width = 1.dp,
-                color = if (vmState == QemuProcessState.RUNNING) MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)
-                else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-                shape = RoundedCornerShape(cardCorner)
+            .snapVmCardChrome(
+                tokens = tokens,
+                isHighlighted = vmState == QemuProcessState.RUNNING,
+                isError = vmState == QemuProcessState.ERROR
             )
             .testTag("vm_card_${vm.id}")
     ) {
         // Authentic OS Chrome Header Strip per selected theme
-        when (activeOsTheme) {
-            OsVisualTheme.MACOS_AQUA -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFFF5F57)))
-                        Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFFEBC2E)))
-                        Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF28C840)))
-                    }
-                    Text(
-                        text = "${vm.name}.app • Aqua VM Window",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+        if (tokens.hasHeaderBar) {
+            val stripTitle = when (activeOsTheme) {
+                OsVisualTheme.MACOS_AQUA -> "${vm.name}.app • macOS Container"
+                OsVisualTheme.UBUNTU_YARU -> "GNOME / Yaru Shell Container"
+                OsVisualTheme.KALI_MATRIX -> "┌──(root㉿kali)-[~/vms/${vm.architecture}]"
+                else -> "${vm.name} • ${vm.architecture.uppercase()}"
             }
-            OsVisualTheme.WINDOWS_11_FLUENT -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-            }
-            OsVisualTheme.UBUNTU_YARU -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
-                    Text(
-                        text = "GNOME / Yaru Shell Container",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-            OsVisualTheme.KALI_MATRIX -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF070A0F))
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "┌──(root㉿kali)-[~/vms/${vm.architecture}]",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                }
-            }
-            OsVisualTheme.SNAPVM_CYBER -> Unit
+            SnapVmWindowHeaderStrip(
+                title = stripTitle,
+                subtitle = vm.engineType,
+                tokens = tokens
+            )
         }
 
         Column(
@@ -1584,7 +1527,7 @@ private fun VmConfigCard(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
                     ),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = tokens.buttonShape(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1597,11 +1540,8 @@ private fun VmConfigCard(
             } else {
                 Button(
                     onClick = onLaunch,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary,
-                        contentColor = MaterialTheme.colorScheme.onSecondary
-                    ),
-                    shape = RoundedCornerShape(12.dp),
+                    colors = snapVmPrimaryButtonColors(tokens),
+                    shape = tokens.buttonShape(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     modifier = Modifier
                         .fillMaxWidth()

@@ -100,7 +100,20 @@ import com.example.engine.QemuBinaryProbeResult
 import com.example.engine.QemuBundledFileEntry
 import com.example.engine.QemuPreFlightStatus
 import com.example.engine.VmAssetId
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import com.example.ui.theme.LocalSnapVmThemeTokens
+import com.example.ui.theme.MacTrafficLightDots
 import com.example.ui.theme.OsVisualTheme
+import com.example.ui.theme.SnapVmThemeTokens
+import com.example.ui.theme.SnapVmWindowHeaderStrip
+import com.example.ui.theme.buttonShape
+import com.example.ui.theme.nestedPanelShape
+import com.example.ui.theme.snapVmCardChrome
+import com.example.ui.theme.snapVmPrimaryButtonColors
+import com.example.ui.theme.themeTokensFor
 
 @Composable
 fun ToolsAndSettingsScreen(
@@ -762,6 +775,8 @@ private fun SettingsSectionContent(
         notificationGranted = granted
     }
 
+    val tokens = LocalSnapVmThemeTokens.current
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -769,23 +784,37 @@ private fun SettingsSectionContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Visual Theme
+        // 1. True OS Themes Selector + Live Preview
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .snapVmCardChrome(tokens, isHighlighted = true)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (tokens.hasHeaderBar) {
+                    SnapVmWindowHeaderStrip(
+                        title = "True OS Themes • Appearance Studio",
+                        subtitle = osTheme.label,
+                        tokens = tokens
+                    )
+                }
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("OS Visual Theme", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Column {
+                                Text("True OS Themes", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Instant full-app shell skin (VM display stays hardware-black)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         Text(
                             text = osTheme.badge,
@@ -796,38 +825,81 @@ private fun SettingsSectionContent(
                             softWrap = false
                         )
                     }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+
+                    // 2-column grid of the 6 True OS Theme presets
+                    val truePresets = OsVisualTheme.trueOsPresets
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        truePresets.chunked(2).forEach { rowThemes ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowThemes.forEach { preset ->
+                                    val presetTokens = remember(preset) { themeTokensFor(preset) }
+                                    val isSelected = osTheme == preset
+                                    TrueOsThemePresetTile(
+                                        preset = preset,
+                                        presetTokens = presetTokens,
+                                        selected = isSelected,
+                                        onClick = { onSelectOsTheme(preset) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (rowThemes.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+
+                    // Secondary Linux Distro Accents
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OsVisualTheme.entries.forEach { theme ->
+                        Text(
+                            text = "Distro Accents:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OsVisualTheme.distroPresets.forEach { theme ->
                             FilterChip(
                                 selected = osTheme == theme,
                                 onClick = { onSelectOsTheme(theme) },
                                 leadingIcon = {
                                     Box(
                                         modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(androidx.compose.ui.graphics.Color(theme.accentHex))
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(theme.accentHex))
                                     )
                                 },
-                                label = { Text(theme.label, maxLines = 1, softWrap = false) },
+                                label = { Text(theme.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                                 modifier = Modifier.testTag("settings_theme_${theme.id}")
                             )
                         }
                     }
+
+                    // Live Interactive Preview Window
+                    TrueOsThemeLivePreviewCard(tokens = tokens)
                 }
             }
         }
 
         // 2. Display & Performance Settings
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .snapVmCardChrome(tokens)
             ) {
+                if (tokens.hasHeaderBar) {
+                    SnapVmWindowHeaderStrip(
+                        title = "Display & Performance",
+                        tokens = tokens
+                    )
+                }
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
@@ -884,11 +956,17 @@ private fun SettingsSectionContent(
 
         // 3. Startup & Storage Settings
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .snapVmCardChrome(tokens)
             ) {
+                if (tokens.hasHeaderBar) {
+                    SnapVmWindowHeaderStrip(
+                        title = "Startup & Disk Storage",
+                        tokens = tokens
+                    )
+                }
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -906,6 +984,7 @@ private fun SettingsSectionContent(
 
                     OutlinedButton(
                         onClick = onReopenWelcomeScreen,
+                        shape = tokens.buttonShape(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("settings_open_welcome_now_button")
@@ -925,12 +1004,14 @@ private fun SettingsSectionContent(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(
                             onClick = onPickDiskTargetDirectoryClick,
+                            shape = tokens.buttonShape(),
                             modifier = Modifier.weight(1f).testTag("settings_pick_disk_dir")
                         ) {
                             Text("Choose Folder", maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = onResetDiskTargetDirectoryClick,
+                            shape = tokens.buttonShape(),
                             modifier = Modifier.weight(1f).testTag("settings_reset_disk_dir")
                         ) {
                             Text("Use Internal", maxLines = 1, softWrap = false)
@@ -942,11 +1023,17 @@ private fun SettingsSectionContent(
 
         // 4. Permissions & System Integration
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .snapVmCardChrome(tokens)
             ) {
+                if (tokens.hasHeaderBar) {
+                    SnapVmWindowHeaderStrip(
+                        title = "App Permissions & System Access",
+                        tokens = tokens
+                    )
+                }
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
@@ -957,7 +1044,7 @@ private fun SettingsSectionContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(tokens.nestedPanelShape())
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                             .padding(12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -982,6 +1069,8 @@ private fun SettingsSectionContent(
                         if (!notificationGranted && requiresNotifPermission) {
                             Button(
                                 onClick = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                colors = snapVmPrimaryButtonColors(tokens),
+                                shape = tokens.buttonShape(),
                                 modifier = Modifier.testTag("settings_grant_notifications_button")
                             ) {
                                 Text("Grant", maxLines = 1, softWrap = false)
@@ -1004,6 +1093,7 @@ private fun SettingsSectionContent(
                                 }
                                 context.startActivity(intent)
                             },
+                            shape = tokens.buttonShape(),
                             modifier = Modifier.weight(1f).testTag("settings_open_android_app_info")
                         ) {
                             Text("Android App Info", maxLines = 1, softWrap = false)
@@ -1024,6 +1114,7 @@ private fun SettingsSectionContent(
                                     )
                                 }
                             },
+                            shape = tokens.buttonShape(),
                             modifier = Modifier.weight(1f).testTag("settings_open_battery_settings")
                         ) {
                             Text("Battery Settings", maxLines = 1, softWrap = false)
@@ -1265,3 +1356,188 @@ private fun SettingsToggleRow(
         )
     }
 }
+
+@Composable
+private fun TrueOsThemePresetTile(
+    preset: OsVisualTheme,
+    presetTokens: SnapVmThemeTokens,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .snapVmCardChrome(
+                tokens = presetTokens,
+                containerColor = presetTokens.cardContainerColor,
+                isHighlighted = selected
+            )
+            .clickable(onClick = onClick)
+            .testTag("settings_theme_${preset.id}")
+    ) {
+        // Mini OS Header Preview Bar
+        when {
+            presetTokens.hasHeaderBar && presetTokens.headerGradientColors.size >= 2 && preset == OsVisualTheme.WINDOWS_XP_LUNA -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .background(Brush.verticalGradient(presetTokens.headerGradientColors))
+                )
+            }
+            preset == OsVisualTheme.WINDOWS_95_CLASSIC -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .background(presetTokens.headerSolidColor)
+                )
+            }
+            presetTokens.hasTrafficLights -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(presetTokens.elevatedSurfaceColor)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    MacTrafficLightDots(dotSize = 6.dp)
+                }
+            }
+            else -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(presetTokens.primaryAccent, presetTokens.secondaryAccent)
+                            )
+                        )
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(if (presetTokens.hasWin95Bevel) RoundedCornerShape(0.dp) else CircleShape)
+                            .background(presetTokens.primaryAccent)
+                    )
+                    Text(
+                        text = preset.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = presetTokens.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "Selected theme",
+                        tint = presetTokens.primaryAccent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            Text(
+                text = preset.badge,
+                style = MaterialTheme.typography.labelSmall,
+                color = presetTokens.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrueOsThemeLivePreviewCard(tokens: SnapVmThemeTokens) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(tokens.nestedPanelShape())
+            .background(tokens.backgroundColor)
+            .border(1.dp, tokens.borderColor.copy(alpha = 0.7f), tokens.nestedPanelShape())
+            .padding(10.dp)
+            .testTag("settings_theme_live_preview"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "LIVE THEME PREVIEW • ${tokens.theme.label.uppercase()}",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (tokens.isLightSurface) tokens.textPrimary else tokens.primaryAccent,
+            fontWeight = FontWeight.Bold
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .snapVmCardChrome(tokens, isHighlighted = true)
+        ) {
+            if (tokens.hasHeaderBar) {
+                SnapVmWindowHeaderStrip(
+                    title = "Windows 11 ARM64 • Workstation VM",
+                    subtitle = "${tokens.cardTopCornerRadius.value.toInt()}dp",
+                    tokens = tokens
+                )
+            }
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "SnapVM Studio Preview",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = tokens.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "4 vCPU • 4096 MB • TPM 2.0 • VNC 60 FPS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(tokens.buttonShape())
+                            .background(tokens.primaryActionContainer)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Launch",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.primaryActionContent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

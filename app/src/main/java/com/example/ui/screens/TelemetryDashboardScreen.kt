@@ -52,6 +52,9 @@ import com.example.engine.ProcessTelemetrySnapshot
 import com.example.engine.QemuProcessState
 import com.example.ui.components.CircularResourceGauge
 import com.example.ui.components.RealTimeWaveformChart
+import com.example.ui.theme.LocalSnapVmThemeTokens
+import com.example.ui.theme.SnapVmWindowHeaderStrip
+import com.example.ui.theme.snapVmCardChrome
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -72,6 +75,8 @@ fun TelemetryDashboardScreen(
         0f
     }
 
+    val tokens = LocalSnapVmThemeTokens.current
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -84,12 +89,19 @@ fun TelemetryDashboardScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .snapVmCardChrome(tokens, isHighlighted = telemetry.isRunning)
             ) {
+                if (tokens.hasHeaderBar) {
+                    SnapVmWindowHeaderStrip(
+                        title = "Process Telemetry • /proc",
+                        subtitle = if (telemetry.isRunning) "PID ${telemetry.pid}" else processState.name,
+                        tokens = tokens
+                    )
+                }
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -190,6 +202,7 @@ fun TelemetryDashboardScreen(
                         modifier = Modifier.testTag("toggle_network_status_view")
                     )
                 }
+                }
             }
         }
 
@@ -199,9 +212,7 @@ fun TelemetryDashboardScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                        .snapVmCardChrome(tokens)
                         .padding(16.dp)
                         .testTag("ethernet_network_status_panel"),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -543,12 +554,11 @@ private fun DeviceInfoSectionCard(
     testTag: String,
     content: @Composable () -> Unit
 ) {
+    val tokens = LocalSnapVmThemeTokens.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(18.dp))
+            .snapVmCardChrome(tokens)
             .padding(16.dp)
             .testTag(testTag),
         verticalArrangement = Arrangement.spacedBy(10.dp)

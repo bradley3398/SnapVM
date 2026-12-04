@@ -90,9 +90,15 @@ import com.example.ui.screens.SafPickerTarget
 import com.example.ui.screens.TelemetryDashboardScreen
 import com.example.ui.screens.ToolsAndSettingsScreen
 import com.example.ui.screens.WelcomeScreen
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.material3.HorizontalDivider
 import com.example.ui.theme.LocalOsVisualTheme
+import com.example.ui.theme.LocalSnapVmThemeTokens
+import com.example.ui.theme.MacTrafficLightDots
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.OsVisualTheme
+import com.example.ui.theme.SnapVmWindowHeaderStrip
+import com.example.ui.theme.nestedPanelShape
 import com.example.viewmodel.AppTab
 import com.example.viewmodel.PickedSafFile
 import com.example.viewmodel.VmManagerViewModel
@@ -982,19 +988,49 @@ private fun SnapVmTopAppBar(
     onOpenSettings: () -> Unit
 ) {
     val activeOsTheme = LocalOsVisualTheme.current
+    val tokens = LocalSnapVmThemeTokens.current
+    val topBarBg = when (activeOsTheme) {
+        OsVisualTheme.WINDOWS_7_AERO -> Color(0xCC112035)
+        else -> MaterialTheme.colorScheme.surface
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(topBarBg)
             .statusBarsPadding()
     ) {
-        if (activeOsTheme == OsVisualTheme.WINDOWS_11_FLUENT) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(MaterialTheme.colorScheme.primary)
-            )
+        when (activeOsTheme) {
+            OsVisualTheme.WINDOWS_95_CLASSIC -> {
+                SnapVmWindowHeaderStrip(
+                    title = "SnapVM Studio — Hypervisor Manager",
+                    tokens = tokens
+                )
+            }
+            OsVisualTheme.WINDOWS_XP_LUNA -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .background(Brush.verticalGradient(tokens.headerGradientColors))
+                )
+            }
+            OsVisualTheme.WINDOWS_11_FLUENT -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .background(tokens.primaryAccent)
+                )
+            }
+            OsVisualTheme.WINDOWS_7_AERO -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(Brush.horizontalGradient(listOf(tokens.specularInnerBorderColor, tokens.primaryAccent, tokens.specularInnerBorderColor)))
+                )
+            }
+            else -> Unit
         }
         Column(
             modifier = Modifier
@@ -1012,12 +1048,8 @@ private fun SnapVmTopAppBar(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (activeOsTheme == OsVisualTheme.MACOS_AQUA) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFFF5F57)))
-                                Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFFEBC2E)))
-                                Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF28C840)))
-                            }
+                        if (tokens.hasTrafficLights) {
+                            MacTrafficLightDots(dotSize = 10.dp)
                             Spacer(modifier = Modifier.width(8.dp))
                         } else {
                             Icon(
@@ -1030,7 +1062,7 @@ private fun SnapVmTopAppBar(
                         }
                         Text(
                             text = "SnapVM Studio",
-                            style = if (activeOsTheme == OsVisualTheme.KALI_MATRIX) {
+                            style = if (tokens.useMonospaceHeaders) {
                                 MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace)
                             } else {
                                 MaterialTheme.typography.titleMedium
@@ -1050,7 +1082,7 @@ private fun SnapVmTopAppBar(
                     ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(tokens.nestedPanelShape())
                                 .background(MaterialTheme.colorScheme.primaryContainer)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
@@ -1067,7 +1099,7 @@ private fun SnapVmTopAppBar(
                         val isLive = processState == QemuProcessState.RUNNING || processState == QemuProcessState.PAUSED
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(tokens.nestedPanelShape())
                                 .background(
                                     if (isLive) MaterialTheme.colorScheme.secondaryContainer
                                     else if (processState == QemuProcessState.ERROR) MaterialTheme.colorScheme.error.copy(alpha = 0.2f)
@@ -1112,40 +1144,44 @@ private fun SnapVmTopAppBar(
                 overflow = TextOverflow.Ellipsis
             )
 
-        AnimatedVisibility(visible = bannerMessage != null) {
-            bannerMessage?.let { msg ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = onDismissBanner,
-                        modifier = Modifier.size(24.dp)
+            AnimatedVisibility(visible = bannerMessage != null) {
+                bannerMessage?.let { msg ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .clip(tokens.nestedPanelShape())
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Dismiss notification",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(16.dp)
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
                         )
+                        IconButton(
+                            onClick = onDismissBanner,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss notification",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
         }
+        HorizontalDivider(
+            thickness = if (tokens.hasWin95Bevel) 2.dp else 1.dp,
+            color = if (tokens.hasWin95Bevel) tokens.bevelShadowColor else tokens.borderColor.copy(alpha = 0.65f)
+        )
     }
-}
 }
 
 @Composable
@@ -1153,114 +1189,135 @@ private fun SnapVmBottomNavigation(
     selectedTab: AppTab,
     onSelectTab: (AppTab) -> Unit
 ) {
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 8.dp
-    ) {
-        NavigationBarItem(
-            selected = selectedTab == AppTab.MACHINES,
-            onClick = { onSelectTab(AppTab.MACHINES) },
-            icon = { Icon(Icons.Default.Computer, contentDescription = "Machines") },
-            label = {
-                Text(
-                    "Machines",
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = MaterialTheme.colorScheme.primary,
-                selectedTextColor = MaterialTheme.colorScheme.primary,
-                indicatorColor = MaterialTheme.colorScheme.primaryContainer
-            ),
-            modifier = Modifier.testTag("nav_tab_machines")
+    val tokens = LocalSnapVmThemeTokens.current
+    val navBg = when (tokens.theme) {
+        OsVisualTheme.WINDOWS_7_AERO -> Color(0xCC112035)
+        else -> MaterialTheme.colorScheme.surface
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(
+            thickness = if (tokens.hasWin95Bevel) 2.dp else 1.dp,
+            color = if (tokens.hasWin95Bevel) tokens.bevelLightColor else tokens.borderColor.copy(alpha = 0.65f)
         )
+        NavigationBar(
+            containerColor = navBg,
+            tonalElevation = if (tokens.hasWin95Bevel) 0.dp else 6.dp
+        ) {
+            NavigationBarItem(
+                selected = selectedTab == AppTab.MACHINES,
+                onClick = { onSelectTab(AppTab.MACHINES) },
+                icon = { Icon(Icons.Default.Computer, contentDescription = "Machines") },
+                label = {
+                    Text(
+                        "Machines",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                modifier = Modifier.testTag("nav_tab_machines")
+            )
 
-        NavigationBarItem(
-            selected = selectedTab == AppTab.DISKS_SNAPSHOTS,
-            onClick = { onSelectTab(AppTab.DISKS_SNAPSHOTS) },
-            icon = { Icon(Icons.Default.Storage, contentDescription = "Disks & Snapshots") },
-            label = {
-                Text(
-                    "Disks",
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = MaterialTheme.colorScheme.primary,
-                selectedTextColor = MaterialTheme.colorScheme.primary,
-                indicatorColor = MaterialTheme.colorScheme.primaryContainer
-            ),
-            modifier = Modifier.testTag("nav_tab_disks_snapshots")
-        )
+            NavigationBarItem(
+                selected = selectedTab == AppTab.DISKS_SNAPSHOTS,
+                onClick = { onSelectTab(AppTab.DISKS_SNAPSHOTS) },
+                icon = { Icon(Icons.Default.Storage, contentDescription = "Disks & Snapshots") },
+                label = {
+                    Text(
+                        "Disks",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                modifier = Modifier.testTag("nav_tab_disks_snapshots")
+            )
 
-        NavigationBarItem(
-            selected = selectedTab == AppTab.TELEMETRY,
-            onClick = { onSelectTab(AppTab.TELEMETRY) },
-            icon = { Icon(Icons.Default.Speed, contentDescription = "Telemetry") },
-            label = {
-                Text(
-                    "Stats",
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = MaterialTheme.colorScheme.primary,
-                selectedTextColor = MaterialTheme.colorScheme.primary,
-                indicatorColor = MaterialTheme.colorScheme.primaryContainer
-            ),
-            modifier = Modifier.testTag("nav_tab_telemetry")
-        )
+            NavigationBarItem(
+                selected = selectedTab == AppTab.TELEMETRY,
+                onClick = { onSelectTab(AppTab.TELEMETRY) },
+                icon = { Icon(Icons.Default.Speed, contentDescription = "Telemetry") },
+                label = {
+                    Text(
+                        "Stats",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                modifier = Modifier.testTag("nav_tab_telemetry")
+            )
 
-        NavigationBarItem(
-            selected = selectedTab == AppTab.DISPLAY_CONSOLE,
-            onClick = { onSelectTab(AppTab.DISPLAY_CONSOLE) },
-            icon = { Icon(Icons.Default.DesktopWindows, contentDescription = "Display & Console") },
-            label = {
-                Text(
-                    "Display",
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = MaterialTheme.colorScheme.primary,
-                selectedTextColor = MaterialTheme.colorScheme.primary,
-                indicatorColor = MaterialTheme.colorScheme.primaryContainer
-            ),
-            modifier = Modifier.testTag("nav_tab_display_console")
-        )
+            NavigationBarItem(
+                selected = selectedTab == AppTab.DISPLAY_CONSOLE,
+                onClick = { onSelectTab(AppTab.DISPLAY_CONSOLE) },
+                icon = { Icon(Icons.Default.DesktopWindows, contentDescription = "Display & Console") },
+                label = {
+                    Text(
+                        "Display",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                modifier = Modifier.testTag("nav_tab_display_console")
+            )
 
-        NavigationBarItem(
-            selected = selectedTab == AppTab.SETUP_ASSETS_LICENSES,
-            onClick = { onSelectTab(AppTab.SETUP_ASSETS_LICENSES) },
-            icon = { Icon(Icons.Default.Build, contentDescription = "Tools, Settings & QEMU Files") },
-            label = {
-                Text(
-                    "Tools",
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = MaterialTheme.colorScheme.primary,
-                selectedTextColor = MaterialTheme.colorScheme.primary,
-                indicatorColor = MaterialTheme.colorScheme.primaryContainer
-            ),
-            modifier = Modifier.testTag("nav_tab_setup_assets")
-        )
+            NavigationBarItem(
+                selected = selectedTab == AppTab.SETUP_ASSETS_LICENSES,
+                onClick = { onSelectTab(AppTab.SETUP_ASSETS_LICENSES) },
+                icon = { Icon(Icons.Default.Build, contentDescription = "Tools, Settings & QEMU Files") },
+                label = {
+                    Text(
+                        "Tools",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                modifier = Modifier.testTag("nav_tab_setup_assets")
+            )
+        }
     }
 }
 
@@ -1269,8 +1326,9 @@ private fun SnapVmNavigationRail(
     selectedTab: AppTab,
     onSelectTab: (AppTab) -> Unit
 ) {
+    val tokens = LocalSnapVmThemeTokens.current
     NavigationRail(
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = if (tokens.theme == OsVisualTheme.WINDOWS_7_AERO) Color(0xCC112035) else MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxHeight()
     ) {
         NavigationRailItem(

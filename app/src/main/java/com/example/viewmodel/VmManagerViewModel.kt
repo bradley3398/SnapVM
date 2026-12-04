@@ -18,6 +18,8 @@ import com.example.engine.ConsoleLogLine
 import com.example.engine.DiskImageInfo
 import com.example.engine.DiskImageParser
 import com.example.engine.HostSystemSpecs
+import com.example.engine.IsoOsDetectionResult
+import com.example.engine.IsoOsDetector
 import com.example.engine.LocalPortProbeResult
 import com.example.engine.ManagedVmAssetState
 import com.example.engine.OnDemandEngineModuleStatus
@@ -137,7 +139,8 @@ data class PickedSafFile(
     val displayName: String,
     val format: String,
     val sizeBytes: Long,
-    val inspectedInfo: DiskImageInfo? = null
+    val inspectedInfo: DiskImageInfo? = null,
+    val detectedOs: IsoOsDetectionResult? = null
 )
 
 class VmManagerViewModel(application: Application) : AndroidViewModel(application) {
@@ -742,24 +745,47 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         safHelper.persistUriPermission(uri)
         val (name, size) = safHelper.queryUriDisplayNameAndSize(uri)
         val info = diskParser.inspectUri(uri, name, size)
+        val isIso = info.detectedFormat.equals("ISO", ignoreCase = true) || name.lowercase().endsWith(".iso")
+        val detected = if (isIso) {
+            IsoOsDetector.inspectUri(getApplication(), uri, name, info.physicalSizeBytes).also { res ->
+                if (!res.isDriverOrUtilityIso) {
+                    _statusBanner.value = "Detected ${res.displayTitle} — auto-selected ${res.hardwareSummary}"
+                }
+            }
+        } else {
+            null
+        }
         _inspectedSafDisks.value = (listOf(info) + _inspectedSafDisks.value).distinctBy { it.uriOrPath }
         return PickedSafFile(
             uriString = uri.toString(),
             displayName = name,
             format = info.detectedFormat,
             sizeBytes = info.physicalSizeBytes,
-            inspectedInfo = info
+            inspectedInfo = info,
+            detectedOs = detected
         )
     }
 
     fun resolvePickedAuxiliaryFile(uri: Uri): PickedSafFile {
         safHelper.persistUriPermission(uri)
         val (name, size) = safHelper.queryUriDisplayNameAndSize(uri)
+        val format = DiskImageParser.inferFormatFromExtension(name)
+        val isIso = format.equals("ISO", ignoreCase = true) || name.lowercase().endsWith(".iso")
+        val detected = if (isIso) {
+            IsoOsDetector.inspectUri(getApplication(), uri, name, size).also { res ->
+                if (!res.isDriverOrUtilityIso) {
+                    _statusBanner.value = "Detected ${res.displayTitle} — auto-selected ${res.hardwareSummary}"
+                }
+            }
+        } else {
+            null
+        }
         return PickedSafFile(
             uriString = uri.toString(),
             displayName = name,
-            format = DiskImageParser.inferFormatFromExtension(name),
-            sizeBytes = size
+            format = format,
+            sizeBytes = size,
+            detectedOs = detected
         )
     }
 
@@ -1230,33 +1256,55 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun mountIsoForVm(vm: VirtualMachineEntity, uri: Uri, rebootIfRunning: Boolean = false) {
         safHelper.persistUriPermission(uri)
-        val (name, _) = safHelper.queryUriDisplayNameAndSize(uri)
-        val updated = vm.copy(
-            driverIsoUri = uri.toString(),
-            driverIsoName = name,
-            bootOrder = if (vm.bootOrder.startsWith("d")) vm.bootOrder else "dc"
-        )
+        val (name, size) = safHelper.queryUriDisplayNameAndSize(uri)
         viewModelScope.launch(Dispatchers.IO) {
+            val detected = IsoOsDetector.inspectUri(getApplication(), uri, name, size)
+            val baseWithIso = vm.copy(
+                driverIsoUri = uri.toString(),
+                driverIsoName = name,
+                bootOrder = if (vm.bootOrder.startsWith("d")) vm.bootOrder else "dc"
+            )
+            val maxCores = _hostSpecs.value.cpuCoreCount.coerceAtLeast(2)
+            val safeMaxRam = VmBootHealthAdvisor.computeSafeRamCapMb(_hostSpecs.value.totalRamMb)
+            val updated = if (!detected.isDriverOrUtilityIso) {
+                detected.applyToVm(baseWithIso, maxCores, safeMaxRam)
+            } else {
+                baseWithIso
+            }
+            val machineChanged = updated.architecture != vm.architecture ||
+                updated.bootloaderMode != vm.bootloaderMode ||
+                updated.storageController != vm.storageController ||
+                updated.vgaCard != vm.vgaCard ||
+                updated.cpuModel != vm.cpuModel
             repository.updateVm(updated)
             val isRunning = processManager.activeVmId.value == vm.id &&
                 (processManager.processState.value == QemuProcessState.RUNNING ||
                     processManager.processState.value == QemuProcessState.PAUSED)
+            val detectedPrefix = if (!detected.isDriverOrUtilityIso) {
+                "Detected ${detected.displayTitle} (${detected.hardwareSummary})"
+            } else {
+                "Mounted '$name'"
+            }
             if (isRunning) {
-                processManager.hotSwapIsoViaQmp(uri.toString()) { res ->
-                    if (res.success) {
-                        if (rebootIfRunning) {
-                            processManager.resetActiveVmViaQmp {
-                                _statusBanner.value = "Mounted '$name' & rebooted VM to boot ISO"
+                if (machineChanged) {
+                    _statusBanner.value = "$detectedPrefix — tap Relaunch to boot with new hardware"
+                } else {
+                    processManager.hotSwapIsoViaQmp(uri.toString()) { res ->
+                        if (res.success) {
+                            if (rebootIfRunning) {
+                                processManager.resetActiveVmViaQmp {
+                                    _statusBanner.value = "$detectedPrefix & rebooted VM"
+                                }
+                            } else {
+                                _statusBanner.value = "$detectedPrefix in cdrom0 (tap Reset to boot ISO)"
                             }
                         } else {
-                            _statusBanner.value = "Mounted ISO '$name' in cdrom0 (tap Reset to boot ISO)"
+                            _statusBanner.value = "$detectedPrefix — relaunch VM to boot it"
                         }
-                    } else {
-                        _statusBanner.value = "Saved ISO '$name' to '${vm.name}' — relaunch VM to boot it"
                     }
                 }
             } else {
-                _statusBanner.value = "Mounted Boot ISO '$name' on '${vm.name}' (Boot Order: ISO First)"
+                _statusBanner.value = "$detectedPrefix — Boot Order: ISO First"
             }
         }
     }
@@ -1478,24 +1526,35 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun mountDiskForVm(vm: VirtualMachineEntity, uri: Uri) {
-        val picked = resolvePickedPrimaryImage(uri)
-        val isIso = picked.format.equals("ISO", ignoreCase = true)
-        val updated = vm.copy(
-            primaryImageUri = picked.uriString,
-            primaryImageName = picked.displayName,
-            primaryImageFormat = picked.format,
-            primaryImageSizeBytes = picked.sizeBytes,
-            bootOrder = if (isIso) "dc" else vm.bootOrder
-        )
         viewModelScope.launch(Dispatchers.IO) {
+            val picked = resolvePickedPrimaryImage(uri)
+            val isIso = picked.format.equals("ISO", ignoreCase = true)
+            val detected = picked.detectedOs
+            val baseWithDisk = vm.copy(
+                primaryImageUri = picked.uriString,
+                primaryImageName = picked.displayName,
+                primaryImageFormat = picked.format,
+                primaryImageSizeBytes = picked.sizeBytes,
+                bootOrder = if (isIso) "dc" else vm.bootOrder
+            )
+            val maxCores = _hostSpecs.value.cpuCoreCount.coerceAtLeast(2)
+            val safeMaxRam = VmBootHealthAdvisor.computeSafeRamCapMb(_hostSpecs.value.totalRamMb)
+            val updated = if (isIso && detected != null && !detected.isDriverOrUtilityIso) {
+                detected.applyToVm(baseWithDisk, maxCores, safeMaxRam)
+            } else {
+                baseWithDisk
+            }
             repository.updateVm(updated)
             val isRunning = processManager.activeVmId.value == vm.id &&
                 (processManager.processState.value == QemuProcessState.RUNNING ||
                     processManager.processState.value == QemuProcessState.PAUSED)
-            _statusBanner.value = if (isRunning) {
-                "Attached ${picked.format} '${picked.displayName}' — tap Relaunch to boot"
-            } else {
-                "Mounted ${picked.format} '${picked.displayName}' on '${vm.name}'"
+            _statusBanner.value = when {
+                isIso && detected != null && !detected.isDriverOrUtilityIso -> {
+                    val suffix = if (isRunning) " — tap Relaunch to boot" else ""
+                    "Detected ${detected.displayTitle} (${detected.hardwareSummary})$suffix"
+                }
+                isRunning -> "Attached ${picked.format} '${picked.displayName}' — tap Relaunch to boot"
+                else -> "Mounted ${picked.format} '${picked.displayName}' on '${vm.name}'"
             }
         }
     }

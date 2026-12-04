@@ -957,6 +957,44 @@ object QemuCommandBuilder {
             audioDevice = "AC97"
         ),
         VmConfigurationPreset(
+            id = "WINXP_X64_EDITION",
+            title = "Windows XP Professional x64 Edition (AMD64)",
+            subtitle = "SeaBIOS • i440FX PC + Dual IDE • Core 2 Duo • Std VGA • RTL8139 • AC97 • USB UHCI",
+            defaultVmName = "Windows XP Professional x64",
+            osFamily = "Windows",
+            recommendedOsTheme = OsVisualTheme.WINDOWS_11_FLUENT,
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = ARCH_X86_64,
+            recommendedCores = 2,
+            recommendedRamMb = 2048,
+            recommendedDiskSizeGb = 24,
+            displayBackend = DISPLAY_VNC,
+            virglOpenGlEs = false,
+            turnipZinkEnabled = false,
+            vGpuEnabled = true,
+            gpuAccelMode = "VIRTIO_2D",
+            bootloaderMode = "SEABIOS_LEGACY",
+            performancePreset = "TURBO_MAX",
+            tcgTbSizeMb = 384,
+            diskCacheMode = "writeback",
+            diskAioMode = "threads",
+            ioThreadEnabled = false,
+            virtioMultiQueue = false,
+            virtioRngEnabled = false,
+            virtioBalloonEnabled = false,
+            cpuExtraFlags = "",
+            customCliFlags = "",
+            vgaCard = "std",
+            enable3dAcceleration = false,
+            nicModel = "rtl8139",
+            storageController = "ide",
+            usbController = "piix3-usb-uhci",
+            hidDeviceMode = "USB_TABLET_KBD",
+            cpuModel = "core2duo",
+            audioDevice = "AC97",
+            displayResolution = "1024x768"
+        ),
+        VmConfigurationPreset(
             id = "ALPINE_FAST_SERVER",
             title = "Alpine Linux Ultra-Fast MicroVM",
             subtitle = "Sub-3s ARM64 Boot • Cortex-A76 • VirtIO-Blk + RNG • Minimal RAM",
@@ -1522,9 +1560,18 @@ object QemuCommandBuilder {
             else -> cleanExtraCpuFlags
         }
 
+        val vmHintLower = "${vm.name} ${primaryImagePath} ${driverIsoPath.orEmpty()}".lowercase()
+        val isPreVistaWindows = vm.osFamily.equals("Windows", ignoreCase = true) && listOf(
+            "winxp", "win xp", "windows xp", "windows_xp", "xp x64", "xpx64", "xp64",
+            "server 2003", "server2003", "win2003", "win 2003", "windows 2003",
+            "armpx", "crmpx", "armsx", "crmsx", "win2000", "win 2000", "windows 2000",
+            "win98", "win 98", "windows 98"
+        ).any { vmHintLower.contains(it) }
+
         val hyperVFlags = if (vm.architecture == ARCH_X86_64 &&
             vm.osFamily.equals("Windows", ignoreCase = true) &&
             vm.hyperVEnlightenments &&
+            !isPreVistaWindows &&
             !safeExtraCpuFlags.contains("hv-time") &&
             !safeExtraCpuFlags.contains("hv_time")
         ) {
@@ -1705,10 +1752,9 @@ object QemuCommandBuilder {
         // Windows 7 / Vista / 2008 / XP lack inbox USB 3.0 xHCI drivers (`qemu-xhci`), which breaks
         // `usb-tablet` and forces relative PS/2 cursor drift. Automatically route default `qemu-xhci` to
         // `piix3-usb-uhci` unless the user explicitly selected `nec-usb-xhci`, `usb-ehci`, `pci-ohci`, or `none`.
-        val vmHintLower = "${vm.name} ${primaryImagePath} ${driverIsoPath.orEmpty()}".lowercase()
         val isLegacyWindowsX86 = isX86Family && vm.osFamily.equals("Windows", ignoreCase = true) &&
-            listOf("win7", "win 7", "windows 7", "windows7", "winxp", "win xp", "windows xp", "vista", "server 2008", "2008")
-                .any { vmHintLower.contains(it) }
+            (isPreVistaWindows || listOf("win7", "win 7", "windows 7", "windows7", "vista", "server 2008", "2008")
+                .any { vmHintLower.contains(it) })
         val effectiveUsbController = when {
             isWindowsArm64 -> "qemu-xhci" // Windows 11 ARM64 uses in-box usbxhci.sys for USB CD-ROM + keyboard + mouse
             !vm.usbXhciEnabled && vm.usbController == "qemu-xhci" -> "none"
