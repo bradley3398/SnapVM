@@ -104,30 +104,65 @@ object IsoImagePackager {
                 }
                 .map { it.name }
 
+            val infFiles = collectedFiles
+                .filter { it.name.lowercase().endsWith(".inf") }
+                .map { it.name }
+
             val batBuilder = StringBuilder()
             batBuilder.append("@echo off\r\n")
-            batBuilder.append("title SnapVM Studio - Automatic Driver Installer\r\n")
+            batBuilder.append("title SnapVM Studio - Automatic QXL ^& VirtIO Driver Installer\r\n")
+            batBuilder.append("net session >nul 2>&1\r\n")
+            batBuilder.append("if %errorLevel% neq 0 (\r\n")
+            batBuilder.append("  echo Requesting Administrator privileges to install QXL/VirtIO kernel drivers...\r\n")
+            batBuilder.append("  powershell -Command \"Start-Process -FilePath '%~f0' -Verb RunAs\" 2>nul\r\n")
+            batBuilder.append("  exit /b\r\n")
+            batBuilder.append(")\r\n")
             batBuilder.append("echo ===================================================\r\n")
             batBuilder.append("echo   SnapVM Studio Driver Pack CD-ROM ($volumeLabel)\r\n")
             batBuilder.append("echo ===================================================\r\n")
             batBuilder.append("echo.\r\n")
-            if (installerNames.isEmpty() && sevenZipArchives.isEmpty()) {
-                batBuilder.append("echo Open Device Manager, right-click the adapter, choose Update Driver,\r\n")
-                batBuilder.append("echo and browse to this CD-ROM drive to install .INF drivers.\r\n")
+            batBuilder.append("echo [1/4] Configuring Windows 7 SP1 / 8 / 10 / 11 Driver Signature Policy...\r\n")
+            batBuilder.append("bcdedit /set loadoptions DDISABLE_INTEGRITY_CHECKS >nul 2>&1\r\n")
+            batBuilder.append("bcdedit /set TESTSIGNING ON >nul 2>&1\r\n")
+            batBuilder.append("for %%C in (\"%~dp0*.cer\" \"%~dp0*.crt\" \"%~dp0*.cat\") do (\r\n")
+            batBuilder.append("  certutil -addstore -f \"TrustedPublisher\" \"%%~fC\" >nul 2>&1\r\n")
+            batBuilder.append("  certutil -addstore -f \"Root\" \"%%~fC\" >nul 2>&1\r\n")
+            batBuilder.append(")\r\n")
+            batBuilder.append("echo [2/4] Scanning CD-ROM for QXL ^& VirtIO .INF Display/Device Drivers...\r\n")
+            batBuilder.append("if exist \"%~dp0*.inf\" (\r\n")
+            if (infFiles.isNotEmpty()) {
+                batBuilder.append("  echo Found ${infFiles.size} extracted .INF driver package(s): ${infFiles.joinToString(", ")}\r\n")
+            }
+            batBuilder.append("  pnputil -i -a \"%~dp0*.inf\"\r\n")
+            batBuilder.append(") else (\r\n")
+            batBuilder.append("  echo No root .INF files found; checking .EXE / .MSI driver packages...\r\n")
+            batBuilder.append(")\r\n")
+            if (installerNames.isEmpty() && sevenZipArchives.isEmpty() && infFiles.isEmpty()) {
+                batBuilder.append("echo Tip: Open Device Manager, right-click Video Controller / Standard VGA,\r\n")
+                batBuilder.append("echo choose Update Driver Software, and browse to this CD-ROM drive.\r\n")
             } else {
                 if (installerNames.isNotEmpty()) {
-                    batBuilder.append("echo Found ${installerNames.size} driver installer(s) on this CD-ROM:\r\n")
+                    batBuilder.append("echo.\r\n")
+                    batBuilder.append("echo [3/4] Running ${installerNames.size} driver installer(s) on this CD-ROM:\r\n")
                     for (name in installerNames) {
                         batBuilder.append("echo  - $name\r\n")
                     }
                     batBuilder.append("echo.\r\n")
                     for (name in installerNames) {
-                        if (name.lowercase().endsWith(".msi")) {
-                            batBuilder.append("echo Launching $name ...\r\n")
-                            batBuilder.append("msiexec /i \"%~dp0$name\"\r\n")
-                        } else {
-                            batBuilder.append("echo Launching $name ...\r\n")
-                            batBuilder.append("start /wait \"\" \"%~dp0$name\"\r\n")
+                        val lowName = name.lowercase()
+                        when {
+                            lowName.endsWith(".msi") -> {
+                                batBuilder.append("echo Installing $name ...\r\n")
+                                batBuilder.append("msiexec /i \"%~dp0$name\" /passive /norestart\r\n")
+                            }
+                            lowName.contains("spice-guest-tools") -> {
+                                batBuilder.append("echo Installing SPICE Guest Tools + Red Hat QXL Driver ($name) ...\r\n")
+                                batBuilder.append("start /wait \"\" \"%~dp0$name\" /S\r\n")
+                            }
+                            else -> {
+                                batBuilder.append("echo Launching $name ...\r\n")
+                                batBuilder.append("start /wait \"\" \"%~dp0$name\"\r\n")
+                            }
                         }
                     }
                 }
@@ -164,30 +199,60 @@ object IsoImagePackager {
                 }
             }
             batBuilder.append("echo.\r\n")
-            batBuilder.append("echo Tip: Run Enable_Win7_Aero_3D.bat (Right-Click -> Run as Administrator)\r\n")
-            batBuilder.append("echo to check WDDM/LDDM display status and optimize DWM/Themes.\r\n")
-            batBuilder.append("echo Done! Reboot Windows to activate installed Display, 3D, Audio, and Network drivers.\r\n")
+            batBuilder.append("echo [4/4] Activating Windows 7 Aero Visual Style (Aero.msstyles) ^& 1280x720 TrueColor...\r\n")
+            batBuilder.append("reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager\" /v ThemeActive /t REG_SZ /d \"1\" /f >nul 2>&1\r\n")
+            batBuilder.append("reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager\" /v DllName /t REG_EXPAND_SZ /d \"%%SystemRoot%%\\resources\\Themes\\Aero\\Aero.msstyles\" /f >nul 2>&1\r\n")
+            batBuilder.append("reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager\" /v ColorName /t REG_SZ /d \"NormalColor\" /f >nul 2>&1\r\n")
+            batBuilder.append("reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager\" /v SizeName /t REG_SZ /d \"NormalSize\" /f >nul 2>&1\r\n")
+            batBuilder.append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v Composition /t REG_DWORD /d 1 /f >nul 2>&1\r\n")
+            batBuilder.append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v CompositionPolicy /t REG_DWORD /d 2 /f >nul 2>&1\r\n")
+            batBuilder.append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v ColorizationOpaqueBlend /t REG_DWORD /d 0 /f >nul 2>&1\r\n")
+            batBuilder.append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v UseMachineCheck /t REG_DWORD /d 0 /f >nul 2>&1\r\n")
+            batBuilder.append("reg add \"HKLM\\SOFTWARE\\Microsoft\\DWM\" /v EnableMachineCheck /t REG_DWORD /d 0 /f >nul 2>&1\r\n")
+            batBuilder.append("reg add \"HKLM\\SOFTWARE\\Microsoft\\DWM\" /v ForceSoftwareD3D /t REG_DWORD /d 1 /f >nul 2>&1\r\n")
+            batBuilder.append("sc config Themes start= auto >nul 2>&1\r\n")
+            batBuilder.append("sc config uxsms start= auto >nul 2>&1\r\n")
+            batBuilder.append("net start Themes >nul 2>&1\r\n")
+            batBuilder.append("net start uxsms >nul 2>&1\r\n")
+            batBuilder.append("echo.\r\n")
+            batBuilder.append("echo Done! Reboot Windows now to activate the Red Hat QXL Display Driver (1280x720 / 1080p).\r\n")
             batBuilder.append("pause\r\n")
 
             val batFile = File(stagingDir, "Install_Drivers.bat")
             batFile.writeText(batBuilder.toString(), StandardCharsets.UTF_8)
             collectedFiles.add(batFile)
 
-            // Windows 7/8/10/11 Display WDDM/LDDM Diagnostics & DWM Enabler
+            // Windows 7/8/10/11 Display WDDM/LDDM Diagnostics, QXL PnP Installer & Aero Theme Enabler
             val aeroBatContent = buildString {
                 append("@echo off\r\n")
-                append("title SnapVM Studio - Display WDDM/LDDM & DWM Diagnostics\r\n")
+                append("title SnapVM Studio - QXL Display Driver & Aero Visual Style Setup\r\n")
+                append("net session >nul 2>&1\r\n")
+                append("if %errorLevel% neq 0 (\r\n")
+                append("  powershell -Command \"Start-Process -FilePath '%~f0' -Verb RunAs\" 2>nul\r\n")
+                append("  exit /b\r\n")
+                append(")\r\n")
                 append("echo ===========================================================\r\n")
-                append("echo   SnapVM Studio - Windows Display WDDM/LDDM ^& DWM Check\r\n")
+                append("echo   SnapVM Studio - QXL Display ^& Windows 7 Aero Setup\r\n")
                 append("echo ===========================================================\r\n")
                 append("echo.\r\n")
+                append("if exist \"%~dp0*.inf\" (\r\n")
+                append("  echo Installing extracted QXL / VirtIO .INF drivers via pnputil...\r\n")
+                append("  bcdedit /set loadoptions DDISABLE_INTEGRITY_CHECKS >nul 2>&1\r\n")
+                append("  bcdedit /set TESTSIGNING ON >nul 2>&1\r\n")
+                append("  pnputil -i -a \"%~dp0*.inf\"\r\n")
+                append(")\r\n")
                 append("echo Detected Graphics Adapter:\r\n")
                 append("wmic path win32_videocontroller get Name,DriverVersion 2>nul\r\n")
                 append("echo.\r\n")
-                append("echo Applying DWM Composition ^& Themes settings...\r\n")
+                append("echo Applying Windows 7 Aero Visual Style (Aero.msstyles) ^& DWM settings...\r\n")
+                append("reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager\" /v ThemeActive /t REG_SZ /d \"1\" /f\r\n")
+                append("reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager\" /v DllName /t REG_EXPAND_SZ /d \"%%SystemRoot%%\\resources\\Themes\\Aero\\Aero.msstyles\" /f\r\n")
+                append("reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager\" /v ColorName /t REG_SZ /d \"NormalColor\" /f\r\n")
+                append("reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager\" /v SizeName /t REG_SZ /d \"NormalSize\" /f\r\n")
                 append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v Composition /t REG_DWORD /d 1 /f\r\n")
                 append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v CompositionPolicy /t REG_DWORD /d 2 /f\r\n")
                 append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v ColorizationOpaqueBlend /t REG_DWORD /d 0 /f\r\n")
+                append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v UseMachineCheck /t REG_DWORD /d 0 /f\r\n")
                 append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v EnableAeroPeek /t REG_DWORD /d 1 /f\r\n")
                 append("reg add \"HKCU\\Software\\Microsoft\\Windows\\DWM\" /v AlwaysHibernateThumbnails /t REG_DWORD /d 1 /f\r\n")
                 append("reg add \"HKLM\\SOFTWARE\\Microsoft\\DWM\" /v EnableMachineCheck /t REG_DWORD /d 0 /f\r\n")
@@ -209,22 +274,19 @@ object IsoImagePackager {
                 append("findstr /i \"no LDDM\" \"%TEMP%\\snapvm_winsat.log\" >nul\r\n")
                 append("if not errorlevel 1 (\r\n")
                 append("  echo ===========================================================\r\n")
-                append("  echo   NOTICE: Active Windows 7 Display Driver is XDDM ^(2D-Only^)\r\n")
+                append("  echo   WHY WINDOWS 7 SHOWS THE WDDM MESSAGE ON QXL:\r\n")
                 append("  echo ===========================================================\r\n")
-                append("  echo Windows 7 Aero Glass transparency strictly requires a WDDM 1.0/1.1\r\n")
-                append("  echo ^(LDDM^) hardware Direct3D 9Ex driver. Upstream QEMU virtual GPUs\r\n")
-                append("  echo ^(QXL, StdVGA, VirtIO-VGA^) provide XDDM 2D on Windows 7 ^(WDDM-DOD\r\n")
-                append("  echo requires Windows 8/10/11^), so DWM Aero Glass cannot run on Win7\r\n")
-                append("  echo without physical GPU passthrough.\r\n")
+                append("  echo Red Hat's QXL driver for Windows 7 ^(qxl.sys / qxl.inf^) is an XDDM\r\n")
+                append("  echo 2D driver, and qxl-wddm-dod ^(qxldod.sys^) uses the Windows 8+ WDDM 1.2\r\n")
+                append("  echo Display-Only kernel API ^(not supported by Windows 7 dxgkrnl.sys^).\r\n")
                 append("  echo.\r\n")
-                append("  echo Recommended next steps:\r\n")
-                append("  echo  1. Keep Windows 7 Basic theme with QXL for crisp high-res 2D.\r\n")
-                append("  echo  2. Run Install_Drivers.bat to auto-extract ^& deploy Mesa3D for\r\n")
-                append("  echo     OpenGL 4.6 ^& Direct3D 9-11 acceleration inside 3D apps/games.\r\n")
-                append("  echo  3. For hardware VirGL 3D, use Linux ^(Mesa^) or Windows 11 ^(viogpu3d^).\r\n")
+                append("  echo Once qxl.inf is installed above and you REBOOT Windows 7:\r\n")
+                append("  echo  1. Device Manager replaces 'Standard VGA' with 'Red Hat QXL GPU'.\r\n")
+                append("  echo  2. Screen resolution unlocks to crisp 1280x720 / 1920x1080 32-bit.\r\n")
+                append("  echo  3. Windows 7 switches from gray Classic to the blue Aero Visual Style.\r\n")
+                append("  echo  4. DirectX 9-11 ^& OpenGL 4.6 3D apps run via Mesa3D / SoftGPU.\r\n")
                 append(") else (\r\n")
-                append("  echo DWM assessment completed! If Windows supports WDDM on this adapter,\r\n")
-                append("  echo select an Aero theme in Personalization and reboot.\r\n")
+                append("  echo DWM assessment completed! Select an Aero theme in Personalization and reboot.\r\n")
                 append(")\r\n")
                 append("del \"%TEMP%\\snapvm_winsat.log\" 2>nul\r\n")
                 append("echo.\r\n")

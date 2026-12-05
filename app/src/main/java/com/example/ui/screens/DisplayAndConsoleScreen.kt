@@ -254,6 +254,7 @@ fun DisplayAndConsoleScreen(
     onHotSwapIsoClick: () -> Unit,
     onMountDriversIsoClick: () -> Unit = onHotSwapIsoClick,
     onMountVirtioDriversClick: () -> Unit = {},
+    onMountQuickQxlDriverClick: () -> Unit = {},
     onMountDiskClick: () -> Unit = {},
     onRelaunchVmClick: () -> Unit = {},
     snapshots: List<VmSnapshotEntity> = emptyList(),
@@ -747,6 +748,14 @@ fun DisplayAndConsoleScreen(
                         if (activeVm?.osFamily.equals("Windows", ignoreCase = true) == true ||
                             activeVm?.name?.contains("Win", ignoreCase = true) == true
                         ) {
+                            item {
+                                QmpActionChip(
+                                    icon = Icons.Default.Album,
+                                    label = "QXL Display Driver",
+                                    onClick = onMountQuickQxlDriverClick,
+                                    testTag = "qmp_mount_qxl_driver_button"
+                                )
+                            }
                             item {
                                 QmpActionChip(
                                     icon = Icons.Default.DesktopWindows,

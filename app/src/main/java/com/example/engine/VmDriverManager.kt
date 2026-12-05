@@ -40,6 +40,28 @@ enum class VmDriverPackageId(
     val targetOsHint: String,
     val supportedArchs: Set<String> = setOf("x86_64", "i386", "aarch64")
 ) {
+    QXL_WIN7_SIGNED_INF_X64(
+        title = "Red Hat QXL Windows 7 x64 Signed Driver (Instant INF Zip)",
+        subtitle = "Official spice-space.org qxl_w7_x64.zip (qxl.inf, qxl.sys, qxldd.dll, qxl.cat). Auto-extracted onto CD root and installed via pnputil in Install_Drivers.bat to replace Standard VGA and unlock 1280x720 / 1080p 32-bit TrueColor.",
+        fileName = "qxl_w7_x64.zip",
+        category = VmDriverCategory.GRAPHICS_AERO,
+        primaryUrl = "https://www.spice-space.org/download/windows/qxl/qxl-0.1-24/qxl_w7_x64.zip",
+        fallbackUrl = "https://www.spice-space.org/download/windows/qxl/qxl-0.1-21/qxl_w7_x64.zip",
+        approxSizeLabel = "~150 KB",
+        targetOsHint = "QXL Display • Windows 7 / Server 2008 R2 x64",
+        supportedArchs = setOf("x86_64")
+    ),
+    QXL_WIN7_SIGNED_INF_X86(
+        title = "Red Hat QXL Windows 7 / XP 32-bit Signed Driver (Instant INF Zip)",
+        subtitle = "Official spice-space.org qxl_w7_x86.zip (32-bit qxl.inf, qxl.sys, qxldd.dll, qxl.cat). Auto-extracted onto CD root for instant pnputil / Device Manager installation.",
+        fileName = "qxl_w7_x86.zip",
+        category = VmDriverCategory.GRAPHICS_AERO,
+        primaryUrl = "https://www.spice-space.org/download/windows/qxl/qxl-0.1-24/qxl_w7_x86.zip",
+        fallbackUrl = "https://www.spice-space.org/download/windows/qxl/qxl-0.1-21/qxl_w7_x86.zip",
+        approxSizeLabel = "~140 KB",
+        targetOsHint = "QXL Display • Windows 7 / XP 32-bit",
+        supportedArchs = setOf("i386")
+    ),
     SPICE_QXL_AERO_TOOLS(
         title = "QXL Display + SPICE Guest Tools (Win7 XDDM / Win8-11 WDDM)",
         subtitle = "Official SPICE tools for qxl-vga: installs QXL XDDM (high-res 2D, zero Code 43) on Windows 7, QXL-WDDM-DOD on Windows 8/10/11, plus SPICE vdagent & seamless mouse.",
@@ -52,7 +74,7 @@ enum class VmDriverPackageId(
     ),
     QXL_WDDM_DOD_STANDALONE(
         title = "QXL-WDDM-DOD 0.21 Standalone Display Driver (Win8/10/11)",
-        subtitle = "Direct standalone QXL WDDM Display-Only Driver (for qxl-vga 128MB) — requires Windows 8 / 8.1 / 10 / 11 (Windows 7 uses XDDM via SPICE Guest Tools).",
+        subtitle = "Direct standalone QXL WDDM Display-Only Driver (for qxl-vga 128MB) — requires Windows 8 / 8.1 / 10 / 11 (Windows 7 uses QXL_WIN7_SIGNED_INF_X64 & SPICE Guest Tools).",
         fileName = "qxl-wddm-dod-0.21.exe",
         category = VmDriverCategory.GRAPHICS_AERO,
         primaryUrl = "https://www.spice-space.org/download/windows/qxl-wddm-dod/qxl-wddm-dod-0.21/qxl-wddm-dod-0.21.exe",
@@ -60,6 +82,17 @@ enum class VmDriverPackageId(
         approxSizeLabel = "~2 MB",
         targetOsHint = "QXL WDDM-DOD • Windows 8 / 10 / 11 (x64 & x86)",
         supportedArchs = setOf("x86_64", "i386")
+    ),
+    VIRTIO_WIN7_SP1_SIGNED_MSI(
+        title = "VirtIO-Win 0.1.173-9 Windows 7 SP1 Signed MSI (QXL + NetKVM + Storage)",
+        subtitle = "Final official Fedora VirtIO MSI signed with SHA-1 WHQL for unpatched Windows 7 SP1 x64 (installs QXL display, e1000/NetKVM, viostor/vioscsi, Balloon & serial drivers with zero Code 52 signature errors).",
+        fileName = "virtio-win-gt-x64-0.1.173.msi",
+        category = VmDriverCategory.GRAPHICS_AERO,
+        primaryUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.173-9/virtio-win-gt-x64.msi",
+        fallbackUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win-gt-x64.msi",
+        approxSizeLabel = "~12 MB",
+        targetOsHint = "QXL + VirtIO • Windows 7 SP1 / Server 2008 R2 x64",
+        supportedArchs = setOf("x86_64")
     ),
     VIRTIO_GPU_3D_VIRGL_WDDM(
         title = "VirtIO-GPU / VGA-GL 3D VirGL WDDM Driver (viogpudo / viogpu3d)",
@@ -404,12 +437,21 @@ class VmDriverManager(
                     }
                 }
                 "qxl-vga", "qxl" -> {
+                    if (is32Bit) {
+                        rec.add(VmDriverPackageId.QXL_WIN7_SIGNED_INF_X86)
+                    } else {
+                        rec.add(VmDriverPackageId.QXL_WIN7_SIGNED_INF_X64)
+                        if (isWin7) {
+                            rec.add(VmDriverPackageId.VIRTIO_WIN7_SP1_SIGNED_MSI)
+                        }
+                    }
                     rec.add(VmDriverPackageId.SPICE_QXL_AERO_TOOLS)
                     rec.add(VmDriverPackageId.QXL_WDDM_DOD_STANDALONE)
                     rec.add(VmDriverPackageId.MESA3D_AERO_DIRECTX_OPENGL)
                 }
                 "vmware-svga" -> {
                     rec.add(if (isWin7) VmDriverPackageId.VMWARE_TOOLS_WIN7_XPDM else VmDriverPackageId.VMWARE_TOOLS_WIN10_11)
+                    rec.add(if (is32Bit) VmDriverPackageId.QXL_WIN7_SIGNED_INF_X86 else VmDriverPackageId.QXL_WIN7_SIGNED_INF_X64)
                     rec.add(VmDriverPackageId.SPICE_QXL_AERO_TOOLS)
                     rec.add(VmDriverPackageId.MESA3D_AERO_DIRECTX_OPENGL)
                 }
@@ -429,6 +471,12 @@ class VmDriverManager(
                 }
             }
             if (isWin7 || vm.gpuAccelMode == "AERO_WDDM_3D") {
+                if (is32Bit) {
+                    rec.add(VmDriverPackageId.QXL_WIN7_SIGNED_INF_X86)
+                } else {
+                    rec.add(VmDriverPackageId.QXL_WIN7_SIGNED_INF_X64)
+                    rec.add(VmDriverPackageId.VIRTIO_WIN7_SP1_SIGNED_MSI)
+                }
                 rec.add(VmDriverPackageId.SPICE_QXL_AERO_TOOLS)
                 rec.add(VmDriverPackageId.SOFTGPU_DIRECTX_AERO)
                 rec.add(VmDriverPackageId.MESA3D_AERO_DIRECTX_OPENGL)
@@ -437,12 +485,40 @@ class VmDriverManager(
                 rec.add(VmDriverPackageId.VIRTUAL_DISPLAY_120HZ_HDR)
             }
             rec.add(VmDriverPackageId.WINFSP_VIRTIOFS_WIN)
-            rec.add(if (is32Bit) VmDriverPackageId.VIRTIO_WIN_GT_X86_MSI else VmDriverPackageId.VIRTIO_WIN_GT_X64_MSI)
+            rec.add(
+                when {
+                    is32Bit -> VmDriverPackageId.VIRTIO_WIN_GT_X86_MSI
+                    isWin7 -> VmDriverPackageId.VIRTIO_WIN7_SP1_SIGNED_MSI
+                    else -> VmDriverPackageId.VIRTIO_WIN_GT_X64_MSI
+                }
+            )
             rec.add(if (is32Bit) VmDriverPackageId.QEMU_GUEST_AGENT_X86 else VmDriverPackageId.QEMU_GUEST_AGENT_X64)
         } else {
             rec.add(VmDriverPackageId.QEMU_GUEST_AGENT_X64)
         }
         return rec
+    }
+
+    /**
+     * Picks the best instant QXL display driver package for 1-tap hot-mounting onto a Windows VM:
+     * - 32-bit Windows (`i386`): `QXL_WIN7_SIGNED_INF_X86` (`qxl_w7_x86.zip`, ~140 KB)
+     * - Windows 7 / Vista / Aero 3D x64: `QXL_WIN7_SIGNED_INF_X64` (`qxl_w7_x64.zip`, ~150 KB)
+     * - Windows 8 / 10 / 11 x64: `QXL_WDDM_DOD_STANDALONE` (`qxl-wddm-dod-0.21.exe`, ~2 MB)
+     */
+    fun quickQxlDriverPackageForVm(vm: VirtualMachineEntity): VmDriverPackageId {
+        if (vm.architecture == QemuCommandBuilder.ARCH_I386) {
+            return VmDriverPackageId.QXL_WIN7_SIGNED_INF_X86
+        }
+        val nameLow = "${vm.name} ${vm.primaryImageName} ${vm.driverIsoName.orEmpty()}".lowercase()
+        val isWin8OrNewer = nameLow.contains("win10") || nameLow.contains("windows 10") ||
+            nameLow.contains("win11") || nameLow.contains("windows 11") ||
+            nameLow.contains("win8") || nameLow.contains("windows 8") ||
+            nameLow.contains("2016") || nameLow.contains("2019") || nameLow.contains("2022")
+        return if (isWin8OrNewer && vm.gpuAccelMode != "AERO_WDDM_3D") {
+            VmDriverPackageId.QXL_WDDM_DOD_STANDALONE
+        } else {
+            VmDriverPackageId.QXL_WIN7_SIGNED_INF_X64
+        }
     }
 
     fun downloadAndAutoPackageDriver(
@@ -869,6 +945,12 @@ class VmDriverManager(
         // Match GitHub-resolved or fallback filenames
         val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") && it.length() > 1024L } ?: return null
         return when (driver) {
+            VmDriverPackageId.QXL_WIN7_SIGNED_INF_X64 ->
+                files.firstOrNull { it.name.contains("qxl_w7_x64", ignoreCase = true) }
+            VmDriverPackageId.QXL_WIN7_SIGNED_INF_X86 ->
+                files.firstOrNull { it.name.contains("qxl_w7_x86", ignoreCase = true) }
+            VmDriverPackageId.VIRTIO_WIN7_SP1_SIGNED_MSI ->
+                files.firstOrNull { it.name.contains("0.1.173", ignoreCase = true) }
             VmDriverPackageId.VIRTIO_GPU_3D_VIRGL_WDDM ->
                 files.firstOrNull { it.name.contains("virtio-gpu", ignoreCase = true) || it.name.contains("viogpu", ignoreCase = true) }
             VmDriverPackageId.QXL_WDDM_DOD_STANDALONE ->

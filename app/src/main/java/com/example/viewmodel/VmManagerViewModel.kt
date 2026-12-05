@@ -2449,6 +2449,31 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /**
+     * 1-tap downloads the official signed Red Hat QXL display driver for the active Windows VM
+     * (`qxl_w7_x64.zip` ~150 KB on Win7 x64, `qxl_w7_x86.zip` ~140 KB on 32-bit, or `qxl-wddm-dod-0.21.exe`
+     * on Win8/10/11), auto-extracts `qxl.inf` + `qxl.sys` + `qxldd.dll` onto the CD root with an
+     * auto-elevating `Install_Drivers.bat` (`pnputil -i -a`), and live hot-mounts the ISO via QMP.
+     */
+    fun mountQuickQxlDriverIsoForVm(vm: VirtualMachineEntity? = null) {
+        val targetVm = vm
+            ?: virtualMachines.value.firstOrNull { it.id == activeVmId.value }
+            ?: virtualMachines.value.firstOrNull()
+        if (targetVm == null) {
+            _statusBanner.value = "Select a Windows VM first to mount the QXL Display Driver ISO"
+            return
+        }
+        val pkg = driverManager.quickQxlDriverPackageForVm(targetVm)
+        _statusBanner.value = "Downloading '${pkg.title}' (${pkg.approxSizeLabel}) & building QXL Driver ISO..."
+        driverManager.downloadAndAutoPackageDriver(targetVm, pkg) { isoFile, summary ->
+            attachPackagedDriverIsoToVm(
+                targetVm,
+                isoFile,
+                "$summary — Open CD Drive in Windows and run Install_Drivers.bat to install Red Hat QXL!"
+            )
+        }
+    }
+
     fun cancelVmDriverDownload(vmId: Int, driverId: VmDriverPackageId) {
         driverManager.cancelDownload(vmId, driverId)
     }

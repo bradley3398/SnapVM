@@ -1351,6 +1351,7 @@ private fun SnapVmDisplayTabHost(
         onHotSwapIsoClick = onHotSwapIsoClick,
         onMountDriversIsoClick = onMountDriversIsoClick,
         onMountVirtioDriversClick = { vmViewModel.mountVirtioDriversIsoForVm(activeVm) },
+        onMountQuickQxlDriverClick = { vmViewModel.mountQuickQxlDriverIsoForVm(activeVm) },
         onMountDiskClick = onMountDiskClick,
         onRelaunchVmClick = { vmViewModel.relaunchActiveVm() },
         snapshots = snapshots,

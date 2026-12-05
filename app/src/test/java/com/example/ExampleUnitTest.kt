@@ -2798,6 +2798,15 @@ class ExampleUnitTest {
         assertTrue(cmdJoined.contains("hostfwd=tcp::3389-:3389"))
         assertTrue(cmdJoined.contains("-accel tcg,thread=multi"))
 
+        assertTrue(
+            com.example.engine.VmDriverPackageId.QXL_WIN7_SIGNED_INF_X64.primaryUrl
+                .contains("qxl-0.1-24/qxl_w7_x64.zip")
+        )
+        assertTrue(
+            com.example.engine.VmDriverPackageId.VIRTIO_WIN7_SP1_SIGNED_MSI.primaryUrl
+                .contains("virtio-win-0.1.173-9/virtio-win-gt-x64.msi")
+        )
+
         val tempIso = java.io.File.createTempFile("test_win7_toolkit_", ".iso")
         try {
             val packaged = com.example.engine.IsoImagePackager.packageFilesToIso(
@@ -2810,6 +2819,8 @@ class ExampleUnitTest {
             assertTrue(isoText.contains("sc config uxsms start= auto"))
             assertTrue(isoText.contains("HKCU\\Software\\Microsoft\\Windows\\DWM"))
             assertTrue(isoText.contains("ColorizationOpaqueBlend"))
+            assertTrue(isoText.contains("pnputil -i -a"))
+            assertTrue(isoText.contains("Aero.msstyles"))
         } finally {
             tempIso.delete()
         }
