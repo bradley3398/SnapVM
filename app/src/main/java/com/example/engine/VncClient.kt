@@ -498,12 +498,14 @@ class VncClient(private val scope: CoroutineScope) {
                 var rgb565Buffer = ByteBuffer.wrap(rgb565Bytes)
                 var argb32Pixels = if (!useRgb565) IntArray(width * height) else IntArray(0)
                 var scratchRow = ByteArray(width * 4)
+                var copyRectRgb565Scratch = ByteArray(0)
+                var copyRectArgb32Scratch = IntArray(0)
                 var zlibCompressed = ByteArray(65536)
                 var zlibUncompressed = ByteArray(65536)
 
                 // Initial full framebuffer request
                 sendFramebufferUpdateRequestLocked(output, incremental = false, width = width, height = height)
-                setTimeoutMs(2500)
+                setTimeoutMs(250)
 
                 // Single ordered writer coroutine for pointer/key/clipboard events (synchronized with outputWriteLock)
                 sessionWriterJob?.cancel()
@@ -665,14 +667,17 @@ class VncClient(private val scope: CoroutineScope) {
                                         }
                                     }
 
-                                    1 -> { // CopyRect
+                                    1 -> { // CopyRect (persistent reusable scratch buffers — zero per-frame allocations)
                                         hadVisualRect = true
                                         val srcX = input.readUnsignedShort()
                                         val srcY = input.readUnsignedShort()
                                         if (rw > 0 && rh > 0) {
                                             if (useRgb565) {
                                                 val stride = width * 2
-                                                val tmp = ByteArray(rw * rh * 2)
+                                                val needed = rw * rh * 2
+                                                if (copyRectRgb565Scratch.size < needed) {
+                                                    copyRectRgb565Scratch = ByteArray(needed)
+                                                }
                                                 for (row in 0 until rh) {
                                                     val sy = srcY + row
                                                     if (sy in 0 until height) {
@@ -681,7 +686,7 @@ class VncClient(private val scope: CoroutineScope) {
                                                             System.arraycopy(
                                                                 rgb565Bytes,
                                                                 sy * stride + srcX * 2,
-                                                                tmp,
+                                                                copyRectRgb565Scratch,
                                                                 row * rw * 2,
                                                                 cols * 2
                                                             )
@@ -694,7 +699,7 @@ class VncClient(private val scope: CoroutineScope) {
                                                         val cols = minOf(rw, width - rx).coerceAtLeast(0)
                                                         if (cols > 0) {
                                                             System.arraycopy(
-                                                                tmp,
+                                                                copyRectRgb565Scratch,
                                                                 row * rw * 2,
                                                                 rgb565Bytes,
                                                                 dy * stride + rx * 2,
@@ -704,7 +709,10 @@ class VncClient(private val scope: CoroutineScope) {
                                                     }
                                                 }
                                             } else {
-                                                val tempCopy = IntArray(rw * rh)
+                                                val needed = rw * rh
+                                                if (copyRectArgb32Scratch.size < needed) {
+                                                    copyRectArgb32Scratch = IntArray(needed)
+                                                }
                                                 for (row in 0 until rh) {
                                                     val sy = srcY + row
                                                     if (sy in 0 until height) {
@@ -713,7 +721,7 @@ class VncClient(private val scope: CoroutineScope) {
                                                             System.arraycopy(
                                                                 argb32Pixels,
                                                                 sy * width + srcX,
-                                                                tempCopy,
+                                                                copyRectArgb32Scratch,
                                                                 row * rw,
                                                                 cols
                                                             )
@@ -726,7 +734,7 @@ class VncClient(private val scope: CoroutineScope) {
                                                         val cols = minOf(rw, width - rx).coerceAtLeast(0)
                                                         if (cols > 0) {
                                                             System.arraycopy(
-                                                                tempCopy,
+                                                                copyRectArgb32Scratch,
                                                                 row * rw,
                                                                 argb32Pixels,
                                                                 dy * width + rx,
@@ -739,30 +747,32 @@ class VncClient(private val scope: CoroutineScope) {
                                         }
                                     }
 
-                                    -223 -> { // DesktopSize pseudo-encoding
+                                    -223 -> { // DesktopSize pseudo-encoding (only reallocate when dimensions actually change)
                                         val newW = rw.coerceIn(64, 4096)
                                         val newH = rh.coerceIn(64, 4096)
-                                        width = newW
-                                        height = newH
-                                        fbWidth = newW
-                                        fbHeight = newH
-                                        bmps = arrayOf(
-                                            Bitmap.createBitmap(newW, newH, bmpConfig),
-                                            Bitmap.createBitmap(newW, newH, bmpConfig),
-                                            Bitmap.createBitmap(newW, newH, bmpConfig)
-                                        )
-                                        imgs = arrayOf(
-                                            bmps[0].asImageBitmap(),
-                                            bmps[1].asImageBitmap(),
-                                            bmps[2].asImageBitmap()
-                                        )
-                                        bufIdx = 0
-                                        rgb565Bytes = if (useRgb565) ByteArray(newW * newH * 2) else ByteArray(0)
-                                        rgb565Buffer = ByteBuffer.wrap(rgb565Bytes)
-                                        argb32Pixels = if (!useRgb565) IntArray(newW * newH) else IntArray(0)
-                                        scratchRow = ByteArray(newW * 4)
-                                        _connectionState.value = VncConnectionState.Connected(newW, newH, desktopName)
-                                        resizedThisUpdate = true
+                                        if (newW != width || newH != height) {
+                                            width = newW
+                                            height = newH
+                                            fbWidth = newW
+                                            fbHeight = newH
+                                            bmps = arrayOf(
+                                                Bitmap.createBitmap(newW, newH, bmpConfig),
+                                                Bitmap.createBitmap(newW, newH, bmpConfig),
+                                                Bitmap.createBitmap(newW, newH, bmpConfig)
+                                            )
+                                            imgs = arrayOf(
+                                                bmps[0].asImageBitmap(),
+                                                bmps[1].asImageBitmap(),
+                                                bmps[2].asImageBitmap()
+                                            )
+                                            bufIdx = 0
+                                            rgb565Bytes = if (useRgb565) ByteArray(newW * newH * 2) else ByteArray(0)
+                                            rgb565Buffer = ByteBuffer.wrap(rgb565Bytes)
+                                            argb32Pixels = if (!useRgb565) IntArray(newW * newH) else IntArray(0)
+                                            scratchRow = ByteArray(newW * 4)
+                                            _connectionState.value = VncConnectionState.Connected(newW, newH, desktopName)
+                                            resizedThisUpdate = true
+                                        }
                                     }
 
                                     -224 -> { // LastRect
@@ -774,16 +784,6 @@ class VncClient(private val scope: CoroutineScope) {
                                     }
                                 }
                             }
-
-                            // FULL-DUPLEX PIPELINING: Request the next frame from QEMU *immediately*
-                            // BEFORE blitting the current frame to Bitmap/SurfaceView so QEMU scans the
-                            // next dirty frame in parallel with Android's GPU upload!
-                            sendFramebufferUpdateRequestLocked(
-                                output,
-                                incremental = !resizedThisUpdate,
-                                width = width,
-                                height = height
-                            )
 
                             if (hadVisualRect || resizedThisUpdate) {
                                 val targetBmp = bmps[bufIdx]
@@ -813,6 +813,15 @@ class VncClient(private val scope: CoroutineScope) {
                                     _framebuffer.value = targetImg
                                 }
 
+                                // Immediately request the next incremental framebuffer update right after frame draw
+                                // so there is zero artificial polling stutter.
+                                sendFramebufferUpdateRequestLocked(
+                                    output,
+                                    incremental = !resizedThisUpdate,
+                                    width = width,
+                                    height = height
+                                )
+
                                 framesInWindow++
                                 val now = System.currentTimeMillis()
                                 val deltaMs = now - windowStartMs
@@ -835,6 +844,13 @@ class VncClient(private val scope: CoroutineScope) {
                                     }
                                     lastFramePublishNs = System.nanoTime()
                                 }
+                            } else {
+                                sendFramebufferUpdateRequestLocked(
+                                    output,
+                                    incremental = true,
+                                    width = width,
+                                    height = height
+                                )
                             }
                         }
 

@@ -21,4 +21,7 @@ keystore.properties
 *.keystore
 *.p12
 *.snapvm
+.aistudio/
+/.aistudio/
+
 

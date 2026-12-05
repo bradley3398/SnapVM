@@ -634,6 +634,36 @@ fun DisplayAndConsoleScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (showDisplayView) {
+                            val isWindowsVmForRdp = activeVm?.osFamily.equals("Windows", ignoreCase = true) == true ||
+                                activeVm?.name?.contains("Win", ignoreCase = true) == true
+                            if (isWindowsVmForRdp && processState == QemuProcessState.RUNNING) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(tokens.buttonShape())
+                                        .background(tokens.chipSelectedContainerColor)
+                                        .border(1.dp, tokens.secondaryAccent.copy(alpha = 0.85f), tokens.buttonShape())
+                                        .clickable { onOpenExternalDisplay(QemuCommandBuilder.DISPLAY_RDP, displayPort) }
+                                        .padding(horizontal = 9.dp, vertical = 7.dp)
+                                        .testTag("aero_60fps_rdp_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DesktopWindows,
+                                        contentDescription = "Launch Windows 7 Aero Glass 60 FPS over Local RDP (127.0.0.1:3389)",
+                                        tint = tokens.secondaryAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Aero 60 FPS (RDP)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.chipSelectedLabelColor,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = toggleVmSoftKeyboard,
                                 modifier = Modifier.testTag("toggle_pro_keyboard_button")
@@ -713,6 +743,18 @@ fun DisplayAndConsoleScreen(
                                 onClick = { onToggleFullscreen(true) },
                                 testTag = "qmp_fullscreen_button"
                             )
+                        }
+                        if (activeVm?.osFamily.equals("Windows", ignoreCase = true) == true ||
+                            activeVm?.name?.contains("Win", ignoreCase = true) == true
+                        ) {
+                            item {
+                                QmpActionChip(
+                                    icon = Icons.Default.DesktopWindows,
+                                    label = "Aero 60 FPS (RDP)",
+                                    onClick = { onOpenExternalDisplay(QemuCommandBuilder.DISPLAY_RDP, displayPort) },
+                                    testTag = "qmp_aero_60fps_rdp_button"
+                                )
+                            }
                         }
                         item {
                             QmpActionChip(

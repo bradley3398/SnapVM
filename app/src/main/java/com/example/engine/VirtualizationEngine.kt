@@ -12,11 +12,29 @@ import java.io.File
 object VirtualizationEngineType {
     const val QEMU = "QEMU"
     const val AVF_CROSVM = "AVF_CROSVM"
+    const val AVF_FERROCHROME = "AVF_FERROCHROME"
+    const val GUNYAH = "GUNYAH"
+    const val CLOUD_HYPERVISOR = "CLOUD_HYPERVISOR"
+    const val FIRECRACKER = "FIRECRACKER"
     const val BOCHS = "BOCHS"
+    const val EIGHTY_SIX_BOX = "86BOX"
+    const val DOSBOX_X = "DOSBOX_X"
     const val TINYEMU = "TINYEMU"
     const val BOX64_FEX = "BOX64_FEX"
 
-    val ALL = listOf(QEMU, AVF_CROSVM, BOCHS, TINYEMU, BOX64_FEX)
+    val ALL = listOf(
+        QEMU,
+        AVF_CROSVM,
+        AVF_FERROCHROME,
+        GUNYAH,
+        CLOUD_HYPERVISOR,
+        FIRECRACKER,
+        BOCHS,
+        EIGHTY_SIX_BOX,
+        DOSBOX_X,
+        TINYEMU,
+        BOX64_FEX
+    )
 }
 
 /**
@@ -639,9 +657,13 @@ class BochsVirtualizationEngine : VirtualizationEngine {
         nativeLibraryDir: String,
         kvmAccessible: Boolean
     ): EngineAvailabilityReport {
-        val bochsBin = File(nativeLibraryDir, "libbochs.so")
-        val found = if (bochsBin.exists()) listOf("libbochs.so") else emptyList()
-        val missing = if (bochsBin.exists()) emptyList() else listOf("libbochs.so")
+        val (bochsBin, isInstalled) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+            nativeLibraryDir = nativeLibraryDir,
+            filesDir = context.filesDir,
+            binaryFileName = "libbochs.so"
+        )
+        val found = if (isInstalled) listOf("libbochs.so") else emptyList()
+        val missing = if (isInstalled) emptyList() else listOf("libbochs.so")
         return EngineAvailabilityReport(
             engineId = engineId,
             displayName = displayName,
@@ -650,14 +672,14 @@ class BochsVirtualizationEngine : VirtualizationEngine {
             supportedArchitectures = supportedArchitectures,
             primaryBinaryName = "libbochs.so",
             primaryBinaryPath = bochsBin.absolutePath,
-            isInstalled = bochsBin.exists(),
+            isInstalled = isInstalled,
             isHardwareAccelerated = false,
             foundDependencies = found,
             missingDependencies = missing,
-            statusSummary = if (bochsBin.exists()) {
+            statusSummary = if (isInstalled) {
                 "Installed (Cycle-accurate x86/IA-32 interpreter with RFB/VNC server)"
             } else {
-                "libbochs.so not found in nativeLibraryDir (bundled by GitHub Actions Termux build)"
+                "Binary Not Bundled — libbochs.so not found in nativeLibraryDir or filesDir/engines"
             }
         )
     }
@@ -723,7 +745,11 @@ class BochsVirtualizationEngine : VirtualizationEngine {
         luksPassphrase: String?,
         lanVncBindAll: Boolean
     ): EngineLaunchPlan {
-        val binaryPath = File(nativeLibraryDir, "libbochs.so").absolutePath
+        val binaryPath = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+            nativeLibraryDir = nativeLibraryDir,
+            filesDir = context.filesDir,
+            binaryFileName = "libbochs.so"
+        ).first.absolutePath
         val configDir = File(context.filesDir, "bochs").apply { mkdirs() }
         val bochsrcFile = File(configDir, "bochsrc_vm_${vm.id}.txt")
         val content = generateBochsrcContent(
@@ -775,9 +801,13 @@ class TinyEmuVirtualizationEngine : VirtualizationEngine {
         nativeLibraryDir: String,
         kvmAccessible: Boolean
     ): EngineAvailabilityReport {
-        val temuBin = File(nativeLibraryDir, "libtemu.so")
-        val found = if (temuBin.exists()) listOf("libtemu.so") else emptyList()
-        val missing = if (temuBin.exists()) emptyList() else listOf("libtemu.so")
+        val (temuBin, isInstalled) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+            nativeLibraryDir = nativeLibraryDir,
+            filesDir = context.filesDir,
+            binaryFileName = "libtemu.so"
+        )
+        val found = if (isInstalled) listOf("libtemu.so") else emptyList()
+        val missing = if (isInstalled) emptyList() else listOf("libtemu.so")
         return EngineAvailabilityReport(
             engineId = engineId,
             displayName = displayName,
@@ -786,14 +816,14 @@ class TinyEmuVirtualizationEngine : VirtualizationEngine {
             supportedArchitectures = supportedArchitectures,
             primaryBinaryName = "libtemu.so",
             primaryBinaryPath = temuBin.absolutePath,
-            isInstalled = temuBin.exists(),
+            isInstalled = isInstalled,
             isHardwareAccelerated = false,
             foundDependencies = found,
             missingDependencies = missing,
-            statusSummary = if (temuBin.exists()) {
+            statusSummary = if (isInstalled) {
                 "Installed (Zero-dependency NDK C emulator for RISC-V & x86 VirtIO guests)"
             } else {
-                "libtemu.so not found in nativeLibraryDir (compiled by GitHub Actions NDK step)"
+                "Binary Not Bundled — libtemu.so not found in nativeLibraryDir or filesDir/engines"
             }
         )
     }
@@ -852,7 +882,11 @@ class TinyEmuVirtualizationEngine : VirtualizationEngine {
         luksPassphrase: String?,
         lanVncBindAll: Boolean
     ): EngineLaunchPlan {
-        val binaryPath = File(nativeLibraryDir, "libtemu.so").absolutePath
+        val binaryPath = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+            nativeLibraryDir = nativeLibraryDir,
+            filesDir = context.filesDir,
+            binaryFileName = "libtemu.so"
+        ).first.absolutePath
         val cfgDir = File(context.filesDir, "tinyemu").apply { mkdirs() }
         val cfgFile = File(cfgDir, "temu_vm_${vm.id}.cfg")
         cfgFile.writeText(
@@ -1073,22 +1107,33 @@ class Box64FexTranslationEngine : VirtualizationEngine {
 object VirtualizationEngineRegistry {
     val qemuEngine = QemuVirtualizationEngine()
     val avfCrosvmEngine = AvfCrosvmVirtualizationEngine()
+    val avfFerrochromeEngine = AvfFerrochromeTerminalEngine()
+    val gunyahEngine = QualcommGunyahHypervisorEngine()
+    val cloudHypervisorEngine = CloudHypervisorVirtualizationEngine()
+    val firecrackerEngine = FirecrackerMicroVmEngine()
     val bochsEngine = BochsVirtualizationEngine()
+    val eightySixBoxEngine = EightySixBoxPcEmulatorEngine()
+    val dosBoxXEngine = DosBoxXVirtualizationEngine()
     val tinyEmuEngine = TinyEmuVirtualizationEngine()
     val box64FexEngine = Box64FexTranslationEngine()
 
     val allEngines: List<VirtualizationEngine> = listOf(
         qemuEngine,
         avfCrosvmEngine,
+        avfFerrochromeEngine,
+        gunyahEngine,
+        cloudHypervisorEngine,
+        firecrackerEngine,
         bochsEngine,
+        eightySixBoxEngine,
+        dosBoxXEngine,
         tinyEmuEngine,
         box64FexEngine
     )
 
     /**
-     * Probes only the engines that are bundled in the APK (`QEMU`, `QEMU-User / Box64`, `VirGL 3D`)
-     * or natively exposed by the host kernel (`AVF / crosvm`), plus optional adapters (`Bochs`, `TinyEMU`)
-     * only when their ELF binary actually exists in [nativeLibraryDir].
+     * Probes all bundled and modern Android 15/16/17 / non-QEMU virtualization engines so users
+     * can inspect live availability, upstream repositories, and generated configurations in Setup & Native Engines.
      */
     fun probeUiEngines(
         context: Context,
@@ -1128,13 +1173,14 @@ object VirtualizationEngineRegistry {
 
         reports.add(box64FexEngine.probeAvailability(context, nativeLibraryDir, kvmAccessible))
         reports.add(avfCrosvmEngine.probeAvailability(context, nativeLibraryDir, kvmAccessible))
-
-        if (QemuVirtualizationEngine.isValidElfBinary(File(nativeLibraryDir, "libbochs.so"))) {
-            reports.add(bochsEngine.probeAvailability(context, nativeLibraryDir, kvmAccessible))
-        }
-        if (QemuVirtualizationEngine.isValidElfBinary(File(nativeLibraryDir, "libtemu.so"))) {
-            reports.add(tinyEmuEngine.probeAvailability(context, nativeLibraryDir, kvmAccessible))
-        }
+        reports.add(avfFerrochromeEngine.probeAvailability(context, nativeLibraryDir, kvmAccessible))
+        reports.add(gunyahEngine.probeAvailability(context, nativeLibraryDir, kvmAccessible))
+        reports.add(cloudHypervisorEngine.probeAvailability(context, nativeLibraryDir, kvmAccessible))
+        reports.add(firecrackerEngine.probeAvailability(context, nativeLibraryDir, kvmAccessible))
+        reports.add(bochsEngine.probeAvailability(context, nativeLibraryDir, kvmAccessible))
+        reports.add(eightySixBoxEngine.probeAvailability(context, nativeLibraryDir, kvmAccessible))
+        reports.add(dosBoxXEngine.probeAvailability(context, nativeLibraryDir, kvmAccessible))
+        reports.add(tinyEmuEngine.probeAvailability(context, nativeLibraryDir, kvmAccessible))
         return reports
     }
 

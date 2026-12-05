@@ -333,7 +333,7 @@ class ExampleUnitTest {
 
     @Test
     fun `verify multi-engine registry process environment bochs tinyemu box64 and sha256 verifier`() {
-        assertEquals(5, VirtualizationEngineRegistry.allEngines.size)
+        assertEquals(11, VirtualizationEngineRegistry.allEngines.size)
         assertEquals(
             VirtualizationEngineType.AVF_CROSVM,
             VirtualizationEngineRegistry.getEngine("AVF_CROSVM").engineId
@@ -2487,7 +2487,335 @@ class ExampleUnitTest {
         assertFalse(com.example.engine.AppUpdateManager.isRemoteVersionNewer("v26.9", "27.0", 27))
         assertFalse(com.example.engine.AppUpdateManager.isRemoteVersionNewer(null, "27.0", 27))
     }
+
+    @Test
+    fun `verify safe accelerator fallback via accel help and reflection experimental hypervisor probe plus non-qemu engines`() {
+        val sampleVm = VirtualMachineEntity(
+            name = "Debian 13 ARM64",
+            osFamily = "Linux",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 4,
+            ramLimitMb = 2048,
+            primaryImageUri = "/tmp/debian.qcow2",
+            primaryImageName = "debian.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 10_000_000_000L
+        )
+
+        // 1. Parse QEMU `-accel help` output and verify safe TCG fallback when gunyah or kvm is missing or unreadable
+        val accelHelpOutput = """
+            Accelerators supported in QEMU binary:
+            tcg
+            kvm
+        """.trimIndent()
+        val parsedAccels = QemuCommandBuilder.parseQemuHelpListOutput(accelHelpOutput)
+        assertEquals(setOf("tcg", "kvm"), parsedAccels)
+
+        val tcgOnlyCaps = com.example.engine.QemuCapabilities(
+            supportedAccelerators = setOf("tcg"),
+            probedBinaryName = "libqemu-system-aarch64.so",
+            probeSucceeded = true
+        )
+        // Even if kvmAccessible=true or gunyahAccessible=true, if binary only supports tcg, must fall back to tcg!
+        assertEquals(
+            "tcg,thread=multi,tb-size=512",
+            QemuCommandBuilder.resolveSafeQemuAccelerator(
+                useKvmIfAvailable = true,
+                kvmAccessible = true,
+                gunyahAccessible = true,
+                preferGunyahIfSupported = true,
+                qemuCapabilities = tcgOnlyCaps,
+                tbSizeMb = 512
+            )
+        )
+
+        // When binary supports gunyah AND /dev/gunyah is readable, gunyah is selected only when preferred
+        val gunyahCaps = com.example.engine.QemuCapabilities(
+            supportedAccelerators = setOf("tcg", "gunyah"),
+            probedBinaryName = "libqemu-system-aarch64.so",
+            probeSucceeded = true
+        )
+        assertEquals(
+            "gunyah",
+            QemuCommandBuilder.resolveSafeQemuAccelerator(
+                useKvmIfAvailable = true,
+                kvmAccessible = false,
+                gunyahAccessible = true,
+                preferGunyahIfSupported = true,
+                qemuCapabilities = gunyahCaps,
+                tbSizeMb = 512
+            )
+        )
+        // If /dev/gunyah is NOT readable, falls back safely to TCG
+        assertEquals(
+            "tcg,thread=multi,tb-size=512",
+            QemuCommandBuilder.resolveSafeQemuAccelerator(
+                useKvmIfAvailable = true,
+                kvmAccessible = false,
+                gunyahAccessible = false,
+                preferGunyahIfSupported = true,
+                qemuCapabilities = gunyahCaps,
+                tbSizeMb = 512
+            )
+        )
+
+        // Custom CLI flags passing `-accel gunyah` or `-accel kvm` when unsupported are stripped to prevent crashes
+        val sanitized = QemuCommandBuilder.sanitizeCustomAccelFlags(
+            tokens = listOf("-accel", "gunyah", "-accel=kvm", "-rtc", "base=utc"),
+            kvmAccessible = false,
+            gunyahAccessible = false,
+            qemuCapabilities = tcgOnlyCaps
+        )
+        assertEquals(listOf("-rtc", "base=utc"), sanitized)
+
+        // 2. Reflection-only ExperimentalHypervisorProbe with Available / Restricted / Unsupported badges
+        val readableTempNode = File.createTempFile("fake_gunyah", ".dev")
+        val tempFilesDir = kotlin.io.path.createTempDirectory("snapvm_engine_bins").toFile()
+        val tempNativeDir = kotlin.io.path.createTempDirectory("snapvm_native_lib").toFile()
+        try {
+            readableTempNode.writeText("ok")
+            val missingNode = File("/tmp/non_existent_hypervisor_node_999999")
+            val probeSnap = com.example.engine.ExperimentalHypervisorProbe.probe(
+                context = null,
+                qemuCapabilities = gunyahCaps,
+                kvmFileOverride = missingNode,
+                gunyahFileOverride = readableTempNode,
+                apexCrosvmOverride = readableTempNode,
+                apexVmOverride = missingNode,
+                microdroidImgOverride = missingNode,
+                nativeLibraryDirOverride = tempNativeDir.absolutePath,
+                filesDirOverride = tempFilesDir
+            )
+            assertEquals(5, probeSnap.items.size)
+            val avfStatus = probeSnap.items.first { it.id == VirtualizationEngineType.AVF_CROSVM }
+            assertEquals(com.example.engine.HypervisorAvailabilityBadge.RESTRICTED, avfStatus.badge)
+            assertEquals("Restricted (Protected VMs Only — Using QEMU 11.1.4 TCG)", avfStatus.subtitle)
+            val gunyahStatus = probeSnap.items.first { it.id == VirtualizationEngineType.GUNYAH }
+            assertEquals(com.example.engine.HypervisorAvailabilityBadge.AVAILABLE, gunyahStatus.badge)
+            val firecrackerStatus = probeSnap.items.first { it.id == VirtualizationEngineType.FIRECRACKER }
+            assertTrue(firecrackerStatus.binaryNotBundled)
+            assertEquals("libfirecracker.so", firecrackerStatus.expectedBinaryName)
+            val kvmStatus = probeSnap.items.first { it.id == "LINUX_KVM" }
+            assertEquals(com.example.engine.HypervisorAvailabilityBadge.UNSUPPORTED, kvmStatus.badge)
+
+            // Verify ExternalEngineBinaryLocator for Firecracker, 86Box, and DOSBox-X
+            assertEquals(
+                "Binary Not Bundled",
+                com.example.engine.ExternalEngineBinaryLocator.badgeLabelForEngine(
+                    nativeLibraryDir = tempNativeDir.absolutePath,
+                    filesDir = tempFilesDir,
+                    engineType = VirtualizationEngineType.FIRECRACKER
+                )
+            )
+            assertEquals(
+                "Binary Not Bundled",
+                com.example.engine.ExternalEngineBinaryLocator.badgeLabelForEngine(
+                    nativeLibraryDir = tempNativeDir.absolutePath,
+                    filesDir = tempFilesDir,
+                    engineType = VirtualizationEngineType.EIGHTY_SIX_BOX
+                )
+            )
+            assertEquals(
+                "Binary Not Bundled",
+                com.example.engine.ExternalEngineBinaryLocator.badgeLabelForEngine(
+                    nativeLibraryDir = tempNativeDir.absolutePath,
+                    filesDir = tempFilesDir,
+                    engineType = VirtualizationEngineType.DOSBOX_X
+                )
+            )
+
+            // Place a valid ELF header in filesDir/engines/libfirecracker.so and verify it resolves as bundled
+            val enginesSubdir = File(tempFilesDir, "engines").apply { mkdirs() }
+            val fakeFirecrackerElf = File(enginesSubdir, "libfirecracker.so")
+            val elfBytes = ByteArray(128).also {
+                it[0] = 0x7F
+                it[1] = 'E'.code.toByte()
+                it[2] = 'L'.code.toByte()
+                it[3] = 'F'.code.toByte()
+            }
+            fakeFirecrackerElf.writeBytes(elfBytes)
+            assertTrue(
+                com.example.engine.ExternalEngineBinaryLocator.isEngineBinaryInstalled(
+                    nativeLibraryDir = tempNativeDir.absolutePath,
+                    filesDir = tempFilesDir,
+                    engineType = VirtualizationEngineType.FIRECRACKER
+                )
+            )
+            assertEquals(
+                "Binary Ready",
+                com.example.engine.ExternalEngineBinaryLocator.badgeLabelForEngine(
+                    nativeLibraryDir = tempNativeDir.absolutePath,
+                    filesDir = tempFilesDir,
+                    engineType = VirtualizationEngineType.FIRECRACKER
+                )
+            )
+        } finally {
+            readableTempNode.delete()
+            tempFilesDir.deleteRecursively()
+            tempNativeDir.deleteRecursively()
+        }
+
+        // Verify default VirtualMachineEntity uses QEMU 11.1.4 with -accel tcg,thread=multi + VirtIO disk & VirtIO net
+        val defaultVm = VirtualMachineEntity(
+            name = "Default S25+ VM",
+            osFamily = "Linux",
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 6,
+            ramLimitMb = 4096,
+            primaryImageUri = "file:///tmp/disk.qcow2",
+            primaryImageName = "disk.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 10_000_000L
+        )
+        assertEquals(VirtualizationEngineType.QEMU, defaultVm.engineType)
+        assertEquals("virtio-blk", defaultVm.storageController)
+        assertEquals("virtio-net-pci", defaultVm.nicModel)
+        assertTrue(defaultVm.useUnixSocketVnc)
+        val defaultCli = QemuCommandBuilder.generateCliPreview(
+            vm = defaultVm,
+            primaryPath = "/tmp/disk.qcow2",
+            driverIsoPath = null,
+            uefiBiosPath = "/tmp/edk2-aarch64-code.fd",
+            qemuCapabilities = tcgOnlyCaps
+        )
+        assertTrue(defaultCli.contains("-accel tcg,thread=multi"))
+        assertTrue(defaultCli.contains("virtio-blk-pci"))
+        assertTrue(defaultCli.contains("virtio-net-pci"))
+
+        val qxl2dCli = QemuCommandBuilder.generateCliPreview(
+            vm = defaultVm.copy(
+                architecture = QemuCommandBuilder.ARCH_X86_64,
+                vgaCard = "qxl-vga",
+                gpuAccelMode = "VIRTIO_2D",
+                enable3dAcceleration = false
+            ),
+            primaryPath = "/tmp/win7.qcow2",
+            driverIsoPath = null,
+            uefiBiosPath = null,
+            qemuCapabilities = tcgOnlyCaps
+        )
+        assertTrue(qxl2dCli.contains("qxl-vga,ram_size_mb=64,vram_size_mb=64,vgamem_mb=64"))
+
+        // 3. Verify all 6 non-QEMU & modern Android 15/16/17 engine configuration generators
+        val ferroJson = com.example.engine.AvfFerrochromeTerminalEngine().generateFerrochromeVmConfigJson(
+            vm = sampleVm,
+            primaryImagePath = "/tmp/debian.qcow2",
+            driverIsoPath = "/tmp/seed.iso",
+            uefiBiosPath = null,
+            kernelPath = "/tmp/Image",
+            initrdPath = "/tmp/initramfs.img",
+            sharedFolderHostPath = "/sdcard/Download"
+        )
+        assertTrue(ferroJson.contains(""""cpu_topology": "match_host""""))
+        assertTrue(ferroJson.contains(""""gfxstream-vulkan""""))
+
+        val gunyahJson = com.example.engine.QualcommGunyahHypervisorEngine().generateGunyahVmManifestJson(
+            vm = sampleVm,
+            primaryImagePath = "/tmp/debian.qcow2",
+            uefiBiosPath = "/tmp/QEMU_EFI.fd",
+            kernelPath = null
+        )
+        assertTrue(gunyahJson.contains(""""hypervisor": "gunyah""""))
+        assertTrue(gunyahJson.contains(""""device_node": "/dev/gunyah""""))
+
+        val cloudHvJson = com.example.engine.CloudHypervisorVirtualizationEngine().generateCloudHypervisorConfigJson(
+            vm = sampleVm,
+            primaryImagePath = "/tmp/debian.qcow2",
+            driverIsoPath = null,
+            uefiBiosPath = "/tmp/CLOUDHV_EFI.fd",
+            kernelPath = null,
+            initrdPath = null
+        )
+        assertTrue(cloudHvJson.contains(""""boot_vcpus": 4"""))
+        assertTrue(cloudHvJson.contains(""""firmware": "/tmp/CLOUDHV_EFI.fd""""))
+
+        val firecrackerJson = com.example.engine.FirecrackerMicroVmEngine().generateFirecrackerConfigJson(
+            vm = sampleVm,
+            primaryImagePath = "/tmp/rootfs.ext4",
+            kernelPath = "/tmp/vmlinux.bin",
+            initrdPath = "/tmp/initrd.img"
+        )
+        assertTrue(firecrackerJson.contains(""""kernel_image_path": "/tmp/vmlinux.bin""""))
+        assertTrue(firecrackerJson.contains(""""mem_size_mib": 2048"""))
+
+        val box86Cfg = com.example.engine.EightySixBoxPcEmulatorEngine().generate86BoxConfigIni(
+            vm = sampleVm.copy(architecture = "i386", ramLimitMb = 128),
+            primaryImagePath = "/tmp/win98.img",
+            driverIsoPath = "/tmp/win98se.iso"
+        )
+        assertTrue(box86Cfg.contains("cpu_family = pentium2_klamath"))
+        assertTrue(box86Cfg.contains("gfxcard = voodoo_banshee"))
+
+        val dosboxConf = com.example.engine.DosBoxXVirtualizationEngine().generateDosBoxXConf(
+            vm = sampleVm.copy(architecture = "i386", ramLimitMb = 64),
+            primaryImagePath = "/tmp/dos622.img",
+            driverIsoPath = "/tmp/games.iso"
+        )
+        assertTrue(dosboxConf.contains("core=dynamic"))
+        assertTrue(dosboxConf.contains("""imgmount C "/tmp/dos622.img" -t hdd -ide 1m"""))
+    }
+
+    @Test
+    fun `verify windows 7 aero over rdp port 3389 dwm batch and qxl vga global vram`() {
+        val win7AeroPreset = QemuCommandBuilder.VM_PRESETS.first { it.id == "WIN7_AERO_3D_X64" }
+        val win7ClassicPreset = QemuCommandBuilder.VM_PRESETS.first { it.id == "WIN7_CLASSIC_X64" }
+        assertTrue(win7AeroPreset.recommendedPortForwardRules.contains("tcp::3389-:3389"))
+        assertTrue(win7ClassicPreset.recommendedPortForwardRules.contains("tcp::3389-:3389"))
+
+        val detectedWin7 = com.example.engine.IsoOsDetector.inspectBytes(
+            "en_windows_7_ultimate_with_sp1_x64_dvd_u_677332.iso",
+            ByteArray(0)
+        )
+        assertTrue(detectedWin7.portForwardRules.contains("tcp::3389-:3389"))
+
+        val qxlWin7Vm = VirtualMachineEntity(
+            name = "Windows 7 Ultimate x64",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 2048,
+            primaryImageUri = "content://test/win7.qcow2",
+            primaryImageName = "win7.qcow2",
+            primaryImageFormat = "qcow2",
+            primaryImageSizeBytes = 32L * 1024L * 1024L * 1024L,
+            vgaCard = "qxl-vga",
+            vGpuEnabled = true,
+            gpuAccelMode = "VIRTIO_2D",
+            useUnixSocketVnc = true
+        )
+        val cmd = QemuCommandBuilder.buildCommand(
+            vm = qxlWin7Vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7.qcow2",
+            vncUnixSocketPath = "/tmp/vnc_0.sock"
+        )
+        val cmdJoined = cmd.joinToString(" ")
+        assertTrue(cmdJoined.contains("-global qxl-vga.ram_size_mb=64"))
+        assertTrue(cmdJoined.contains("-global qxl-vga.vram_size_mb=64"))
+        assertTrue(cmdJoined.contains("-global qxl-vga.vgamem_mb=64"))
+        assertTrue(cmdJoined.contains("hostfwd=tcp::3389-:3389"))
+        assertTrue(cmdJoined.contains("-accel tcg,thread=multi"))
+
+        val tempIso = java.io.File.createTempFile("test_win7_toolkit_", ".iso")
+        try {
+            val packaged = com.example.engine.IsoImagePackager.packageFilesToIso(
+                sourceFiles = emptyList(),
+                outputIsoFile = tempIso
+            )
+            assertTrue(packaged.isoSizeBytes > 0L)
+            val isoText = tempIso.readBytes().toString(Charsets.ISO_8859_1)
+            assertTrue(isoText.contains("sc config Themes start= auto"))
+            assertTrue(isoText.contains("sc config uxsms start= auto"))
+            assertTrue(isoText.contains("HKCU\\Software\\Microsoft\\Windows\\DWM"))
+            assertTrue(isoText.contains("ColorizationOpaqueBlend"))
+        } finally {
+            tempIso.delete()
+        }
+    }
 }
+
 
 
 

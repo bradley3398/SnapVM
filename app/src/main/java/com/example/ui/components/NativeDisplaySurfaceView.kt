@@ -247,11 +247,12 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 val ch = canvas.height.toFloat()
                 if (cw <= 0f || ch <= 0f) return
 
-                canvas.drawRect(0f, 0f, cw, ch, bgPaint)
-
                 val fw = bmp.width
                 val fh = bmp.height
                 computeViewportRect(cw, ch, fw, fh, scalingMode, dstRect)
+                if (dstRect.left > 0 || dstRect.top > 0 || dstRect.right < cw.toInt() || dstRect.bottom < ch.toInt()) {
+                    canvas.drawRect(0f, 0f, cw, ch, bgPaint)
+                }
                 srcRect.set(0, 0, fw, fh)
                 canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
 

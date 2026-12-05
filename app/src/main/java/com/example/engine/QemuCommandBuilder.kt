@@ -7,6 +7,7 @@ import java.io.File
 data class QemuCapabilities(
     val supportedDisplayBackends: Set<String> = emptySet(),
     val supportedAudioBackends: Set<String> = emptySet(),
+    val supportedAccelerators: Set<String> = emptySet(),
     val probedBinaryName: String = "",
     val probeSucceeded: Boolean = false
 ) {
@@ -16,6 +17,14 @@ data class QemuCapabilities(
     val supportsSpiceAudio: Boolean get() = "spice" in supportedAudioBackends
     val supportsPulseAudio: Boolean get() = "pa" in supportedAudioBackends
     val supportsWavAudio: Boolean get() = "wav" in supportedAudioBackends
+    val supportsTcgAccel: Boolean get() = supportedAccelerators.isEmpty() || "tcg" in supportedAccelerators
+    val supportsKvmAccel: Boolean
+        get() = if (supportedAccelerators.isNotEmpty()) {
+            "kvm" in supportedAccelerators
+        } else {
+            !probeSucceeded
+        }
+    val supportsGunyahAccel: Boolean get() = "gunyah" in supportedAccelerators
     val isFullNonHeadlessBuild: Boolean get() = supportsNativeSdl
 }
 
@@ -35,6 +44,8 @@ data class QemuPreFlightStatus(
     val kvmDeviceExists: Boolean,
     val kvmAccessible: Boolean,
     val recommendedAccel: String,
+    val gunyahDeviceExists: Boolean = false,
+    val gunyahAccessible: Boolean = false,
     val avfSupported: Boolean = false,
     val avfStatusSummary: String = "",
     val installedNativeSoFiles: List<String> = emptyList(),
@@ -87,7 +98,8 @@ data class VmConfigurationPreset(
     val audioDevice: String = "intel-hda",
     val audioBackend: String = "android_live",
     val displayResolution: String = "1280x720",
-    val recommendedL2CacheMb: Int = 0
+    val recommendedL2CacheMb: Int = 0,
+    val recommendedPortForwardRules: String = "tcp::2222-:22,tcp::8080-:80"
 )
 
 object QemuCommandBuilder {
@@ -119,8 +131,8 @@ object QemuCommandBuilder {
     }
 
     /**
-     * Parses the stdout/stderr output of `qemu-system-* -display help` or `-audiodev help`
-     * into a normalized lowercase set of supported backend identifiers.
+     * Parses the stdout/stderr output of `qemu-system-* -display help`, `-audiodev help`, or `-accel help`
+     * into a normalized lowercase set of supported backend/accelerator identifiers.
      */
     fun parseQemuHelpListOutput(rawOutput: String): Set<String> {
         if (rawOutput.isBlank()) return emptySet()
@@ -135,6 +147,81 @@ object QemuCommandBuilder {
             }
             .map { it.lowercase() }
             .toSet()
+    }
+
+    /**
+     * Verifies both QEMU `-accel help` binary support and host `/dev/gunyah` or `/dev/kvm` readability
+     * before selecting `-accel gunyah` or `-accel kvm`. Always falls back to Multi-Threaded TCG
+     * (`tcg,thread=multi,tb-size=<tbSizeMb>`) if the accelerator is unsupported or the device node is unreadable.
+     */
+    fun resolveSafeQemuAccelerator(
+        useKvmIfAvailable: Boolean,
+        kvmAccessible: Boolean,
+        gunyahAccessible: Boolean = false,
+        preferGunyahIfSupported: Boolean = false,
+        qemuCapabilities: QemuCapabilities = QemuCapabilities(),
+        tbSizeMb: Int = 512
+    ): String {
+        val safeTb = tbSizeMb.coerceIn(128, 2048)
+        return when {
+            preferGunyahIfSupported && gunyahAccessible && qemuCapabilities.supportsGunyahAccel ->
+                "gunyah"
+            useKvmIfAvailable && kvmAccessible && qemuCapabilities.supportsKvmAccel ->
+                "kvm,kernel-irqchip=on"
+            else ->
+                "tcg,thread=multi,tb-size=$safeTb"
+        }
+    }
+
+    /**
+     * Strips any custom `-accel gunyah` or `-accel kvm` flags from user custom CLI flags
+     * when the QEMU binary does not support that accelerator or the device node is unreadable,
+     * preventing fatal startup crashes and preserving the safe TCG fallback.
+     */
+    fun sanitizeCustomAccelFlags(
+        tokens: List<String>,
+        kvmAccessible: Boolean,
+        gunyahAccessible: Boolean,
+        qemuCapabilities: QemuCapabilities
+    ): List<String> {
+        if (tokens.isEmpty()) return tokens
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i < tokens.size) {
+            val tok = tokens[i]
+            if (tok == "-accel" && i + 1 < tokens.size) {
+                val accelSpec = tokens[i + 1].lowercase()
+                val isGunyah = accelSpec.startsWith("gunyah")
+                val isKvm = accelSpec.startsWith("kvm")
+                val allowed = when {
+                    isGunyah -> gunyahAccessible && qemuCapabilities.supportsGunyahAccel
+                    isKvm -> kvmAccessible && qemuCapabilities.supportsKvmAccel
+                    else -> true
+                }
+                if (allowed) {
+                    out.add(tok)
+                    out.add(tokens[i + 1])
+                }
+                i += 2
+            } else if (tok.startsWith("-accel=")) {
+                val accelSpec = tok.substringAfter("-accel=").lowercase()
+                val isGunyah = accelSpec.startsWith("gunyah")
+                val isKvm = accelSpec.startsWith("kvm")
+                val allowed = when {
+                    isGunyah -> gunyahAccessible && qemuCapabilities.supportsGunyahAccel
+                    isKvm -> kvmAccessible && qemuCapabilities.supportsKvmAccel
+                    else -> true
+                }
+                if (allowed) {
+                    out.add(tok)
+                }
+                i++
+            } else {
+                out.add(tok)
+                i++
+            }
+        }
+        return out
     }
 
     fun spicePortForDisplayPort(displayPort: Int): Int {
@@ -887,7 +974,8 @@ object QemuCommandBuilder {
             usbController = "piix3-usb-uhci",
             hidDeviceMode = "USB_TABLET_KBD",
             cpuModel = "AUTO_FAST",
-            audioDevice = "AC97"
+            audioDevice = "AC97",
+            recommendedPortForwardRules = "tcp::2222-:22,tcp::8080-:80,tcp::3389-:3389"
         ),
         VmConfigurationPreset(
             id = "WIN7_CLASSIC_X64",
@@ -924,7 +1012,8 @@ object QemuCommandBuilder {
             usbController = "piix3-usb-uhci",
             hidDeviceMode = "USB_TABLET_KBD",
             cpuModel = "AUTO_FAST",
-            audioDevice = "AC97"
+            audioDevice = "AC97",
+            recommendedPortForwardRules = "tcp::2222-:22,tcp::8080-:80,tcp::3389-:3389"
         ),
         VmConfigurationPreset(
             id = "WINXP_I386_RETRO_GAMING",
@@ -1333,16 +1422,6 @@ object QemuCommandBuilder {
             args.add(qemuShareDirPath)
         }
 
-        val useKvm = vm.useKvmIfAvailable && kvmAccessible
-        val isArm64 = vm.architecture == ARCH_AARCH64
-        val isX86Family = vm.architecture == ARCH_X86_64 || vm.architecture == ARCH_I386
-        val isWindowsArm64 = isArm64 && (
-            vm.osFamily.equals("Windows", ignoreCase = true) ||
-                vm.name.contains("win", ignoreCase = true) ||
-                (driverIsoPath?.contains("win", ignoreCase = true) == true) ||
-                primaryImagePath.contains("win", ignoreCase = true)
-            )
-
         // OOM-Safe dynamic RAM & TCG translation buffer governor so Android lmkd never kills the VM
         val safeRamMb = if (availableHostRamMb != null && availableHostRamMb > 768) {
             val maxSafeGuest = ((availableHostRamMb * 0.72).toInt()).coerceAtLeast(512)
@@ -1365,19 +1444,38 @@ object QemuCommandBuilder {
         val requestedTbMb = if (vm.nativeSpeedMode) vm.tcgTbSizeMb.coerceAtLeast(384) else vm.tcgTbSizeMb
         val tbSize = requestedTbMb.coerceIn(128, maxSafeTbMb)
 
+        val gunyahNodeReadable = try {
+            val gFile = File("/dev/gunyah")
+            gFile.exists() && gFile.canRead()
+        } catch (_: Exception) {
+            false
+        }
+        val resolvedAccel = resolveSafeQemuAccelerator(
+            useKvmIfAvailable = vm.useKvmIfAvailable,
+            kvmAccessible = kvmAccessible,
+            gunyahAccessible = gunyahNodeReadable,
+            preferGunyahIfSupported = vm.engineType.equals(VirtualizationEngineType.GUNYAH, ignoreCase = true),
+            qemuCapabilities = qemuCapabilities,
+            tbSizeMb = tbSize
+        )
+        val useKvm = resolvedAccel.startsWith("kvm")
+        val isArm64 = vm.architecture == ARCH_AARCH64
+        val isX86Family = vm.architecture == ARCH_X86_64 || vm.architecture == ARCH_I386
+        val isWindowsArm64 = isArm64 && (
+            vm.osFamily.equals("Windows", ignoreCase = true) ||
+                vm.name.contains("win", ignoreCase = true) ||
+                (driverIsoPath?.contains("win", ignoreCase = true) == true) ||
+                primaryImagePath.contains("win", ignoreCase = true)
+            )
+
         args.add("-no-user-config")
         if (!vm.customCliFlags.contains("-overcommit")) {
             args.add("-overcommit")
             args.add("mem-lock=off")
         }
 
-        if (useKvm) {
-            args.add("-accel")
-            args.add("kvm,kernel-irqchip=on")
-        } else {
-            args.add("-accel")
-            args.add("tcg,thread=multi,tb-size=$tbSize")
-        }
+        args.add("-accel")
+        args.add(resolvedAccel)
 
         val effectiveGpuMode = when {
             !vm.vGpuEnabled -> "NONE"
@@ -2337,8 +2435,20 @@ object QemuCommandBuilder {
                     args.add(if (isAero3dActive) "vmware-svga,vgamem_mb=128" else "vmware-svga")
                 }
                 "qxl-vga" -> {
+                    args.add("-global")
+                    args.add("qxl-vga.ram_size_mb=64")
+                    args.add("-global")
+                    args.add("qxl-vga.vram_size_mb=64")
+                    args.add("-global")
+                    args.add("qxl-vga.vgamem_mb=64")
                     args.add("-device")
-                    args.add(if (isAero3dActive) "qxl-vga,vgamem_mb=64,ram_size_mb=128,vram_size_mb=128" else "qxl-vga")
+                    args.add(
+                        if (isAero3dActive) {
+                            "qxl-vga,vgamem_mb=64,ram_size_mb=128,vram_size_mb=128"
+                        } else {
+                            "qxl-vga,ram_size_mb=64,vram_size_mb=64,vgamem_mb=64"
+                        }
+                    )
                 }
                 "qxl" -> {
                     args.add("-device")
@@ -2449,9 +2559,13 @@ object QemuCommandBuilder {
                 netdevBuilder.append(",guestfwd=udp:10.0.2.53:53-tcp:127.0.0.1:$adBlockDnsPort")
             }
             val parsedForwards = parseHostForwardRules(vm.portForwardRules).toMutableList()
+            val isWindowsVm = vm.osFamily.equals("Windows", ignoreCase = true) ||
+                vm.name.contains("Win", ignoreCase = true)
             if (backendUpper == DISPLAY_RDP && parsedForwards.none { it.endsWith("-:3389") }) {
                 val rdpHostPort = rdpHostPortForDisplayPort(port)
                 parsedForwards.add("tcp:127.0.0.1:$rdpHostPort-:3389")
+            } else if (isWindowsVm && parsedForwards.none { it.endsWith("-:3389") }) {
+                parsedForwards.add("tcp::3389-:3389")
             }
             for (rule in parsedForwards) {
                 netdevBuilder.append(",hostfwd=").append(rule)
@@ -2734,8 +2848,13 @@ object QemuCommandBuilder {
         args.add("-monitor")
         args.add("none")
 
-        // Append Power-User Custom CLI Flags
-        val customTokens = tokenizeCustomFlags(vm.customCliFlags)
+        // Append Power-User Custom CLI Flags (sanitizing unsupported -accel gunyah / -accel kvm flags)
+        val customTokens = sanitizeCustomAccelFlags(
+            tokens = tokenizeCustomFlags(vm.customCliFlags),
+            kvmAccessible = kvmAccessible,
+            gunyahAccessible = gunyahNodeReadable,
+            qemuCapabilities = qemuCapabilities
+        )
         args.addAll(customTokens)
 
         // Sandbox / No-Save Boot (-snapshot): writes go to a temporary overlay discarded at poweroff

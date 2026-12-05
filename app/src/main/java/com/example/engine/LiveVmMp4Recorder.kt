@@ -169,7 +169,14 @@ class LiveVmMp4Recorder(
                     }
                 }
 
-                drainEncoder(codec, muxer, bufferInfo, endOfStream = false) { started, track ->
+                drainEncoder(
+                    codec = codec,
+                    muxer = muxer,
+                    bufferInfo = bufferInfo,
+                    endOfStream = false,
+                    initialMuxerStarted = muxerStarted,
+                    initialTrackIndex = trackIndex
+                ) { started, track ->
                     muxerStarted = started
                     trackIndex = track
                 }
@@ -184,7 +191,14 @@ class LiveVmMp4Recorder(
             if (eosIdx >= 0) {
                 codec.queueInputBuffer(eosIdx, 0, 0, frameIndex * frameDurationUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             }
-            drainEncoder(codec, muxer, bufferInfo, endOfStream = true) { started, track ->
+            drainEncoder(
+                codec = codec,
+                muxer = muxer,
+                bufferInfo = bufferInfo,
+                endOfStream = true,
+                initialMuxerStarted = muxerStarted,
+                initialTrackIndex = trackIndex
+            ) { started, track ->
                 muxerStarted = started
                 trackIndex = track
             }
@@ -224,10 +238,12 @@ class LiveVmMp4Recorder(
         muxer: MediaMuxer,
         bufferInfo: MediaCodec.BufferInfo,
         endOfStream: Boolean,
+        initialMuxerStarted: Boolean,
+        initialTrackIndex: Int,
         onState: (Boolean, Int) -> Unit
     ) {
-        var muxerStarted = false
-        var trackIndex = -1
+        var muxerStarted = initialMuxerStarted
+        var trackIndex = initialTrackIndex
         for (attempt in 0 until (if (endOfStream) 30 else 6)) {
             val outIdx = codec.dequeueOutputBuffer(bufferInfo, 5_000L)
             when {
@@ -246,8 +262,8 @@ class LiveVmMp4Recorder(
                     if (outBuf != null && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bufferInfo.size > 0) {
                         outBuf.position(bufferInfo.offset)
                         outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                        if (trackIndex >= 0 || muxerStarted) {
-                            muxer.writeSampleData(maxOf(trackIndex, 0), outBuf, bufferInfo)
+                        if (muxerStarted && trackIndex >= 0) {
+                            muxer.writeSampleData(trackIndex, outBuf, bufferInfo)
                         }
                     }
                     codec.releaseOutputBuffer(outIdx, false)

@@ -285,6 +285,132 @@ ProcessBuilder(virglBin.absolutePath, "--use-egl-surfaceless", "--use-gles", "--
 // - Tarball Downloads:
 //   https://download.qemu.org/qemu-11.1.4.tar.xz
         """.trimIndent()
+    ),
+    BinarySourceModuleItem(
+        binaryName = "Android 15/16/17 AVF, Ferrochrome TerminalApp, crosvm & Microdroid",
+        versionAndLicense = "AOSP Virtualization • Apache-2.0 / BSD-3-Clause",
+        upstreamGitUrl = "https://android.googlesource.com/platform/packages/modules/Virtualization",
+        description = "Modern Android 15/16/17 Virtualization Framework (AVF) & Ferrochrome Linux Terminal (`com.android.virtualization.terminal`, `/apex/com.android.virt/bin/vm`, `crosvm`, `microdroid.img`, and `gfxstream`/`rutabaga_gfx` Vulkan pass-through). Probed via reflection with automatic fallback to QEMU 11.1.4 TCG.",
+        ndkBuildAndSourceSnippet = """
+// Zero-Hidden-API Reflection Probe (ExperimentalHypervisorProbe.kt)
+val hasAvf = context.packageManager.hasSystemFeature("android.software.virtualization_framework")
+val vmmClass = Class.forName("android.system.virtualmachine.VirtualMachineManager")
+
+// AOSP Ferrochrome & crosvm Source Repositories:
+git clone https://android.googlesource.com/platform/packages/modules/Virtualization
+git clone https://chromium.googlesource.com/crosvm/crosvm
+cd crosvm && cargo build --release --target aarch64-linux-android --features=gpu,virgl_renderer,gfxstream
+        """.trimIndent()
+    ),
+    BinarySourceModuleItem(
+        binaryName = "Qualcomm Gunyah Type-1 EL2 Hypervisor (/dev/gunyah + crosvm)",
+        versionAndLicense = "Qualcomm Gunyah Hypervisor • BSD-3-Clause",
+        upstreamGitUrl = "https://github.com/quic/gunyah-hypervisor",
+        description = "Qualcomm Snapdragon 8 Gen 2 / Gen 3 / 8 Elite Type-1 EL2 bare-metal hypervisor (`/dev/gunyah`) and resource manager (`rm-vm`). Supports `crosvm run --hypervisor gunyah[device=/dev/gunyah]` on rooted/unlocked Snapdragon kernels and safely falls back to QEMU 11.1.4 TCG when SELinux-restricted.",
+        ndkBuildAndSourceSnippet = """
+// Upstream Qualcomm Gunyah Hypervisor & Linux Kernel Drivers:
+git clone https://github.com/quic/gunyah-hypervisor.git
+git clone https://github.com/quic/gunyah-resource-manager.git
+git clone https://github.com/quic/gunyah-support-scripts.git
+
+// Safe QEMU Accelerator Verification (QemuCommandBuilder.kt):
+// Verifies `qemu-system-aarch64 -accel help` contains "gunyah" AND `/dev/gunyah` is readable
+// before emitting `-accel gunyah`; otherwise falls back to `-accel tcg,thread=multi`.
+        """.trimIndent()
+    ),
+    BinarySourceModuleItem(
+        binaryName = "libcloud-hypervisor.so (Cloud Hypervisor Rust VMM)",
+        versionAndLicense = "Cloud Hypervisor 42.0+ • Apache-2.0 / BSD-3-Clause",
+        upstreamGitUrl = "https://github.com/cloud-hypervisor/cloud-hypervisor",
+        description = "Modern Rust Virtual Machine Monitor built on rust-vmm supporting KVM, MSHV, and Gunyah with UEFI (`CLOUDHV_EFI.fd`), paravirtualized VirtIO-Block/Net/GPU, and low-footprint memory merge.",
+        ndkBuildAndSourceSnippet = """
+// Rust ARM64 Android Cross-Compile Recipe:
+git clone https://github.com/cloud-hypervisor/cloud-hypervisor.git
+cd cloud-hypervisor
+cargo build --release --target aarch64-linux-android
+cp target/aarch64-linux-android/release/cloud-hypervisor libcloud-hypervisor.so
+        """.trimIndent()
+    ),
+    BinarySourceModuleItem(
+        binaryName = "libfirecracker.so (AWS Firecracker Rust MicroVM)",
+        versionAndLicense = "AWS Firecracker 1.10+ • Apache-2.0",
+        upstreamGitUrl = "https://github.com/firecracker-microvm/firecracker",
+        description = "Minimalist Rust KVM MicroVM hypervisor engineered for <125 ms Linux kernel boot times, VirtIO MMIO block/network devices, and JSON-driven serverless VM configurations.",
+        ndkBuildAndSourceSnippet = """
+// AWS Firecracker ARM64 Cross-Compile Recipe:
+git clone https://github.com/firecracker-microvm/firecracker.git
+cd firecracker
+cargo build --release --target aarch64-linux-musl
+cp build/cargo_target/aarch64-linux-musl/release/firecracker libfirecracker.so
+        """.trimIndent()
+    ),
+    BinarySourceModuleItem(
+        binaryName = "libbochs.so (Bochs IA-32 & x86-64 Cycle-Accurate PC Emulator)",
+        versionAndLicense = "Bochs 2.8+ • LGPL-2.1-or-later",
+        upstreamGitUrl = "https://github.com/bochs-emu/Bochs",
+        description = "Pure C++ cycle-accurate IA-32 / x86-64 PC emulator with VBE 2.0 SVGA, Sound Blaster 16, NE2000 networking, and built-in RFB/VNC server requiring zero host KVM access.",
+        ndkBuildAndSourceSnippet = """
+// Bochs Android NDK ARM64 Build Recipe:
+git clone https://github.com/bochs-emu/Bochs.git
+cd Bochs/bochs
+./configure --host=aarch64-linux-android \
+  --enable-SMP --enable-x86-64 --enable-pci --enable-clgd54xx \
+  --enable-vbe --enable-sb16 --enable-ne2000 --with-rfb --with-sdl2
+make -j$(nproc) && cp bochs libbochs.so
+        """.trimIndent()
+    ),
+    BinarySourceModuleItem(
+        binaryName = "lib86box.so (86Box Retro IBM PC & 3dfx Voodoo Emulator)",
+        versionAndLicense = "86Box 4.2+ • GPL-2.0-or-later",
+        upstreamGitUrl = "https://github.com/86Box/86Box",
+        description = "Cycle-accurate IBM PC/AT, i486, Socket 7 Pentium MMX, and Slot 1 Pentium II hardware emulator with authentic 3dfx Voodoo Banshee / Voodoo2 3D, Nuked OPL3 FM, and Sound Blaster 16.",
+        ndkBuildAndSourceSnippet = """
+// 86Box Android NDK CMake ARM64 Build Recipe:
+git clone https://github.com/86Box/86Box.git
+cmake -B build-android -DCMAKE_TOOLCHAIN_FILE=${'$'}ANDROID_NDK/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
+  -DNEW_DYNAREC=ON -DQT=OFF -DUSE_SDL2=ON
+cmake --build build-android -j$(nproc)
+        """.trimIndent()
+    ),
+    BinarySourceModuleItem(
+        binaryName = "libdosbox-x.so (DOSBox-X Dynamic x86 / DOS / Win9x Emulator)",
+        versionAndLicense = "DOSBox-X • GPL-2.0-or-later",
+        upstreamGitUrl = "https://github.com/joncampbell123/dosbox-x",
+        description = "ARM64 dynamic-recompiler x86 emulator tailored for MS-DOS, FreeDOS, Windows 3.11, Windows 95, and Windows 98 SE with IDE CD-ROM/HDD controllers, 3dfx Glide/Voodoo, and NE2000 SLiRP.",
+        ndkBuildAndSourceSnippet = """
+// DOSBox-X Android ARM64 NDK Build Recipe:
+git clone https://github.com/joncampbell123/dosbox-x.git
+cd dosbox-x
+./autogen.sh
+./configure --host=aarch64-linux-android --enable-core-inline --enable-dynrec
+make -j$(nproc) && cp src/dosbox-x libdosbox-x.so
+        """.trimIndent()
+    ),
+    BinarySourceModuleItem(
+        binaryName = "libtemu.so (TinyEMU Fabrice Bellard RISC-V 64 & x86 Emulator)",
+        versionAndLicense = "TinyEMU • MIT License",
+        upstreamGitUrl = "https://bellard.org/tinyemu/",
+        description = "Ultra-compact C system emulator by QEMU creator Fabrice Bellard supporting RV64GC RISC-V and x86 VirtIO-Block, VirtIO-9P filesystem sharing, VirtIO-Net, and SimpleFB display.",
+        ndkBuildAndSourceSnippet = """
+// TinyEMU Android NDK ARM64 Build Recipe:
+git clone https://github.com/ConfirmSolutions/TinyEMU.git
+cd TinyEMU
+make CC=aarch64-linux-android29-clang CONFIG_SDL=y -j$(nproc)
+cp temu libtemu.so
+        """.trimIndent()
+    ),
+    BinarySourceModuleItem(
+        binaryName = "libbox64.so, libfex_emu.so & libqemu-x86_64.so (x86_64 -> ARM64 JIT)",
+        versionAndLicense = "Box64 / FEX-Emu / QEMU-User • MIT & GPL-2.0",
+        upstreamGitUrl = "https://github.com/ptitSeb/box64",
+        description = "User-space x86_64 and i386 to ARM64 dynamic binary translators with `BOX64_DYNAREC=1` paired with Qualcomm Adreno Turnip Vulkan (`libvulkan_freedreno.so`) and Mesa Zink OpenGL-over-Vulkan.",
+        ndkBuildAndSourceSnippet = """
+// Box64 Android ARM64 Dynarec CMake Build Recipe:
+git clone https://github.com/ptitSeb/box64.git
+cmake -B build-android -DARM_DYNAREC=ON -DANDROID=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build-android -j$(nproc)
+        """.trimIndent()
     )
 )
 

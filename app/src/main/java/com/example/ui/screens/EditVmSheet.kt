@@ -313,6 +313,39 @@ fun EditVmBottomSheet(
         micPassthroughEnabled = vm.micPassthroughEnabled
     }
 
+    val editSheetContext = androidx.compose.ui.platform.LocalContext.current
+    var editBinaryProbeTick by remember { mutableIntStateOf(0) }
+    var editBinaryImportMessage by remember { mutableStateOf<String?>(null) }
+    val editBinaryImportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val res = com.example.engine.ExternalEngineBinaryLocator.importEngineBinaryFromUri(
+                context = editSheetContext,
+                engineType = engineType,
+                uri = uri
+            )
+            editBinaryImportMessage = res.fold(
+                onSuccess = { f ->
+                    editBinaryProbeTick++
+                    "Imported ${f.name} (${f.length() / 1024} KB) into filesDir/engines/"
+                },
+                onFailure = { e -> "Import failed: ${e.message}" }
+            )
+        }
+    }
+    val editNativeLibDir = preFlight.nativeLibraryDir.ifBlank {
+        editSheetContext.applicationInfo?.nativeLibraryDir.orEmpty()
+    }
+    val isEditEngineBinaryMissing = remember(engineType, editNativeLibDir, editBinaryProbeTick) {
+        com.example.engine.ExternalEngineBinaryLocator.requiresStandaloneBinaryCheck(engineType) &&
+            !com.example.engine.ExternalEngineBinaryLocator.isEngineBinaryInstalled(
+                nativeLibraryDir = editNativeLibDir,
+                filesDir = editSheetContext.filesDir,
+                engineType = engineType
+            )
+    }
+
     fun buildUpdatedVm(): VirtualMachineEntity = vm.copy(
         engineType = engineType,
         architecture = architecture,
@@ -767,23 +800,111 @@ fun EditVmBottomSheet(
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text("Auto-Recommend Optimal vCPU & RAM for This Phone", style = MaterialTheme.typography.labelSmall)
                                         }
-                                        Text("Virtualization Engine:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Virtualization Engine (Default: QEMU 11.1.4 TCG):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             listOf(
-                                                VirtualizationEngineType.QEMU,
-                                                VirtualizationEngineType.BOX64_FEX,
-                                                VirtualizationEngineType.AVF_CROSVM
-                                            ).forEach { eng ->
+                                                VirtualizationEngineType.QEMU to "QEMU 11.1.4 (Default TCG)",
+                                                VirtualizationEngineType.BOX64_FEX to "Box64 / FEX",
+                                                VirtualizationEngineType.BOCHS to "Bochs",
+                                                VirtualizationEngineType.EIGHTY_SIX_BOX to "86Box",
+                                                VirtualizationEngineType.DOSBOX_X to "DOSBox-X",
+                                                VirtualizationEngineType.TINYEMU to "TinyEMU"
+                                            ).forEach { (eng, label) ->
                                                 val selected = engineType == eng
+                                                val missingBadge = remember(eng, editNativeLibDir, editBinaryProbeTick) {
+                                                    com.example.engine.ExternalEngineBinaryLocator.badgeLabelForEngine(
+                                                        nativeLibraryDir = editNativeLibDir,
+                                                        filesDir = editSheetContext.filesDir,
+                                                        engineType = eng
+                                                    )
+                                                }
+                                                val chipText = if (missingBadge != null) "$label • $missingBadge" else label
                                                 FilterChip(
                                                     selected = selected,
                                                     onClick = { engineType = eng },
-                                                    label = { Text(eng, style = MaterialTheme.typography.labelSmall) },
+                                                    label = { Text(chipText, style = MaterialTheme.typography.labelSmall) },
                                                     colors = snapVmFilterChipColors(tokens),
                                                     border = snapVmFilterChipBorder(tokens, selected),
                                                     shape = tokens.buttonShape()
                                                 )
                                             }
+                                        }
+                                        Text("Experimental Hypervisors (Root / ADB / Custom Kernel — Safe TCG Fallback):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            listOf(
+                                                VirtualizationEngineType.AVF_CROSVM to "AVF / pKVM (crosvm)",
+                                                VirtualizationEngineType.AVF_FERROCHROME to "AVF Ferrochrome",
+                                                VirtualizationEngineType.GUNYAH to "Qualcomm Gunyah",
+                                                VirtualizationEngineType.CLOUD_HYPERVISOR to "Cloud Hypervisor",
+                                                VirtualizationEngineType.FIRECRACKER to "AWS Firecracker"
+                                            ).forEach { (eng, label) ->
+                                                val selected = engineType == eng
+                                                val missingBadge = remember(eng, editNativeLibDir, editBinaryProbeTick) {
+                                                    com.example.engine.ExternalEngineBinaryLocator.badgeLabelForEngine(
+                                                        nativeLibraryDir = editNativeLibDir,
+                                                        filesDir = editSheetContext.filesDir,
+                                                        engineType = eng
+                                                    )
+                                                }
+                                                val chipText = if (missingBadge != null) "$label • $missingBadge" else label
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { engineType = eng },
+                                                    label = { Text(chipText, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape()
+                                                )
+                                            }
+                                        }
+                                        if (isEditEngineBinaryMissing) {
+                                            val expectedBin = com.example.engine.ExternalEngineBinaryLocator.binaryFileNameForEngine(engineType) ?: "libengine.so"
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(tokens.nestedPanelShape())
+                                                    .background(Color(0xFFEF4444).copy(alpha = 0.14f))
+                                                    .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.55f), tokens.nestedPanelShape())
+                                                    .padding(10.dp)
+                                                    .testTag("edit_vm_binary_not_bundled_banner"),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Binary Not Bundled: $expectedBin not found in nativeLibraryDir or filesDir/engines",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFFEF4444)
+                                                )
+                                                Text(
+                                                    text = "Direct launch is disabled until $expectedBin (ARM64 ELF) is imported, or switch back to QEMU 11.1.4 (Default TCG).",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.textPrimary
+                                                )
+                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    OutlinedButton(
+                                                        onClick = { editBinaryImportLauncher.launch("*/*") },
+                                                        shape = tokens.buttonShape(),
+                                                        modifier = Modifier.testTag("edit_vm_import_engine_binary_btn")
+                                                    ) {
+                                                        Text("Import $expectedBin", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                    FilledTonalButton(
+                                                        onClick = { engineType = VirtualizationEngineType.QEMU },
+                                                        colors = snapVmTonalButtonColors(tokens),
+                                                        shape = tokens.buttonShape(),
+                                                        modifier = Modifier.testTag("edit_vm_use_default_qemu_btn")
+                                                    ) {
+                                                        Text("Use Default QEMU 11.1.4 (TCG)", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (editBinaryImportMessage != null) {
+                                            Text(
+                                                text = editBinaryImportMessage!!,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.primaryAccent
+                                            )
                                         }
                                         Text("Architecture:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1542,6 +1663,7 @@ fun EditVmBottomSheet(
                         HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.55f))
 
                         Button(
+                            enabled = !isEditEngineBinaryMissing,
                             onClick = { onSave(buildUpdatedVm()) },
                             colors = snapVmPrimaryButtonColors(tokens),
                             shape = tokens.buttonShape(),
@@ -1550,7 +1672,10 @@ fun EditVmBottomSheet(
                                 .heightIn(min = 48.dp)
                                 .testTag("edit_vm_bottom_save_button")
                         ) {
-                            Text("Save Changes", fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (isEditEngineBinaryMissing) "Binary Not Bundled — Import .so or Use Default QEMU 11.1.4" else "Save Changes",
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

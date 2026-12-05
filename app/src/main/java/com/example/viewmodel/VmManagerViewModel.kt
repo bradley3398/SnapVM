@@ -1001,20 +1001,33 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openExternalDisplayClient(context: Context, mode: String, displayPort: Int) {
-        val uriString = when (mode.uppercase()) {
+        val modeUpper = mode.uppercase()
+        val rdpHostPort = QemuCommandBuilder.rdpHostPortForDisplayPort(displayPort)
+        val uriString = when (modeUpper) {
             QemuCommandBuilder.DISPLAY_SPICE -> "spice://127.0.0.1:${QemuCommandBuilder.spicePortForDisplayPort(displayPort)}"
-            QemuCommandBuilder.DISPLAY_RDP -> "rdp://127.0.0.1:${QemuCommandBuilder.rdpHostPortForDisplayPort(displayPort)}"
+            QemuCommandBuilder.DISPLAY_RDP -> "rdp://127.0.0.1:$rdpHostPort"
             else -> "vnc://127.0.0.1:$displayPort"
+        }
+        if (modeUpper == QemuCommandBuilder.DISPLAY_RDP) {
+            try {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Windows 7 Aero RDP Endpoint", "127.0.0.1:$rdpHostPort"))
+            } catch (_: Exception) {
+            }
         }
         try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+            if (modeUpper == QemuCommandBuilder.DISPLAY_RDP) {
+                _statusBanner.value = "Opening $uriString (127.0.0.1:$rdpHostPort copied to clipboard for Aero 60 FPS)"
+            }
         } catch (_: Exception) {
-            val hint = when (mode.uppercase()) {
+            val hint = when (modeUpper) {
                 QemuCommandBuilder.DISPLAY_SPICE -> "Install aSPICE and connect to $uriString"
-                QemuCommandBuilder.DISPLAY_RDP -> "Install Windows App / aFreeRDP and connect to $uriString"
+                QemuCommandBuilder.DISPLAY_RDP ->
+                    "Copied 127.0.0.1:$rdpHostPort to clipboard — paste into Microsoft Remote Desktop / Windows App / aRDP for 60 FPS Aero Glass"
                 else -> "Install bVNC / RealVNC and connect to $uriString"
             }
             _statusBanner.value = "No external app handled $uriString — $hint"

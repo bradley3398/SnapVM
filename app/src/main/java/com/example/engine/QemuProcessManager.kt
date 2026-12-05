@@ -194,6 +194,10 @@ class QemuProcessManager(
         val kvmExists = kvmFile.exists()
         val kvmAccess = kvmExists && kvmFile.canRead() && kvmFile.canWrite()
 
+        val gunyahFile = File("/dev/gunyah")
+        val gunyahExists = gunyahFile.exists()
+        val gunyahAccess = gunyahExists && gunyahFile.canRead() && gunyahFile.canWrite()
+
         val installedSoFiles = File(nativeDir)
             .listFiles { file ->
                 file.isFile &&
@@ -230,6 +234,12 @@ class QemuProcessManager(
             x8664File = x8664File.takeIf { x8664Valid }
         )
 
+        val safeAccelLabel = when {
+            kvmAccess && capabilities.supportsKvmAccel -> "-accel kvm -cpu host (Native Speed)"
+            gunyahAccess && capabilities.supportsGunyahAccel -> "-accel gunyah (Snapdragon EL2)"
+            else -> "-accel tcg,thread=multi (ARM64 pauth-impdef)"
+        }
+
         val status = QemuPreFlightStatus(
             nativeLibraryDir = nativeDir,
             aarch64BinaryPath = aarch64File.absolutePath,
@@ -244,8 +254,10 @@ class QemuProcessManager(
             qemuImgBinaryPath = qemuImgFile.absolutePath,
             qemuImgBinaryExists = qemuImgValid,
             kvmDeviceExists = kvmExists,
-            kvmAccessible = kvmAccess,
-            recommendedAccel = if (kvmAccess) "-accel kvm -cpu host (Native Speed)" else "-accel tcg,thread=multi (ARM64 pauth-impdef)",
+            kvmAccessible = kvmAccess && capabilities.supportsKvmAccel,
+            recommendedAccel = safeAccelLabel,
+            gunyahDeviceExists = gunyahExists,
+            gunyahAccessible = gunyahAccess,
             avfSupported = avfCap.isSupported,
             avfStatusSummary = avfCap.toHumanReadableReport(),
             installedNativeSoFiles = installedSoFiles,
@@ -265,10 +277,15 @@ class QemuProcessManager(
         if (cached.installedNativeSoFiles.isNotEmpty() && cached.bundledRomCount > 0) {
             val kvmFile = File("/dev/kvm")
             val kvmExists = kvmFile.exists()
-            val kvmAccess = kvmExists && kvmFile.canRead() && kvmFile.canWrite()
+            val kvmAccess = kvmExists && kvmFile.canRead() && kvmFile.canWrite() && cached.capabilities.supportsKvmAccel
+            val gunyahFile = File("/dev/gunyah")
+            val gunyahExists = gunyahFile.exists()
+            val gunyahAccess = gunyahExists && gunyahFile.canRead() && gunyahFile.canWrite()
             val updated = cached.copy(
                 kvmDeviceExists = kvmExists,
                 kvmAccessible = kvmAccess,
+                gunyahDeviceExists = gunyahExists,
+                gunyahAccessible = gunyahAccess,
                 recommendedAccel = if (kvmAccess) "-accel kvm -cpu host (Native Speed)" else "-accel tcg,thread=multi (ARM64 pauth-impdef)"
             )
             _preFlightStatus.value = updated
@@ -292,11 +309,13 @@ class QemuProcessManager(
         }
         val displays = runQemuHelpProbe(targetBin, nativeDir, "-display")
         val audios = runQemuHelpProbe(targetBin, nativeDir, "-audiodev")
+        val accels = runQemuHelpProbe(targetBin, nativeDir, "-accel")
         val caps = QemuCapabilities(
             supportedDisplayBackends = displays,
             supportedAudioBackends = audios,
+            supportedAccelerators = accels,
             probedBinaryName = targetBin.name,
-            probeSucceeded = displays.isNotEmpty() || audios.isNotEmpty()
+            probeSucceeded = displays.isNotEmpty() || audios.isNotEmpty() || accels.isNotEmpty()
         )
         if (caps.probeSucceeded) {
             cachedCapabilities = caps
@@ -345,7 +364,7 @@ class QemuProcessManager(
             val buildKind = if (caps.isFullNonHeadlessBuild) "FULL X11/SDL2" else "HEADLESS"
             appendLog(
                 "PREFLIGHT",
-                "QEMU Capabilities [$buildKind via ${caps.probedBinaryName}]: displays=[${caps.supportedDisplayBackends.sorted().joinToString(",")}] | audiodevs=[${caps.supportedAudioBackends.sorted().joinToString(",")}]"
+                "QEMU Capabilities [$buildKind via ${caps.probedBinaryName}]: accels=[${caps.supportedAccelerators.sorted().joinToString(",").ifBlank { "tcg" }}] | displays=[${caps.supportedDisplayBackends.sorted().joinToString(",")}] | audiodevs=[${caps.supportedAudioBackends.sorted().joinToString(",")}]"
             )
         }
         appendLog(
@@ -610,6 +629,22 @@ class QemuProcessManager(
             }
             audioBridge.setLatencyMode(parsedAudioMode)
 
+            if (ExternalEngineBinaryLocator.requiresStandaloneBinaryCheck(engine.engineId) &&
+                !ExternalEngineBinaryLocator.isEngineBinaryInstalled(
+                    nativeLibraryDir = preFlight.nativeLibraryDir,
+                    filesDir = context.filesDir,
+                    engineType = engine.engineId
+                )
+            ) {
+                val expectedBin = ExternalEngineBinaryLocator.binaryFileNameForEngine(engine.engineId) ?: "libengine.so"
+                releaseOpenStorageTargets()
+                val msg = "Binary Not Bundled: $expectedBin was not found in nativeLibraryDir (${preFlight.nativeLibraryDir}) or filesDir/engines (${File(context.filesDir, "engines").absolutePath}). Import $expectedBin in Edit VM / Settings or switch the VM engine to QEMU 11.1.4 (Default TCG)."
+                appendLog("STDERR", "[${engine.engineId}] $msg")
+                _lastError.value = msg
+                _processState.value = QemuProcessState.ERROR
+                return@launch
+            }
+
             var plan = engine.prepareLaunchPlan(
                 context = context,
                 vm = effectiveVm,
@@ -633,12 +668,16 @@ class QemuProcessManager(
                 lanVncBindAll = lanVncBindAll
             )
 
-            // If a secondary engine (e.g. SELinux-restricted /apex/com.android.virt/bin/crosvm or unbundled TinyEMU/Bochs)
-            // cannot be executed from app sandbox, fall back seamlessly to the bundled Native QEMU 11.1.4 engine.
+            // If a secondary engine (e.g. SELinux-restricted /apex/com.android.virt/bin/crosvm or unbundled TinyEMU/Bochs/CloudHV/Firecracker/86Box/DOSBox-X)
+            // cannot be executed directly from app sandbox, log its generated config & command line first, then bridge seamlessly to bundled Native QEMU 11.1.4.
             if (engine.engineId != VirtualizationEngineType.QEMU && !QemuVirtualizationEngine.isValidElfBinary(File(plan.binaryPath))) {
+                plan.generatedConfigFile?.let { cfg ->
+                    appendLog("SYSTEM", "[${engine.engineId}] Generated native engine config: ${cfg.absolutePath} (${cfg.length()} bytes)")
+                }
+                appendLog("CMD", "[${engine.engineId}-SPEC] ${plan.commandArgs.joinToString(" ")}")
                 appendLog(
                     "SYSTEM",
-                    "${engine.displayName} binary is unavailable/SELinux-restricted on this device (${plan.binaryPath}). Launching with bundled Native QEMU 11.1.4 instead..."
+                    "${engine.displayName} binary is SELinux-restricted or unbundled on this host (${plan.binaryPath}). Bridging execution to bundled 16 KB aligned Native QEMU 11.1.4..."
                 )
                 engine = VirtualizationEngineRegistry.getEngine(VirtualizationEngineType.QEMU)
                 _activeEngineId.value = engine.engineId

@@ -149,6 +149,34 @@ private val UPSTREAM_OPEN_SOURCE_PROJECTS = listOf(
         repositoryUrl = "https://github.com/rhn-1k/QubeVM",
         roleInSnapVm = "X11 KeySym / Unicode keyboard lookup tables, sub-pixel PointerAcceleration, QEMU 11.1.3 hardware profiles, pflash NVRAM & QUBE_ARM_EFI / QUBE_x86_EFI firmware assets.",
         copyrightNotice = "Copyright (C) Max Kastanas 2012, Copyright (C) Rhn 2026."
+    ),
+    UpstreamOpenSourceProject(
+        name = "Android 15/16/17 Ferrochrome Linux Terminal (TerminalApp & gfxstream)",
+        spdxLicense = "Apache-2.0",
+        repositoryUrl = "https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/heads/main/android/TerminalApp",
+        roleInSnapVm = "Optional experimental Android 15/16/17 Linux Terminal (`vm` + `microdroid.img` + Rutabaga GFXStream Vulkan) config generator and reflection capability probe with automatic QEMU 11.1.4 TCG fallback.",
+        copyrightNotice = "Copyright (c) The Android Open Source Project."
+    ),
+    UpstreamOpenSourceProject(
+        name = "Qualcomm Gunyah Type-1 Hypervisor (/dev/gunyah)",
+        spdxLicense = "BSD-3-Clause",
+        repositoryUrl = "https://github.com/quic/gunyah-hypervisor",
+        roleInSnapVm = "Optional experimental Snapdragon 8 Gen 2 / Gen 3 / 8 Elite EL2 Type-1 hypervisor probe and `crosvm --hypervisor gunyah` manifest generator with safe `-accel help` verification.",
+        copyrightNotice = "Copyright (c) Qualcomm Innovation Center, Inc. All rights reserved."
+    ),
+    UpstreamOpenSourceProject(
+        name = "Cloud Hypervisor (Rust VMM) & AWS Firecracker MicroVM",
+        spdxLicense = "Apache-2.0 / BSD-3-Clause",
+        repositoryUrl = "https://github.com/cloud-hypervisor/cloud-hypervisor",
+        roleInSnapVm = "Non-QEMU Rust VMM launch adapters (`libcloud-hypervisor.so`, `libfirecracker.so`) and JSON VM payload generators.",
+        copyrightNotice = "Copyright (c) Cloud Hypervisor Authors & Amazon.com, Inc. or its affiliates."
+    ),
+    UpstreamOpenSourceProject(
+        name = "Bochs, 86Box, DOSBox-X & TinyEMU (Fabrice Bellard)",
+        spdxLicense = "LGPL-2.1 / GPL-2.0 / MIT",
+        repositoryUrl = "https://github.com/86Box/86Box",
+        roleInSnapVm = "Cycle-accurate x86/Pentium II/3dfx Voodoo (`libbochs.so`, `lib86box.so`, `libdosbox-x.so`) and RISC-V 64 (`libtemu.so`) non-QEMU open-source emulator adapters.",
+        copyrightNotice = "Copyright (c) Bochs Contributors, 86Box Project, Jonathan Campbell, and Fabrice Bellard."
     )
 )
 

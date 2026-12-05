@@ -40,6 +40,7 @@ data class IsoOsDetectionResult(
     val virtioBalloonEnabled: Boolean = false,
     val tpm2Enabled: Boolean = false,
     val displayResolution: String = "1280x720",
+    val portForwardRules: String = "tcp::2222-:22,tcp::8080-:80",
     val inlineDiskNameHint: String = "vm_root_disk",
     val recommendedVmName: String = "Virtual Machine",
     val hardwareSummary: String = ""
@@ -81,6 +82,7 @@ data class IsoOsDetectionResult(
             virtioBalloonEnabled = virtioBalloonEnabled,
             tpm2Enabled = tpm2Enabled,
             displayResolution = displayResolution,
+            portForwardRules = portForwardRules,
             cpuExtraFlags = targetCpuFlags
         )
     }
@@ -618,7 +620,8 @@ object IsoOsDetector {
             hasMicrosoftPub ||
             fileAndVol.contains("win11") || fileAndVol.contains("windows 11") || fileAndVol.contains("windows_11") ||
             fileAndVol.contains("win10") || fileAndVol.contains("windows 10") || fileAndVol.contains("windows_10") ||
-            fileAndVol.contains("win7") || fileAndVol.contains("win 7") || fileAndVol.contains("windows 7") || fileAndVol.contains("windows7") ||
+            fileAndVol.contains("win7") || fileAndVol.contains("win 7") || fileAndVol.contains("win_7") ||
+            fileAndVol.contains("windows 7") || fileAndVol.contains("windows_7") || fileAndVol.contains("windows7") ||
             fileAndVol.contains("win8") || fileAndVol.contains("windows 8") ||
             fileAndVol.contains("vista") ||
             fileAndVol.contains("hbcd") ||
@@ -628,8 +631,9 @@ object IsoOsDetector {
 
         if (hasWinHints) {
             val isPe = fileAndVol.contains("hbcd") || fileAndVol.contains("winpe") || fileAndVol.contains("hiren")
-            val isWin7OrVista = fileAndVol.contains("win7") || fileAndVol.contains("win 7") || fileAndVol.contains("windows 7") ||
-                fileAndVol.contains("windows7") || fileAndVol.contains("grmc") || fileAndVol.contains("gsp1") ||
+            val isWin7OrVista = fileAndVol.contains("win7") || fileAndVol.contains("win 7") || fileAndVol.contains("win_7") ||
+                fileAndVol.contains("windows 7") || fileAndVol.contains("windows_7") || fileAndVol.contains("windows7") ||
+                fileAndVol.contains("grmc") || fileAndVol.contains("gsp1") ||
                 fileAndVol.contains("vista") || fileAndVol.contains("2008") ||
                 (creationYear != null && creationYear in 2006..2012)
             val isWin11 = fileAndVol.contains("win11") || fileAndVol.contains("windows 11") || fileAndVol.contains("windows_11") ||
@@ -707,9 +711,10 @@ object IsoOsDetector {
                     virtioRngEnabled = false,
                     virtioBalloonEnabled = false,
                     displayResolution = "1280x720",
+                    portForwardRules = "tcp::2222-:22,tcp::8080-:80,tcp::3389-:3389",
                     inlineDiskNameHint = "win7_${archLabel.replace(" ", "_").lowercase()}_root",
                     recommendedVmName = title,
-                    hardwareSummary = "$winArch • SeaBIOS • SATA AHCI • QXL 128MB • USB UHCI • e1000 • AC97"
+                    hardwareSummary = "$winArch • SeaBIOS • SATA AHCI • QXL 128MB • RDP 3389 Aero • USB UHCI • e1000 • AC97"
                 )
             }
 

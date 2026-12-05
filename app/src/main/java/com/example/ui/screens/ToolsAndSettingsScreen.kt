@@ -134,6 +134,7 @@ import com.example.engine.HostGpuProbeResult
 import com.example.engine.InstalledTurnipDriver
 import com.example.engine.StudioCheatSheetCatalog
 import com.example.ui.components.AppUpdatesSettingsSection
+import com.example.ui.components.ExperimentalHypervisorsSettingsSection
 import com.example.ui.components.GpuDriversSettingsSection
 import com.example.ui.theme.LocalSnapVmThemeTokens
 import com.example.ui.theme.MacTrafficLightDots
@@ -529,7 +530,9 @@ fun ToolsAndSettingsScreen(
                 appUpdateAutoCheckEnabled = appUpdateAutoCheckEnabled,
                 onCheckAppUpdates = onCheckAppUpdates,
                 onSetAppUpdateAutoCheckEnabled = onSetAppUpdateAutoCheckEnabled,
-                onPostAppUpdateNotification = onPostAppUpdateNotification
+                onPostAppUpdateNotification = onPostAppUpdateNotification,
+                preFlightStatus = preFlightStatus,
+                onRefreshPreFlight = onRefreshCheck
             )
 
             2 -> QemuFilesInventorySection(
@@ -1779,7 +1782,9 @@ private fun SettingsSectionContent(
     appUpdateAutoCheckEnabled: Boolean,
     onCheckAppUpdates: () -> Unit,
     onSetAppUpdateAutoCheckEnabled: (Boolean) -> Unit,
-    onPostAppUpdateNotification: () -> Unit
+    onPostAppUpdateNotification: () -> Unit,
+    preFlightStatus: QemuPreFlightStatus,
+    onRefreshPreFlight: () -> Unit
 ) {
     val requiresNotifPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     var notificationGranted by remember {
@@ -1800,7 +1805,7 @@ private fun SettingsSectionContent(
 
     val tokens = LocalSnapVmThemeTokens.current
     val settingsCategories = remember {
-        listOf("All", "Updates", "Themes", "GPU Drivers", "VM Speed", "Display", "Audio & Power", "Storage & System")
+        listOf("All", "Hypervisors", "Updates", "Themes", "GPU Drivers", "VM Speed", "Display", "Audio & Power", "Storage & System")
     }
     var selectedCategory by rememberSaveable { mutableStateOf("All") }
     var showCheatSheet by remember { mutableStateOf(false) }
@@ -1852,6 +1857,16 @@ private fun SettingsSectionContent(
                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         },
                         onPostUpdateNotificationNow = onPostAppUpdateNotification
+                    )
+                }
+            }
+
+            // 0B. Experimental Hypervisors (Root / ADB / Custom Kernel)
+            if (showCat("Hypervisors") || selectedCategory == "VM Speed") {
+                item {
+                    ExperimentalHypervisorsSettingsSection(
+                        preFlightStatus = preFlightStatus,
+                        onRefreshPreFlight = onRefreshPreFlight
                     )
                 }
             }
