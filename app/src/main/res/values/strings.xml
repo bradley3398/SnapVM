@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SnapVM Studio</string>
+    <string name="nav_machines">Machines</string>
+    <string name="nav_console">Console</string>
+    <string name="nav_disks">Disks &amp; ROMs</string>
+    <string name="nav_telemetry">Telemetry</string>
+    <string name="action_new_vm">New VM</string>
+    <string name="action_boot_vm">Boot VM</string>
+    <string name="action_configure_vm">Configure</string>
+    <string name="empty_vms_title">No Virtual Machines Configured</string>
+    <string name="empty_vms_subtitle">Create a custom ARM64, x86_64, or i386 machine or start from a desktop OS preset.</string>
+</resources>

@@ -1,0 +1,8 @@
+{
+  "name": "SnapVM Studio",
+  "description": "Native Android desktop virtualization studio for configuring ARM64, x86_64, and i386 virtual machines, managing virtual disks and firmware ROMs, inspecting silicon telemetry, and customizing OS-inspired themes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
